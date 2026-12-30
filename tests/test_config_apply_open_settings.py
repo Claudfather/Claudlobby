@@ -12,6 +12,7 @@ import yaml
 
 from claudlobby import git_update as updater, mcp_direct, resources
 from claudlobby.active_config import read_current_config
+from claudlobby.commands import host_env_cache
 from claudlobby.git_update import UpdateError, read_update
 from tests.conftest import write_npm_package
 from tests.test_update_addition import _computer, _start, _team
@@ -26,7 +27,8 @@ OWN = "local/web-app/library/mcp/mine.json"
 SAYS = {"can_change_start": "It can change how the bot starts, its permissions included. ",
         "own_program": "It starts a program that the team's own file names. ",
         "copy_missing": "Its copy isn't on this computer yet, so the bot fetches it when it starts, and can be without this "
-                        "connector the first time. "}
+                        "connector the first time. To have it there first, answer no, run claudlobby --fleet web-app host "
+                        "cache warm, then claudlobby config apply again. "}
 
 
 def _row(setting, state, *says, file=FILE):
@@ -229,17 +231,21 @@ def _installer(monkeypatch, fails=None):
     return asked
 
 
-def test_a_new_connector_without_its_copy_is_named_and_never_fetched_for_the_review(team, monkeypatch):
+@pytest.mark.parametrize("fetched", [False, True], ids=["yes-at-once", "fetched-first"])
+def test_a_new_connector_without_its_copy_is_named_and_never_fetched_for_the_review(team, monkeypatch, fetched):
     at, asked = team(), _installer(monkeypatch)
     at.edit(connectors=["notion"])
     code, said = at.text(reply="n")
     row = _row("connector notion", "new", "copy_missing")
     assert code == 6 and _line(row) in said and "Settings remain pending" in said
     assert not asked and not (at.case.root / "state/mcp").exists() and at.case.dispatches == at.runs
+    if fetched:  # as the review says: after a no, by a command that reads the edit nobody approved yet
+        host_env_cache.dispatch(SimpleNamespace(root=str(at.case.root), fleet="web-app", seed=False, dry_run=False,
+                                                public_command="host.cache.warm"))
     code, review = at.apply()
-    assert code == 6 and review["gaps"] == [row] and "connectors" in review["categories"]
-    at.approved(review)
-    assert not asked and "connectors" not in at.case.trace
+    assert code == 6 and review.get("gaps", []) == [row] * (not fetched) and "connectors" in review["categories"]
+    at.approved(review)  # and nothing is left to ask, so where the copy is there, this was the only yes
+    assert asked == [COPY] * fetched and "connectors" not in at.case.trace
 
 
 def test_a_connector_in_use_without_its_copy_does_not_hold_back_another_edit(team, monkeypatch):

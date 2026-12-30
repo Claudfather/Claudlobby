@@ -19,10 +19,11 @@ start, with the team, its file and its card from ``team_from_choices.make``. Its
 it has no goal, so nothing is sent on the person's behalf and its lead greets them.
 
 The finish (``host_owner_setup._card_messages``, through ``StartCard``) applies only what the card
-showed: messages on for this team under the card's name, and the goal sent once to its lead. A start
-with no goal (the workspace's Start team) sends nothing on the person's behalf: its team file has no
-mission, and its lead's first prompt has it greet the person and ask what to work on
-(``commands/setup.py`` ``TEAM_KICKOFF``), once the finish has let them message each other.
+showed: messages on for this team under the card's name, with them answers to its bots' questions when
+the card said so (``answers``), and the goal sent once to its lead. A start with no goal (the
+workspace's Start team) sends nothing on the person's behalf: its team file has no mission, and its
+lead's first prompt has it greet the person and ask what to work on (``commands/setup.py``
+``TEAM_KICKOFF``), once the finish has let them message each other.
 ``team_state`` is the parts read's ``team.start``; ``team_added`` is ``start_state``'s marker. Both
 tables live in the owner's access database, created by the first write.
 """
@@ -302,9 +303,10 @@ def _choice_inputs(access, package, asked):
                 taken_teams=_taken_teams(access, package), taken_projects=_taken_projects(access))
     name = made.names.project
     project = None if name is None else {"name": name, "path": str(_project(name))}
-    # A first team has no bot beside it, so none restarts.
+    # A first team has no bot beside it, so none restarts. ``answers`` is there only when the page asked for it.
     return made.content, {"goal": None, **asked, "mission": made.choices.mission, "fleet": made.names.team,
-                          "card": {**made.card, "restart": []}, "account": str(account), "project": project,
+                          "card": {**made.card, "restart": [], **({"answers": True} if made.choices.answers else {})},
+                          "account": str(account), "project": project,
                           **_bound(access, package, made.names.team, made.content)}
 
 
@@ -326,8 +328,8 @@ def _one_paragraph(goal):
         0x80 <= ord(char) <= 0x9F or char != "\u200d" and unicodedata.category(char) in _UNCARRIED for char in goal)
 
 
-def plan_team(access, goal=None):
-    """The plan for ``goal``, or for a team with no goal (None): the operator gate, then clearing,
+def plan_team(access, goal=None, *, checked=None):
+    """The plan for ``goal``, or for a team with no goal (None): the operator gate (``operator_checked``), then clearing,
     then the refusals, then the plan row and the card. The team is ``first_team_source()``'s, over a
     new git project the plan names: the first free of ``first-project``, ``first-project-2`` and so on
     (``project_exists`` when none is). After ``_admitted``'s refusals, a goal the team file cannot
@@ -339,11 +341,11 @@ def plan_team(access, goal=None):
     team file, which the person had changed, was kept: where it is now. Writes only the plan row. The
     answer carries the project's name too, which the start is given back.
     """
-    from ..commands import operator_context
+    from ..commands.operator_check import operator_checked
     from .owner_setup import PLAN_SECONDS, managed_setup
     from .starter_team import composed_team, first_team_source, written_goal
     root = access.root
-    operator_context.require_operator_context(root)
+    operator_checked(root, checked)
     source = first_team_source()
     package = managed_setup(root)
     with _planning(root):
@@ -377,14 +379,14 @@ def _keep_plan(access, content, inputs, card, owner_revision, binding, seconds):
     return {"plan_id": plan_id, "fingerprint": fingerprint, "expires_at": now + seconds, "card": card}
 
 
-def plan_choices(access, asked):
+def plan_choices(access, asked, *, checked=None):
     """``plan_team`` for a team a person put together (``asked``: ``{"choices", "team_id"}``): the same gate, clearing
     and refusals, then ``ChoicesRefused`` for what the computer can't take. The card is ``make``'s, and the plan
     is kept as long as a run may last: such a card takes a while to read."""
-    from ..commands import operator_context
+    from ..commands.operator_check import operator_checked
     from ..commands.owner_stdio import ADMISSION_SECONDS
     from .owner_setup import managed_setup
-    operator_context.require_operator_context(access.root)
+    operator_checked(access.root, checked)
     package = managed_setup(access.root)
     with _planning(access.root):
         under = _admitted(access, package, _clear(access, package.installation))
@@ -475,7 +477,8 @@ def start_team(access, plan_id, plan_fingerprint, goal, name, project, asked=Non
              "path": inputs["path"], "sha256": inputs["sha256"], "goal": goal, "alias": name,
              "project": None if project is None else {"name": project, "path": _shown_path(project)},
              "binding_snapshot": under[1], "owner_revision": under[0],
-             **({"team_id": asked["team_id"], "mission": inputs["mission"]} if asked else {})}
+             **({"team_id": asked["team_id"], "mission": inputs["mission"]} if asked else {}),
+             **({"answers": True} if inputs.get("card", {}).get("answers") is True else {})}
     request = []
 
     def stands(conn):
@@ -552,6 +555,8 @@ class StartCard:
     def __init__(self, access, plan_id, request_id, start):
         self.access, self.plan_id, self.request_id, self.start = access, plan_id, request_id, start
         self.fleet, self.alias = start["fleet"], start["alias"]
+        #: Whether this start's own card said that the person may answer the bots' questions.
+        self.answers = start.get("answers") is True
 
     @staticmethod
     def schema(conn):

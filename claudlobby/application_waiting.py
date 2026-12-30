@@ -132,7 +132,8 @@ def _deliver(route, item: dict, *, ended: str | None = None):
 
     return _send(route, assignment_id=item.get("assignment_id"), body=MessageBody.from_input(item["body"]),
                  request_id=item["request_id"], kind=item["kind"], parent_message_id=item["parent_message_id"],
-                 retry_uncertain=True, waiting=True, ended=ended)
+                 retry_uncertain=True, waiting=True, ended=ended,
+                 **({} if item.get("notes") is None else {"notes": item["notes"]}))
 
 
 def _over(root: Path, path: Path, item: dict, now: float) -> str | None:
@@ -163,10 +164,11 @@ def _free_twice(root: Path, package, bot_dir: Path, destination, now, sleep) -> 
 
 
 def send_when_free(route, *, body, request_id: str, minutes: int, kind: str = "chat", parent_message_id: str | None = None,
-                   assignment=None, now=time.time, sleep=time.sleep):
+                   assignment=None, notes: str | None = None, now=time.time, sleep=time.sleep):
     """The command's part, for a bot's message: keep it, put it in now when the recipient is free, else answer that it
     waits. The same request again answers for the message as it stands and sends nothing. When the first run was killed
-    before the message was on record, it is the first run. With ``assignment`` the message is its instructions."""
+    before the message was on record, it is the first run. With ``assignment`` the message is its instructions, and
+    ``notes`` are assignment_delivery.deliver's."""
     from .application_messages import waits_answer
     from .assignment_delivery import past_deadline
     from .request_queries import RequestNotFoundError, read_request
@@ -197,33 +199,34 @@ def send_when_free(route, *, body, request_id: str, minutes: int, kind: str = "c
     def keep(message_id):
         record = planned_restart.message_copy(route, request_id=request_id, message_id=message_id, kind=kind,
                                               parent_message_id=parent_message_id, body=body.text,
-                                              assignment_id=assignment_id)
+                                              assignment_id=assignment_id, notes=notes)
         new.append(waiting_messages.keep(root, record, team=team, bot=bot, minutes=minutes, now=now()))
 
     answer = _send(route, assignment_id=assignment_id, body=body, request_id=request_id, kind=kind,
-                   parent_message_id=parent_message_id, keep=keep)
+                   parent_message_id=parent_message_id, keep=keep, **({} if notes is None else {"notes": notes}))
     if not new or waiting_messages.waiting(root, team).get(bot, new)[0] != new[0]:
         return answer
     path = new[0]
     with _alone(path.parent / ".try") as mine:
         if mine and path.exists() and _free_twice(root, package, route.peer_context.paths.bot_runtime(bot),
                                                   route.peer_destination, now, sleep):
-            item, first = waiting_messages.read(path), answer.data
+            item = waiting_messages.read(path)
+            # The try is the request's second pass, and only the first one counted the history and searched for notes.
+            told = {key: answer.data[key] for key in ("history", "notes") if key in answer.data}
             try:
                 answer = _deliver(route, item)
             except Exception as exc:
                 if _may_be_in(root, item):
                     path.unlink(missing_ok=True)
-                    if isinstance(exc, CommandFailure) and "history" in first:
-                        exc.data["history"] = first["history"]
+                    if isinstance(exc, CommandFailure):
+                        exc.data.update(told)
                     raise  # this answer tells the sender
                 known = exc.data if isinstance(exc, CommandFailure) else {}
                 why = known.get("transport_reason") or known.get("reason") or f"{type(exc).__name__}: {exc}"
                 _log(f"{item['message_id']}: the command's own try typed nothing: {why}")
             else:
                 path.unlink(missing_ok=True)
-                if "history" in first:  # the try is the request's second pass, and only the first one counted it
-                    answer.data["history"] = first["history"]
+                answer.data.update(told)
                 return answer
     return waits_answer(route, answer.data)
 

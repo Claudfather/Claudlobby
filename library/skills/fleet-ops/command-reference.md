@@ -237,7 +237,10 @@ Flags of the `workstream` verbs:
 human:NAME --note TEXT` records a declared wait; `unblock ID --note TEXT`
 restores that same ID to active. `open --id` refuses the `ws_<32 hex>` form,
 which only a task's own workstream takes, and those do not count toward the
-active cap. `close ID [--status done|abandoned]` refuses while a task in the
+active cap. `open --plan DIR` shows the plan that `/claudna:forge` wrote in that
+folder as a goal with one task per slice. Without a terminal it records nothing
+until the same call comes with the code it printed, `--as-shown CODE`, and a
+`--request-id UUID`. `close ID [--status done|abandoned]` refuses while a task in the
 workstream holds a live assignment, or is one the task reducer cannot resolve,
 and names each: end it first. Otherwise the close withdraws the workstream's
 queued tasks in its own batch, one row each naming the close, and prints them.
@@ -458,4 +461,6 @@ compose that fails reads `unknown` with its reason.
 `project list` and
 `project show PROJECT` read the fleet's declared projects: key, title, repos,
 validation tier (how work in them is closed) and mission file. A manager's
-CLAUDE.md carries that table; a worker reads it here.
+CLAUDE.md carries that table; a worker reads it here. `project show` also says
+how the project stands, in `work`: what waits for a person, its open goals, its
+open tasks with who has them, and the last that ended.

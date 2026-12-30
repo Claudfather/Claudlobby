@@ -518,7 +518,8 @@ def interrupted():
 # The setup finish for a team card approved with the messages mark: a Launch's (``grant.messages``,
 # through ``_SetupCard``) or a team start's (``plane/team_start.py``'s ``StartCard``, whose card always
 # carries it). Its effect is fixed by the stored card, whoever starts it: messages on for that one team
-# under the card's name (numbered if taken), and the card's goal sent to that team's lead once.
+# under the card's name (numbered if taken), with answers to its bots' questions when a team start's own
+# card said so, and the card's goal sent to that team's lead once.
 # Fixed: the goal's request id is derived from the update's, so a second finish finds the first send.
 # A team start with no goal (its card's goal is null) sends nothing: its goal reads ``none`` throughout,
 # and its lead greets the person itself once they can message each other (setup.py ``TEAM_KICKOFF``).
@@ -660,6 +661,9 @@ class _SetupCard:
     finish keeps its record (``messages``) and who finishes (``finish``) beside the launched ``goal``.
     ``plane/team_start.py``'s ``StartCard`` answers the same for a team start."""
 
+    #: This card never says that the person may answer the bots' questions.
+    answers = False
+
     def __init__(self, store, grant):
         self.store, self.grant, self.fleet = store, grant, grant.fleet
 
@@ -743,19 +747,25 @@ def _stands(store, conn, card, value):
 
 def _grant_holds(store, conn, value):
     """The message grant the finish wrote still exists, for the current owner, with its actor and name."""
-    from ..plane.owner_access import OwnerAccess
     owner = store._grant(conn)
     if owner is None or not owner.active or owner.revision != value["owner_revision"]:
         return False
-    held = (conn.execute("SELECT actor_uid, actor_alias FROM message_grants WHERE owner_revision=? AND fleet_uid=?",
-                         (owner.revision, value["fleet_uid"])).fetchone()
-            if OwnerAccess._has_grants(conn, "message") else None)
-    return held is not None and (held["actor_uid"], held["actor_alias"]) == (value["actor_uid"], value["alias"])
+    return _theirs(conn, "message_grants", value) is True
+
+
+def _theirs(conn, table, value):
+    """Whether the team's permission in ``table`` stands under the record's actor and name; None when none stands."""
+    from ..plane.provider_signin import _names
+    held = (conn.execute(f"SELECT actor_uid, actor_alias FROM {table} WHERE owner_revision=? AND fleet_uid=?",
+                         (value["owner_revision"], value["fleet_uid"])).fetchone() if table in _names(conn) else None)
+    return None if held is None else (held["actor_uid"], held["actor_alias"]) == (value["actor_uid"], value["alias"])
 
 
 def _admit(store, card, ids, value):
-    """Re-check and write in one immediate transaction: the grant and the record, or neither."""
-    from ..plane.owner_access import OwnerAccess
+    """Re-check and write in one immediate transaction: the grants and the record, or none of them.
+
+    Messages, and with them answers to the bots' questions when this start's own card said so (``card.answers``):
+    both or neither. One that stands under another name stays as it is, and the other isn't given beside it."""
     value = {**value, "fleet_uid": ids["fleet_uid"], "actor_uid": ids["actor_uid"],
              "lead_uid": ids["lead_uid"], "owner_revision": ids["owner"].revision}
     with store._connection(write=True) as conn:
@@ -763,16 +773,16 @@ def _admit(store, card, ids, value):
         reason = _stands(store, conn, card, value)
         if reason is None and store._grant(conn) != ids["owner"]:
             reason = "stale"
-        held = (conn.execute("SELECT actor_uid, actor_alias FROM message_grants WHERE owner_revision=? AND fleet_uid=?",
-                             (value["owner_revision"], value["fleet_uid"])).fetchone()
-                if reason is None and OwnerAccess._has_grants(conn, "message") else None)
+        messages = _theirs(conn, "message_grants", value)
+        answers = _theirs(conn, "answer_grants", value) if card.answers else None
         if reason is not None:
             value.update(state=reason, reason=_REASONS[reason], goal=_unsent(value, reason))
-        elif held is not None and (held["actor_uid"], held["actor_alias"]) != (value["actor_uid"], value["alias"]):
+        elif messages is False or messages is None and answers is False:
             # Approved at the terminal under another name: left as it is.
             value.update(state="kept", goal=_unsent(value, "other_grant"))
         else:
-            store._allow_action_in(conn, "message", ids["owner"], value["fleet_uid"], value["actor_uid"], value["alias"])
+            for action in ("message", *(["answer"] if card.answers and answers is not False else [])):
+                store._allow_action_in(conn, action, ids["owner"], value["fleet_uid"], value["actor_uid"], value["alias"])
             value.update(state="allowed", goal=dict(NO_GOAL) if value["goal"] == NO_GOAL
                          else {"request_id": value["goal"]["request_id"], "state": "pending"}
                          if value["lead_uid"] is not None else {"state": "not_sent", "reason": "no_lead"})
@@ -1613,7 +1623,7 @@ def _intent_first(paths, installation, profile, state, *, consent, ssh):
     _computer_ready(paths, installation, profile, None, {}, consent, wait=INTENT_FIRST_READY_SECONDS)
 
 
-def _link_claude(paths, store, package, state, *, consent, profile, ssh, replace=False, signs_in=False):
+def _link_claude(paths, store, package, state, *, consent, profile, ssh, replace=False, signs_in=False, checked=None):
     """The computer run with the link intent: one link approval for Claude sign-ins on a started computer.
 
     Reached only when the start carries ``link_claude``, after the run's own admission (the
@@ -1647,7 +1657,7 @@ def _link_claude(paths, store, package, state, *, consent, profile, ssh, replace
     sign-in, or null. One that still runs with no code handed over doesn't refuse ``signin_live``: the card names
     it and a yes ends it.
     """
-    from .operator_context import require_operator_context
+    from .operator_check import operator_checked
     from .owner_stdio import StdioRefused
     from ..installation import InstallationError, _check_maintenance
     from ..plane.owner_access import AccessDenied
@@ -1702,7 +1712,7 @@ def _link_claude(paths, store, package, state, *, consent, profile, ssh, replace
                            else "environment_format") from None
     except OSError:
         raise StdioRefused("environment_format") from None
-    require_operator_context(root)  # the started computer's own gate, never a fresh computer's
+    operator_checked(root, checked)  # the started computer's gate, never a fresh computer's
     try:
         under = links.standing()  # from before the first card, so every yes was given under it
         named = {}
@@ -1741,7 +1751,7 @@ def _link_claude(paths, store, package, state, *, consent, profile, ssh, replace
     return CommandOutput({"state": "link_ready", "generation": approval.generation})
 
 
-def _team_run(paths, store, package, state, team, *, consent, ssh):
+def _team_run(paths, store, package, state, team, *, consent, ssh, checked=None):
     """The computer run with the team intent (``start_team``): the first team on a started computer,
     through ``plane/team_start.py``, or the goal of one whose finish never sent it.
 
@@ -1786,7 +1796,7 @@ def _team_run(paths, store, package, state, team, *, consent, ssh):
         if current["state"] == "failed" and not ("kept_file" in current and team.get("again")):
             raise StdioRefused("team_start_failed")
         if not asked and "goal" not in team and current["state"] in ("goal_unsent", "unfinished"):
-            return _finish_team(paths, store, package, current, consent=consent)
+            return _finish_team(paths, store, package, current, consent=consent, checked=checked)
         if asked and current["state"] != "failed":  # one that failed and is passed over doesn't stand any more
             _not_yet_started(store, current, asked["team_id"])
         if current["state"] == "launching":
@@ -1794,7 +1804,8 @@ def _team_run(paths, store, package, state, team, *, consent, ssh):
         if state == "team_added" or current["state"] in ("goal_unsent", "unfinished", "running"):
             raise StdioRefused("team_exists")
         goal = team.get("goal")
-        plan = team_start.plan_choices(store, asked) if asked else team_start.plan_team(store, goal)
+        plan = (team_start.plan_choices(store, asked, checked=checked) if asked
+                else team_start.plan_team(store, goal, checked=checked))
         try:
             alias = consent.approve("start_team", {**plan["card"], "plan_id": plan["plan_id"],
                                                    "expires_at": plan["expires_at"]}, expires_at=plan["expires_at"],
@@ -1845,7 +1856,7 @@ def _can_finish(store, package, card, record):
             and card.committed(package.installation) is True)
 
 
-def _finish_team(paths, store, package, current, *, consent):
+def _finish_team(paths, store, package, current, *, consent, checked=None):
     """The team intent with no goal on ``goal_unsent``: send the goal of a team that runs with its goal
     unsent; on ``unfinished`` (a start with no goal) finish it: the person and the team can then message
     each other, and nothing is sent.
@@ -1855,11 +1866,11 @@ def _finish_team(paths, store, package, current, *, consent):
     when the computer's update changed while the card was open, or when the goal could not go and still
     waits: the same run may work later. A later update is no reason by itself, and
     never sends anything without this card's yes. The ``finish_team`` card shows the
-    start's request id, team, goal (null for none) and name, as its row recorded them; the answer must carry that same
-    name. On a yes the page's finish runs from the start's own row (``_team_finished``, or
+    start's request id, team, goal (null for none) and name, as its row recorded them, and ``answers`` when
+    the start's own card had it; the answer must carry that same name. On a yes the page's finish runs from the start's own row (``_team_finished``, or
     ``_start_finished`` under a later update, ``by="page"``): nothing of the finish comes from the page. It answers ``team_running``, or ``busy``
     when another finish holds the start's lock."""
-    from .operator_context import require_operator_context
+    from .operator_check import operator_checked
     from .owner_stdio import StdioRefused
     from ..git_update import read_update
     from ..plane import team_start
@@ -1871,9 +1882,10 @@ def _finish_team(paths, store, package, current, *, consent):
     card = team_start.recorded_start(store, request_id)
     if card is None or record is None or not _can_finish(store, package, card, record):
         raise StdioRefused("goal_unsendable")
-    require_operator_context(paths.root)
+    operator_checked(paths.root, checked)
     alias = consent.approve("finish_team", {"request_id": request_id, "fleet": card.fleet,
-                                            "goal": card.start["goal"], "alias": card.alias})
+                                            "goal": card.start["goal"], "alias": card.alias,
+                                            **({"answers": True} if card.answers else {})})
     if alias != card.alias:
         raise StdioRefused("invalid_request")
     consent.check_cancel()
@@ -1893,7 +1905,7 @@ def _finish_team(paths, store, package, current, *, consent):
     return CommandOutput({"state": "team_running", "request_id": request_id})
 
 
-def _answer_run(paths, store, package, state, answer, *, consent, ssh):
+def _answer_run(paths, store, package, state, answer, *, consent, ssh, checked=None):
     """The computer run with the answer intent (``answer``: ``{"permission_id", "decision"}``): one team
     request, answered from the workspace on one confirmation.
 
@@ -1903,8 +1915,8 @@ def _answer_run(paths, store, package, state, answer, *, consent, ssh):
     asked a yes) and ``busy``. A yes shows one card, built only from this computer's records
     (``plane/team_answer.py``); on its yes the answer is recorded under the team's name and the lead is
     told. A "Not yet" shows no card and records a decline. The run never does the approved work, and
-    reads or writes no standing grant."""
-    from .operator_context import require_operator_context
+    reads or writes no standing grant. ``checked`` is the admission's operator check, if it made one."""
+    from .operator_check import operator_checked
     from .owner_stdio import StdioRefused
     from ..plane import team_answer
     from ..plane.owner_setup import _linux
@@ -1913,10 +1925,10 @@ def _answer_run(paths, store, package, state, answer, *, consent, ssh):
         raise StdioRefused("not_here")
     if state not in STARTED:
         raise StdioRefused("not_started")
-    require_operator_context(paths.root)
+    checked = operator_checked(paths.root, checked)
     permission_id, decision = answer["permission_id"], answer["decision"]
     try:
-        plan = team_answer.plan_answer(store, package, permission_id, decision)
+        plan = team_answer.plan_answer(store, package, permission_id, decision, checked=checked)
         if plan.card is not None:
             alias = consent.approve("answer_request", plan.card, expires_at=plan.expires_at)
             if alias != plan.alias:
@@ -1929,7 +1941,7 @@ def _answer_run(paths, store, package, state, answer, *, consent, ssh):
     return CommandOutput({"state": "answered", **recorded})
 
 
-def _project_run(paths, store, package, state, project, *, consent, ssh):
+def _project_run(paths, store, package, state, project, *, consent, ssh, checked=None):
     """The computer run with the project intent (``project``: ``{"intent", "fleet", "name"}``): one change
     to one team's projects, on one card of the intent's name (``add_project``, ``new_project`` or
     ``remove_project``), through ``plane/team_projects.py``.
@@ -1949,10 +1961,10 @@ def _project_run(paths, store, package, state, project, *, consent, ssh):
     """
     from ..plane import team_projects
     return _change_run(paths, state, lambda: team_projects.plan_change(
-        store, package, project["intent"], project["fleet"], project["name"]), consent=consent, ssh=ssh)
+        store, package, project["intent"], project["fleet"], project["name"]), consent=consent, ssh=ssh, checked=checked)
 
 
-def _settings_run(paths, store, package, state, asked, *, consent, ssh):
+def _settings_run(paths, store, package, state, asked, *, consent, ssh, checked=None):
     """The computer run with the settings intent (``settings``: ``{"fleet", "target", "set"}``): the name or the mission
     of one team, or of one of its bots, or that bot's voice or model, changed on one ``change_settings`` card, through
     ``plane/team_settings.py``.
@@ -1964,10 +1976,10 @@ def _settings_run(paths, store, package, state, asked, *, consent, ssh):
     updater dispatches the change and answers ``settings_changing`` with its request id, without waiting for the bots."""
     from ..plane import team_settings
     return _change_run(paths, state, lambda: team_settings.plan_settings(
-        store, package, asked["fleet"], asked["target"], asked["set"]), consent=consent, ssh=ssh)
+        store, package, asked["fleet"], asked["target"], asked["set"]), consent=consent, ssh=ssh, checked=checked)
 
 
-def _bot_run(paths, store, package, state, asked, *, consent, ssh):
+def _bot_run(paths, store, package, state, asked, *, consent, ssh, checked=None):
     """The computer run with the new-bot intent (``add_bot``: ``{"fleet", "bot"}``, the bot as ``{"from", "name", "voice",
     "model", "job"}``, and ``project`` where the person named the team's first one): one more bot for one team, on one
     ``add_bot`` card, through ``plane/team_bot.py``.
@@ -1979,10 +1991,10 @@ def _bot_run(paths, store, package, state, asked, *, consent, ssh):
     a later ending in the same way. The answer is ``bot_joining`` with the change's request id."""
     from ..plane import team_bot
     return _change_run(paths, state, lambda: team_bot.plan_bot(
-        store, package, asked["fleet"], asked["bot"], asked.get("project")), consent=consent, ssh=ssh)
+        store, package, asked["fleet"], asked["bot"], asked.get("project")), consent=consent, ssh=ssh, checked=checked)
 
 
-def _lead_run(paths, store, package, state, asked, *, consent, ssh):
+def _lead_run(paths, store, package, state, asked, *, consent, ssh, checked=None):
     """The computer run with the lead intent (``set_lead``: ``{"fleet", "lead"}``): another bot of one team runs it from now
     on, on one ``set_lead`` card, through ``plane/team_lead.py``.
 
@@ -1992,10 +2004,10 @@ def _lead_run(paths, store, package, state, asked, *, consent, ssh):
     what each is at. The answer is ``lead_changing`` with the change's request id."""
     from ..plane import team_lead
     return _change_run(paths, state, lambda: team_lead.plan_lead(store, package, asked["fleet"], asked["lead"]),
-                       consent=consent, ssh=ssh)
+                       consent=consent, ssh=ssh, checked=checked)
 
 
-def _off_run(paths, store, package, state, asked, *, consent, ssh):
+def _off_run(paths, store, package, state, asked, *, consent, ssh, checked=None):
     """The computer run with the off intent (``take_off``: ``{"fleet", "bot"}``): one bot leaves a team whose bots are all
     stopped, on one ``take_off`` card, through ``plane/team_off.py``.
 
@@ -2004,24 +2016,24 @@ def _off_run(paths, store, package, state, asked, *, consent, ssh):
     and which bots of other teams restart. The answer is ``bot_leaving`` with the change's request id."""
     from ..plane import team_off
     return _change_run(paths, state, lambda: team_off.plan_off(store, package, asked["fleet"], asked["bot"]),
-                        consent=consent, ssh=ssh)
+                       consent=consent, ssh=ssh, checked=checked)
 
 
-def _merges_run(paths, store, package, state, asked, *, consent, ssh):
+def _merges_run(paths, store, package, state, asked, *, consent, ssh, checked=None):
     """The computer run with the merges intent (``checked_merges``: ``{"fleet", "do"}``): one team may merge a checked change
     into its own projects without asking from now on (``allow``), or asks again (``ask``), on one card, through
     ``plane/team_merges.py``. Refused and asked as the lead intent is, with ``plan_merges``'s refusals in its order.
     Nothing restarts: the answer, ``merges_allowed`` or ``merges_ask``, is given once it holds."""
     from ..plane import team_merges
     return _change_run(paths, state, lambda: team_merges.plan_merges(store, package, asked["fleet"], asked["do"]),
-                       consent=consent, ssh=ssh)
+                       consent=consent, ssh=ssh, checked=checked)
 
 
-def _change_run(paths, state, plan, *, consent, ssh):
+def _change_run(paths, state, plan, *, consent, ssh, checked=None):
     """One change of a team on one card of its own: the ``team_projects.CardChange``, or what stands in for one, that
     ``plan()`` works out. A refusal
     says more in its ``data`` where it has some."""
-    from .operator_context import require_operator_context
+    from .operator_check import operator_checked
     from .owner_stdio import StdioRefused
     from ..plane.owner_setup import _linux
     from ..plane.owner_source import STARTED
@@ -2029,7 +2041,7 @@ def _change_run(paths, state, plan, *, consent, ssh):
         raise StdioRefused("not_here")
     if state not in STARTED:
         raise StdioRefused("not_started")
-    require_operator_context(paths.root)
+    operator_checked(paths.root, checked)
     ready = False
     try:
         change = plan()
@@ -2051,7 +2063,7 @@ def _change_run(paths, state, plan, *, consent, ssh):
         raise StdioRefused(_installed_ending(exc, prefix="ready_")) from None
 
 
-def _team_running_run(paths, store, package, state, asked, *, consent, ssh):
+def _team_running_run(paths, store, package, state, asked, *, consent, ssh, checked=None):
     """The computer run with the running-team intent (``run_team``: ``{"fleet", "do"}``): one whole team
     stopped, its stop taken back, or started again, through ``plane/team_running.py``.
 
@@ -2063,7 +2075,7 @@ def _team_running_run(paths, store, package, state, asked, *, consent, ssh):
     the answer names what became of each. A start shows one ``start_again`` card, and after the same check
     a process of its own runs the command (``not_handed_over``). No card where nothing is left to approve,
     and none for taking a stop back."""
-    from .operator_context import require_operator_context
+    from .operator_check import operator_checked
     from .owner_stdio import StdioRefused
     from ..plane import team_running
     from ..plane.owner_setup import _linux
@@ -2072,7 +2084,7 @@ def _team_running_run(paths, store, package, state, asked, *, consent, ssh):
         raise StdioRefused("not_here")
     if state not in STARTED:
         raise StdioRefused("not_started")
-    require_operator_context(paths.root)
+    operator_checked(paths.root, checked)
     try:
         plan = team_running.plan_running(store, package, asked["fleet"], asked["do"])
         if plan.said is not None:
@@ -2186,28 +2198,29 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
         if not intents:
             raise StdioRefused("invalid_request")
         _intent_first(paths, installation, profile, state, consent=consent, ssh=ssh)
+    kept = {"checked": args.operator_check} if hasattr(args, "operator_check") else {}  # the admission's
     if getattr(args, "link_claude", False) is True:
         return _link_claude(paths, store, package, state, consent=consent, profile=profile, ssh=ssh,
                             replace=getattr(args, "replace_claude", False) is True,
-                            signs_in=getattr(args, "link_signin", False) is True)
+                            signs_in=getattr(args, "link_signin", False) is True, **kept)
     if team is not None:
-        return _team_run(paths, store, package, state, team, consent=consent, ssh=ssh)
+        return _team_run(paths, store, package, state, team, consent=consent, ssh=ssh, **kept)
     if answer is not None:
-        return _answer_run(paths, store, package, state, answer, consent=consent, ssh=ssh)
+        return _answer_run(paths, store, package, state, answer, consent=consent, ssh=ssh, **kept)
     if project is not None:
-        return _project_run(paths, store, package, state, project, consent=consent, ssh=ssh)
+        return _project_run(paths, store, package, state, project, consent=consent, ssh=ssh, **kept)
     if running is not None:
-        return _team_running_run(paths, store, package, state, running, consent=consent, ssh=ssh)
+        return _team_running_run(paths, store, package, state, running, consent=consent, ssh=ssh, **kept)
     if settings is not None:
-        return _settings_run(paths, store, package, state, settings, consent=consent, ssh=ssh)
+        return _settings_run(paths, store, package, state, settings, consent=consent, ssh=ssh, **kept)
     if more is not None:
-        return _bot_run(paths, store, package, state, more, consent=consent, ssh=ssh)
+        return _bot_run(paths, store, package, state, more, consent=consent, ssh=ssh, **kept)
     if leads is not None:
-        return _lead_run(paths, store, package, state, leads, consent=consent, ssh=ssh)
+        return _lead_run(paths, store, package, state, leads, consent=consent, ssh=ssh, **kept)
     if leaves is not None:
-        return _off_run(paths, store, package, state, leaves, consent=consent, ssh=ssh)
+        return _off_run(paths, store, package, state, leaves, consent=consent, ssh=ssh, **kept)
     if merges is not None:
-        return _merges_run(paths, store, package, state, merges, consent=consent, ssh=ssh)
+        return _merges_run(paths, store, package, state, merges, consent=consent, ssh=ssh, **kept)
     carrier = {}
     if ssh is not None:
         from ..plane.owner_ssh import TRANSPORT

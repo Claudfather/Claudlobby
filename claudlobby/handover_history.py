@@ -10,6 +10,7 @@ import re
 import sqlite3
 from typing import NamedTuple
 
+from . import delivery_notes
 from .finished_tasks import _result, shortened, words_of
 from .plain_words import visible
 from .plane.contracts import cap_body
@@ -33,7 +34,7 @@ _MARKS = re.compile("|".join(" *".join(map(re.escape, mark)) for mark in ("⟦pl
 
 class History(NamedTuple):
     text: str     # goes right after the lead's words
-    facts: dict   # what the command answers about it
+    facts: dict | None   # what the command answers about it; None: only the vault notes are under the words
 
 
 def _may_have_been_typed(conn: sqlite3.Connection, assignment, still_wait) -> bool:
@@ -51,9 +52,11 @@ def _may_have_been_typed(conn: sqlite3.Connection, assignment, still_wait) -> bo
                for message_id, events in tries.items())
 
 
-def under(conn: sqlite3.Connection, task, assignment, *, bots: dict, words: str, still_wait=None) -> History | None:
+def under(conn: sqlite3.Connection, task, assignment, *, bots: dict, words: str, still_wait=None,
+          noted: bool = False) -> History | None:
     """The history that goes under ``words``, or None for a task's first assignment. With ``still_wait``, the messages
-    that still wait, also None when an earlier delivery of the assignment may have been typed.
+    that still wait, also None when an earlier delivery of the assignment may have been typed. ``noted``: ``words`` end
+    with vault notes (delivery_notes).
 
     It never raises and never makes the message too long: without room, or when the record can't be read, one line names
     the command that shows it. Only what was on record before the assignment counts, so it stays the same."""
@@ -73,7 +76,8 @@ def under(conn: sqlite3.Connection, task, assignment, *, bots: dict, words: str,
         if composed is not None:
             return composed
         line = f"## An earlier bot held this task; its history has no room here. {more}"
-        facts, why = {"state": "no_room"}, "your words leave no room for the task's history"
+        facts = {"state": "no_room"}
+        why = f"your words{' and the notes' if noted else ''} leave no room for the task's history"
     fits = len(line.encode("utf-8")) <= room
     facts["note"] = why + (", so one line names the command that shows it" if fits else "")
     return History(f"\n\n{line}" if fits else "", facts)
@@ -87,7 +91,10 @@ def on_record(conn: sqlite3.Connection, message_id: str, *, words: str) -> Histo
     if row is None or not row[0] or not row[0].startswith(f"{first}\n\n## "):
         return None
     under_them = row[0][len(first):]
-    told = ", with the task's history" if under_them.startswith(f"\n\n{HEADING}\n") else ""
+    rest = delivery_notes.after(under_them)
+    if not rest:
+        return History(under_them, None)
+    told = ", with the task's history" if rest.startswith(f"\n\n{HEADING}\n") else ""
     return History(under_them, {"state": "as_first_recorded", "note": f"the message is the one first recorded{told}"})
 
 

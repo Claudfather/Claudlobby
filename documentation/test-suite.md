@@ -248,8 +248,8 @@ a push, picks up label changes. Re-running an older run uses its original draft 
 and can cancel a newer run in the same concurrency group. Merging or closing a PR cancels
 what is left of its runs (`stop-tests-on-close.yml`), which frees its macOS slots. GitHub starts no such
 workflow for a PR with a merge conflict, so cancel those runs by hand when you close one. When a run is
-cancelled, summary checks that had not finished read `cancelled`, not passed or failed. A release run needs three of the account's
-five macOS slots (two shards and `harness-macos`).
+cancelled, summary checks that had not finished read `cancelled`, not passed or failed. A release run needs four of the account's
+five macOS slots (three shards and `harness-macos`).
 
 **Release runs: everything on one commit.** `release-tests.yml` runs Linux 3.10, Linux 3.11, macOS and both
 harnesses on one exact commit of main and writes the commit status `release tests`. Green: every part ran and passed.
@@ -311,8 +311,8 @@ by hand: `gh workflow run main-tests.yml --ref main`.
 
 **CI's shards.** Linux's suite runs in `TEST_SPLITS` (six) shard jobs (`test.yml`),
 `supported (ubuntu-latest, py3.10) shard 1` to `shard 6`, or on a PR in as many as it needs, `pull request tests
-(ubuntu-latest, py3.10) shard 1` and so on, and macOS's in `MACOS_TEST_SPLITS` (two),
-`supported (macos-latest, py3.11) shard 1` and `shard 2`. A shard runs one test per core of its
+(ubuntu-latest, py3.10) shard 1` and so on, and macOS's in `MACOS_TEST_SPLITS` (three),
+`supported (macos-latest, py3.11) shard 1` to `shard 3`. A shard runs one test per core of its
 runner at a time (pytest-xdist: `-n 4` on Linux, `-n 3` on macOS, with a short `--basetemp` because
 xdist's nested worker directories push Unix socket paths past macOS's 104-byte limit). In release
 runs the Linux 3.11 suite runs the same way, in six jobs, `pytest shard 1` to `shard 6`, behind a gate named

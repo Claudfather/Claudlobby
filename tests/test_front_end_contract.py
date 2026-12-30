@@ -1241,9 +1241,10 @@ def choices(owner_clock, tmp_path, monkeypatch):  # noqa: F811
     shop, bots = by_choice.asks(), by_choice.choices()["bots"]
     run(computer, "a-name-that-is-too-long", by_choice.asks(name="Online store " * 5))
     run(computer, "a-bot-with-a-persons-name", by_choice.asks(bots=[*bots[:2], {**bots[2], "name": "Owner"}]))
-    run(computer, "a-newer-form", by_choice.asks(form=2))
+    run(computer, "a-newer-form", by_choice.asks(form=3))
     computer.take("shop")
     run(computer, "a-project-name-that-is-taken", by_choice.asks(projects=["shop"]))
+    run(computer, "a-card-that-also-lets-the-person-answer", by_choice.asks(**by_choice.ANSWERS), team_run.Channel(decline=True))
     run(computer, "one-bot-alone", by_choice.asks(**by_choice.ALONE), team_run.Channel(decline=True))
     run(computer, "the-computer-changed-while-the-card-was-open", shop,
         team_run.Channel(answer=PERSON, during=lambda: (computer.root / "local/online-store").mkdir(parents=True)))

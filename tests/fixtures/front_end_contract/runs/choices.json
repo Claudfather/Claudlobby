@@ -136,7 +136,7 @@
       "request": {
         "start_team": {
           "choices": {
-            "form": 2,
+            "form": 3,
             "from": null,
             "name": "Online store",
             "mission": "Sell our tea.",
@@ -1006,6 +1006,131 @@
         "request_id": "00000000-0000-4000-8000-000000000009",
         "team_id": "00000000-0000-4000-8000-000000000001",
         "team": "online-store"
+      }
+    },
+    "a-card-that-also-lets-the-person-answer": {
+      "about": "Form 2: the page asks that the yes also lets the person answer the bots' questions. The card then has `answers`; say it before the yes. The other cards have no such field, and their yes allows messages alone. Said no; nothing changed.",
+      "world": "choices",
+      "request": {
+        "start_team": {
+          "choices": {
+            "form": 2,
+            "from": null,
+            "name": "Online store",
+            "mission": "Sell our tea.",
+            "lead": "b1",
+            "bots": [
+              {
+                "id": "b1",
+                "from": "cast.dee",
+                "name": "Dee",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              },
+              {
+                "id": "b2",
+                "from": "cast.ivo",
+                "name": "Zoë",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              },
+              {
+                "id": "b3",
+                "from": "cast.rhea",
+                "name": "Rhea",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              }
+            ],
+            "projects": [],
+            "answers": true
+          },
+          "team_id": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "cards": [
+        {
+          "action": "start_team",
+          "scope": {
+            "team": {
+              "name": "online-store",
+              "shown": "Online store"
+            },
+            "mission": "Sell our tea.",
+            "lead": {
+              "name": "dee",
+              "may": [
+                "Hands out the work and talks to you.",
+                "Asks for your OK before a change goes into the project.",
+                "Is told to change no files in the project.",
+                "Looks after open work from time to time, without being asked."
+              ]
+            },
+            "bots": [
+              {
+                "name": "dee",
+                "shown": "Dee",
+                "from": "cast.dee",
+                "job": "Takes your requests, plans the work, hands it out and reports back to you.",
+                "own_job": false,
+                "model": "sonnet",
+                "voice": null,
+                "does": "looks"
+              },
+              {
+                "name": "zoe",
+                "shown": "Zoë",
+                "from": "cast.ivo",
+                "job": "Builds features, and finds the cause of a fault before fixing it.",
+                "own_job": false,
+                "model": "sonnet",
+                "voice": null,
+                "does": "changes"
+              },
+              {
+                "name": "rhea",
+                "shown": "Rhea",
+                "from": "cast.rhea",
+                "job": "Reviews each change and tries to break it.",
+                "own_job": false,
+                "model": "sonnet",
+                "voice": null,
+                "does": "checks"
+              }
+            ],
+            "project": "online-store",
+            "can": [
+              "Run commands on this computer under your account.",
+              "Look things up on the web.",
+              "Change files in their own copies of the project, on branches of their own.",
+              "Install what the project needs, and run its tests and build.",
+              "Write to each other and hand work on.",
+              "Send you one first message, asking what to do first."
+            ],
+            "asks_first": [
+              "adding work to your project",
+              "deploying",
+              "spending money",
+              "deleting data",
+              "sending a message to anyone outside the team"
+            ],
+            "connected": "No inbox, calendar, shop or account is connected for them.",
+            "nobody_checks": false,
+            "nobody_changes": false,
+            "gaps": [],
+            "restart": [],
+            "answers": true,
+            "plan_id": "00000000-0000-4000-8000-000000000010",
+            "expires_at": 1800001800.0
+          }
+        }
+      ],
+      "refused": {
+        "code": "declined",
+        "data": {}
       }
     }
   }
