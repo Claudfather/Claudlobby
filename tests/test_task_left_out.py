@@ -30,7 +30,8 @@ if shutil.which("zsh"):
     SHELLS.append(([shutil.which("zsh"), "-f", "-i"], "setopt magic_equal_subst\n"))
 
 #: Words that a shell, or the command itself, could take for something else.
-ODD = {"dash": "-word", "equals sign": "=word", "lines with a quote before !": "It's\nready now!"}
+ODD = {"dash": "-word", "equals sign": "=word", "equals sign behind a colon": "a:=ls",
+       "lines with a quote before !": "It's\nready now!"}
 
 
 def _repeat(text):
@@ -79,12 +80,13 @@ def test_an_answer_from_a_file_is_repeated_from_any_folder(desk, tmp_path, monke
 
 
 def _as_shells_read(line, folder):
-    """The words of a printed command, as every one of ``SHELLS`` hands them on."""
+    """The words of a printed command, as every one of ``SHELLS`` hands them on. Each has a session of its own: where the
+    tests run in a terminal, zsh would read from that and wait."""
     read = []
     for shell, first in SHELLS:
         (folder / "words").write_bytes(b"")
         ran = subprocess.run(shell, cwd=folder, env={"PATH": "/usr/bin:/bin", "HOME": str(folder)},
-                             capture_output=True, timeout=20,
+                             capture_output=True, timeout=20, start_new_session=True,
                              input=f"{first}claudlobby() {{ printf '%s\\0' \"$@\" > words; }}\n{line}\n".encode())
         read.append((folder / "words").read_text().split("\0")[:-1])
         assert read[-1] == read[0] != [], (shell, ran.stderr)

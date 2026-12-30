@@ -27,8 +27,8 @@ def _quoted(word):
         return option + "$'" + _WRITTEN_OUT.sub(
             lambda found: "".join(f"\\x{byte:02x}" for byte in found[0].encode()), word) + "'"
     quoted = shlex.quote(word)
-    # zsh takes a bare word that begins with "=" for the name of a program.
-    return option + (f"'{word}'" if quoted == word and word[:1] == "=" else quoted)
+    # zsh can take what stands behind a "=" in a bare word for the name of a program.
+    return option + (f"'{word}'" if quoted == word and "=" in word else quoted)
 
 
 def command(args, fleet, *words):
