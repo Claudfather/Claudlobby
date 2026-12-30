@@ -88,7 +88,7 @@ def last_recorded(root: Path) -> int:
 
 
 def _merges(root: Path, name: str, after: int) -> list[tuple[str, str]]:
-    """Every (before, after) of the project's `main` that was merged after a yes, and recorded later than *after*."""
+    """Every (before, after) of the project's `main` that `claudlobby project merge` made, and recorded later than *after*."""
     from .plane.db import connect_ro, db_file
     from .request_facts import reconcile_facts
     from .request_queries import RequestQueryError, _read_receipt
@@ -122,7 +122,7 @@ def _merges(root: Path, name: str, after: int) -> list[tuple[str, str]]:
 
 
 def approved(root: Path, name: str, facts: dict) -> list[str]:
-    """Where the team's `main` may be: where we left it, and every approved merge since."""
+    """Where the team's `main` may be: where we left it, and every merge by `claudlobby project merge` since."""
     then: dict[str, set[str]] = {}
     for before, after in _merges(root, name, facts["merges_after"]):
         then.setdefault(before, set()).add(after)

@@ -182,17 +182,24 @@ class OwnerMissionGrant(FleetActionGrant):
     all_missions: bool = False
 
 
+@dataclass(frozen=True)
+class OwnerMergeGrant(FleetActionGrant):
+    """Merges into the team's own projects without asking, once another bot has checked the change."""
+
+
 # Fixed internal namespaces. No request or caller chooses a table or grant type.
 _ACTION_GRANTS = {"message": ("message_grants", OwnerMessageGrant),
                   "nudge": ("nudge_grants", OwnerNudgeGrant),
                   "feedback": ("feedback_grants", OwnerFeedbackGrant),
                   "answer": ("answer_grants", OwnerAnswerGrant),
                   "permission": ("permission_grants", OwnerPermissionGrant),
-                  "mission": ("mission_grants", OwnerMissionGrant)}
+                  "mission": ("mission_grants", OwnerMissionGrant),
+                  "merge": ("merge_grants", OwnerMergeGrant)}
 ACTION_TABLES = tuple(table for table, _ in _ACTION_GRANTS.values())
 ACTION_DENIALS = {"message": "messages_not_allowed", "nudge": "nudges_not_allowed",
                   "feedback": "feedback_not_allowed", "answer": "answers_not_allowed",
-                  "permission": "permissions_not_allowed", "mission": "mission_not_allowed"}
+                  "permission": "permissions_not_allowed", "mission": "mission_not_allowed",
+                  "merge": "checked_merges_not_allowed"}
 
 
 @dataclass(frozen=True)
@@ -204,6 +211,7 @@ class OwnerLocalStatus:
     permission_grants: tuple[OwnerPermissionGrant, ...]
     mission_grants: tuple[OwnerMissionGrant, ...] = ()
     answer_grants: tuple[OwnerAnswerGrant, ...] = ()
+    merge_grants: tuple[OwnerMergeGrant, ...] = ()
 
 
 def _digest(token: str) -> str:
@@ -579,15 +587,17 @@ class OwnerAccess:
         """Read retained grants together; no active config, sessions or repair."""
         with self._connection() as conn:
             owner = self._grant(conn)
-            def retained(action):
-                if owner is None or not self._has_grants(conn, action):
-                    return ()
-                table, _ = _ACTION_GRANTS[action]
-                fleets = conn.execute(f"SELECT fleet_uid FROM {table} "
-                    "WHERE owner_revision = ? ORDER BY fleet_uid", (owner.revision,)).fetchall()
-                return tuple(self._action_grant(conn, owner, row["fleet_uid"], action) for row in fleets)
-            return OwnerLocalStatus(owner, retained("message"), retained("nudge"), retained("feedback"),
-                                    retained("permission"), retained("mission"), retained("answer"))
+            return OwnerLocalStatus(owner, *(self._retained(conn, owner, action) for action in (
+                "message", "nudge", "feedback", "permission", "mission", "answer", "merge")))
+
+    def _retained(self, conn, owner, action):
+        """Every grant of one kind that this owner keeps."""
+        if owner is None or not self._has_grants(conn, action):
+            return ()
+        table, _ = _ACTION_GRANTS[action]
+        fleets = conn.execute(f"SELECT fleet_uid FROM {table} "
+            "WHERE owner_revision = ? ORDER BY fleet_uid", (owner.revision,)).fetchall()
+        return tuple(self._action_grant(conn, owner, row["fleet_uid"], action) for row in fleets)
 
     def local_status(self) -> tuple[OwnerGrant | None, tuple[OwnerMessageGrant, ...]]:
         """Compatibility read of pairing and its retained ordinary-message grants."""
@@ -817,6 +827,28 @@ class OwnerAccess:
     def revoke_permissions(self, *, expected_owner: OwnerGrant, fleet_uid: str,
                            expected_grant: OwnerPermissionGrant | None = None) -> None:
         self._revoke_action("permission", expected_owner, fleet_uid, expected_grant)
+
+    def allow_checked_merges(self, *, expected_owner: OwnerGrant, fleet_uid: str,
+                             actor_uid: str, actor_alias: str) -> OwnerMergeGrant:
+        """Local approval that a team merges a checked change into its own projects without asking for each one."""
+        return self._allow_action("merge", expected_owner, fleet_uid, actor_uid, actor_alias)
+
+    def current_merge_grant(self, *, expected_owner: OwnerGrant, fleet_uid: str) -> OwnerMergeGrant:
+        return self._current_action("merge", expected_owner, fleet_uid)
+
+    def revoke_checked_merges(self, *, expected_owner: OwnerGrant, fleet_uid: str,
+                              expected_grant: OwnerMergeGrant | None = None) -> None:
+        self._revoke_action("merge", expected_owner, fleet_uid, expected_grant)
+
+    def merging_teams(self) -> frozenset[str]:
+        """The teams, by uid, that the owner of this computer lets merge checked changes now."""
+        if not os.path.lexists(self.path):
+            return frozenset()  # nobody was ever paired here
+        with self._connection() as conn:
+            owner = self._grant(conn)
+            if owner is None or not owner.active:
+                return frozenset()
+            return frozenset(grant.fleet_uid for grant in self._retained(conn, owner, "merge"))
 
     def revoke_owner(self, *, expected_revision: int) -> OwnerGrant:
         """Local removal, guarded against a stale approval revoking a new pairing."""

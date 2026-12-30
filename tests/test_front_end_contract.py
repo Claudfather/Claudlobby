@@ -41,7 +41,7 @@ from claudlobby.git_update import UpdateError
 from claudlobby.message_transport import SESSION_ABSENT, TransportOutcome
 from claudlobby.paths import Paths
 from claudlobby.plane import (owner_answers, owner_key_window, owner_source, problems_read, provider_signin, registry_emit, starter_team, team_answer,
-                              team_lead, team_projects, view)
+                              team_lead, team_merges, team_projects, view)
 from claudlobby.plane.db import connect, connect_ro, db_file
 from claudlobby.plane.emit_api import emit_batch
 from claudlobby.plane.identity import resolve, resolve_party
@@ -87,6 +87,7 @@ from tests.test_task_operations import estate  # noqa: F401
 from tests.test_team_bot import TEAM as SHOP, join, wanted  # noqa: F401
 from tests.test_team_grows import chief, site  # noqa: F401
 from tests.test_team_lead import leads  # noqa: F401
+from tests.test_team_merges import merges  # noqa: F401
 from tests.test_team_projects import running  # noqa: F401
 from tests.test_team_run_choices import computer  # noqa: F401
 from tests.test_stays_up import up  # noqa: F401
@@ -1602,6 +1603,25 @@ def another_lead(owner_clock, leads, monkeypatch):  # noqa: F811
 
 
 @pytest.fixture
+def merging(owner_clock, merges, monkeypatch):  # noqa: F811
+    samples = Samples()
+
+    def run(case, do, **how):
+        ran(samples, "checked-merges", case, {"checked_merges": {"fleet": SHOP, "do": do}}, lambda: merges.channel,
+            lambda: merges(do, **how))
+    run("said-no", "allow", decline=True)
+    with monkeypatch.context() as alone:
+        real = team_merges.crew
+        alone.setattr(team_merges, "crew", lambda fleet: {**real(fleet), "checkers": []})
+        run("nobody-checks", "allow")
+    run("it-asks-already", "ask")
+    run("let-them-merge", "allow")
+    run("it-merges-already", "allow")
+    run("ask-again", "ask")
+    return samples
+
+
+@pytest.fixture
 def website_bot(owner_clock, site):  # noqa: F811
     samples = Samples()
     _first_other(samples, site, "the-website-team", "Sol", "cast.sol", decline=True)
@@ -1850,7 +1870,7 @@ def start_again(tmp_path, monkeypatch):  # noqa: F811
 
 
 WORLDS = ("reads", "actions", "key_window", "setup", "projects", "signin", "replacement", "team", "choices", "link", "link_over_run", "first_setup", "root", "project",
-          "settings", "more_bot", "first_bot", "first_lead", "website_bot", "another_lead", "answers", "question_answers", "run_team", "updates", "start_again")
+          "settings", "more_bot", "first_bot", "first_lead", "website_bot", "another_lead", "merging", "answers", "question_answers", "run_team", "updates", "start_again")
 
 
 @pytest.mark.parametrize("world", WORLDS)

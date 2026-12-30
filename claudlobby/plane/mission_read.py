@@ -11,7 +11,7 @@ from functools import lru_cache
 SHOWN = 2000
 #: What the overview read says of a team whose configuration can't be read.
 NOT_TOLD = {"mission": None, "mission_more": False, "takes_bot": None, "takes_lead": None, "settings_change": None,
-            "projects_change": None, "bot_change": None, "lead_change": None}
+            "projects_change": None, "bot_change": None, "lead_change": None, "checkers": None}
 
 
 def _takes(team):
@@ -79,6 +79,13 @@ def _checkers(content):
                      for bot, item in (team.get("bots") or {}).items()})
 
 
+@lru_cache(maxsize=64)
+def _beside_lead(content):
+    """The bots that check a team's work, by id, without the one that leads it."""
+    import yaml
+    return sorted(_checkers(content) - {((yaml.safe_load(content) or {}).get("fleet") or {}).get("manager")})
+
+
 def team_checkers(root, installation):
     """``{team: the bots that check its work}`` by the committed configuration; none when it can't be read."""
     from ..active_config import read_current_config
@@ -101,7 +108,8 @@ def missions(root, installation):
     run it, or why not (``team_choices``).
     ``settings_change`` is the change of the team, or of one of its bots, that the computer's update record
     holds, ``projects_change`` the one of the team's projects, ``bot_change`` the bot that joins it and ``lead_change`` the
-    one that runs it from then on, each None without one (``_change``). When the
+    one that runs it from then on, each None without one (``_change``). ``checkers`` are the bots beside its lead that
+    check its work. When the
     configuration or that record can't be read, no team is told of: a page then says that it can't tell."""
     from ..active_config import read_current_config
     from ..config_plan import PlanError
@@ -112,6 +120,7 @@ def missions(root, installation):
     try:
         fleets = read_current_config(root, installation=installation)["fleets"]
         told = {name: _written(item["fleet"]) for name, item in fleets.items()}
+        checks = {name: _beside_lead(item["fleet"]) for name, item in fleets.items()}
         try:
             record = read_update(installation)
         except FileNotFoundError:
@@ -119,7 +128,7 @@ def missions(root, installation):
         change = _change(installation, record)
     except (PlanError, UpdateError, YAMLError, OSError, ValueError, KeyError, TypeError, AttributeError):
         return {}
-    return {name: {"mission": text[:SHOWN], "mission_more": len(text) > SHOWN, **takes,
+    return {name: {"mission": text[:SHOWN], "mission_more": len(text) > SHOWN, **takes, "checkers": checks[name],
                    **{key: change[2] if change and change[:2] == (name, key) else None
                       for key in ("settings_change", "projects_change", "bot_change", "lead_change")}}
             for name, (text, _, _, takes) in told.items()}

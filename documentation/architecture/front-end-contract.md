@@ -102,7 +102,7 @@ out of range becomes the nearest one allowed. The website's road to a computer i
 | `summary` | nothing | counts nothing: `counts` is null | none; `plane status --json` comes nearest, with counts |
 | `overview` | nothing | one row for each team; 2,000 characters of its mission, then `mission_more` | none; `fleet list` and `fleet status` come nearest, and `config mission read` for a mission |
 | `fleets` | nothing | none | none; `fleet list` comes nearest, from the saved configuration |
-| `channel` | `fleet`, `limit` | 120 messages; 1 to 500; no next page; the last 10 check-ins; replies followed 32 steps back, looking up 1,000 older messages at most; the last 50 answers, for one team only | `message list --since TIME`, `message show`; `checkin list` |
+| `channel` | `fleet`, `limit` | 120 messages; 1 to 500; no next page; the last 10 check-ins; replies followed 32 steps back, looking up 1,000 older messages at most; the last 50 answers and the last 20 merges, for one team only | `message list --since TIME`, `message show`; `checkin list` |
 | `tasks` | `fleet`, `cursor` | 200 on a page, then `task_page.next_cursor`; each card's last 5 assignments; 50 issues beside the cards; with one team's first page its open `goals`, 20 of its newest 100, each with its newest 200 open tasks, then `more_goals` | `task list --state all`, 100 on a page |
 | `waiting` | `fleet` | 100, oldest first, then `more`; no next page | `task permission list` for the requests and `inbox` for the questions, one team at a time |
 | `keys` | `fleet` | 100 that don't work, oldest first, then `more`; 100 others, by service, then `more_others`; no next page | `connector keys list`, one team at a time |
@@ -196,7 +196,7 @@ answered, its `answer`. `channel` has `answers` for one team, newest first, each
 second read; asked for the whole computer, it leaves the field out. An `answer` says who gave it, when, on which road
 (`via`) and how far it got: `bot`, `notified`, `waits_for` and `later`, as under [Answering a question](#answering-a-question).
 - `text` is null with `withheld: true` when the team keeps no words.
-- `questions_window` and `answers_window` go with them. `truncated` means that some are left out. `unread` means that one of
+- `questions_window` and `answers_window` go with them, as `merges_window` does with [the merges](#merging-without-asking). `truncated` means that some are left out. `unread` means that one of
   them can't be read, so an empty list does not prove that there is none.
 - The message that carries an answer to its bot is in `threads` as well. `answers_question` on a message in `channel` is
   then the `question_id`, for one team and for the whole computer. When that answer is in `answers`, show the message as
@@ -510,7 +510,7 @@ team doesn't have.
 ## Runs
 
 What the session may not do, the person starts with a press, and the website's page runs it over its own
-connection. All but `run_team`, `settings`, `add_bot` and `set_lead` are in the website's `lib/workspace-runs.ts`. It runs them on Linux computers only.
+connection. All but `run_team`, `settings`, `add_bot`, `set_lead` and `checked_merges` are in the website's `lib/workspace-runs.ts`. It runs them on Linux computers only.
 
 | Run | Carries | Does | A tab may press |
 | --- | --- | --- | --- |
@@ -525,11 +525,12 @@ connection. All but `run_team`, `settings`, `add_bot` and `set_lead` are in the 
 | `settings`, which no page sends yet | `fleet` (as for `project`), `target` (`team`, or `bot:` and a bot's name), `set` (one or more of `mission`, `name`, `voice` and `model`) | Changes what a team or one of its bots is called, its mission, and how a bot talks and thinks. The bots that it reaches restart. See [Changing a team or a bot](#changing-a-team-or-a-bot). | |
 | `add_bot`, which no page sends yet | `fleet` (as for `project`), `bot` (one bot, chosen as for a team a person put together), `project` (optional: the name of the team's first project) | Adds one bot to a team that runs already. Every bot on the computer restarts, and the new one starts with them. See [One more bot for a team](#one-more-bot-for-a-team). | |
 | `set_lead`, which no page sends yet | `fleet` (as for `project`), `lead` (a bot of the team, by its short name) | Lets another bot run a team that runs already. The two bots change places, and every bot on the computer restarts. See [Who runs a team](#who-runs-a-team). | |
+| `checked_merges`, which no page sends yet | `fleet` (as for `project`), `do` (`allow` or `ask`) | Lets a team merge into its own projects once another bot has checked the change, or has it ask before each merge again. Nothing restarts. See [Merging without asking](#merging-without-asking). | |
 
 - **Asking and hearing back.** A run is asked for with the fields above and ends in one of the endings below. `what-the-page-is-asked-and-says`, in the file of each run a person can press, has them all with every reason, as the two messages the website's page trades today with the view inside it. `the-page-stops-the-run` in `runs/check` has what can stop a run before its question.
 - **Endings:** `approved`, `declined`, `timed_out`, `refused` (the only one with a `reason`) and `stopped`. `approved` means the person said yes and the computer took it, not that the work is done. For an `answer` it means the answer is recorded, and a "not yet" ends as `approved` too: keep the `decision` that was asked for. Asking for an `update` starts nothing: `stopped` means the page brought its own Update offer into view.
-- **Cards** come from the computer and say what the yes is for. Show all of it, and take the yes from a real click. A card lapses after 5 minutes, or sooner when what it asks about does. A plan's own `expires_at`, inside the card, is 10 minutes away; `change_settings`, `add_bot`, `set_lead` and a project's card stay open until then, because there is more to read. Where a person gave names, the cards of `answer`, `project`, `run_team`, `settings`, `add_bot` and `set_lead` also have `names`: what they called the `teams`, by alias, and the `bots`, by `fleet/bot`, that the card names. The short names stay in every other key. A name that another team there, or another bot of the team, goes by too is left out, and the key is missing where there is none.
-- **On the wire,** the website's page starts the computer's guide with one of `link_claude` (`true` or `"replace"`; `"signin"` and `"signin_replace"` for [a sign-in over the run](#claudes-sign-in-over-the-run)), `start_team` (`{"goal": …}`, `{"choices": …, "team_id": …}` or `{}`, each also with `"again": true`), `answer`, `project`, `run_team`, `settings`, `add_bot` or `set_lead`. Each card arrives as a `proposal`, and the `decide` that answers it must repeat its `proposal_id` and `digest`. A refusal arrives as an `error` with a `code`. `every-frame-of-a-yes` in `runs/answer` is one exchange from start to end; the other examples show only what the cards say and what the run came to.
+- **Cards** come from the computer and say what the yes is for. Show all of it, and take the yes from a real click. A card lapses after 5 minutes, or sooner when what it asks about does. A plan's own `expires_at`, inside the card, is 10 minutes away; `change_settings`, `add_bot`, `set_lead` and a project's card stay open until then, because there is more to read. Where a person gave names, the cards of `answer`, `project`, `run_team`, `settings`, `add_bot`, `set_lead` and `checked_merges` also have `names`: what they called the `teams`, by alias, and the `bots`, by `fleet/bot`, that the card names. The short names stay in every other key. A name that another team there, or another bot of the team, goes by too is left out, and the key is missing where there is none.
+- **On the wire,** the website's page starts the computer's guide with one of `link_claude` (`true` or `"replace"`; `"signin"` and `"signin_replace"` for [a sign-in over the run](#claudes-sign-in-over-the-run)), `start_team` (`{"goal": …}`, `{"choices": …, "team_id": …}` or `{}`, each also with `"again": true`), `answer`, `project`, `run_team`, `settings`, `add_bot`, `set_lead` or `checked_merges`. Each card arrives as a `proposal`, and the `decide` that answers it must repeat its `proposal_id` and `digest`. A refusal arrives as an `error` with a `code`. `every-frame-of-a-yes` in `runs/answer` is one exchange from start to end; the other examples show only what the cards say and what the run came to.
 - **Time:** a press is good for 30 seconds. The page then gives 60 seconds to connect, 6 minutes to each step and to the first card, 11 minutes to Claude's install and 22 to an update.
 - **Not on Linux,** the page stops with `failed` before any of the six. The computer's own guide says `not_here`.
 - **Tried again by itself:** only a press the page sent straight to the guide, once, when the computer refuses before its card because the page has to look at it first.
@@ -538,7 +539,7 @@ connection. All but `run_team`, `settings`, `add_bot` and `set_lead` are in the 
 - **Before an update** the website looks first, and starts it only when nothing else has to come first: `an-update-can-start` and `setup-has-to-come-first` in `runs/check` show both, with every field it goes by. It follows an update that already runs only when that goes to its own version.
 - **An update can close itself:** it was refused while it was being prepared, or its wait for the bots ran out. Nothing was stopped, and the update before it is on record again. The page learns it by sending `closed_version`: `an-update-closed-itself` in `runs/check`, `refused-and-closed` and `that-one-was-closed` in `runs/update`. Every value: [Asking about an update that closed itself](owner-ssh-carrier.md#asking-about-an-update-that-closed-itself).
 - **An update or a check** has a screen of its own on the website's page. `what-the-page-shows` in `runs/update` lists its states. After an update starts, the page looks again after 2, 4, 8 and 16 seconds, then every 5, and stops looking by itself after 10 minutes.
-- **On the command line:** `host update status`, `host update apply` and `host update continue` match `check` and `update`, `fleet setup` starts a team, and `task permission approve` or `decline` answers an approval (`task permission show` gives what they need). `fleet stop`, with `--now` or `--cancel`, and `fleet start` match `run_team`. `config mission preview` and `recompose` match `mission`. No command matches `link` or `project`.
+- **On the command line:** `host update status`, `host update apply` and `host update continue` match `check` and `update`, `fleet setup` starts a team, and `task permission approve` or `decline` answers an approval (`task permission show` gives what they need). `fleet stop`, with `--now` or `--cancel`, and `fleet start` match `run_team`. `config mission preview` and `recompose` match `mission`. `host owner allow-checked-merges` and `revoke-checked-merges` match `checked_merges`. No command matches `link` or `project`.
 
 ### Stopping a team and starting it again
 
@@ -765,6 +766,34 @@ the card, the endings, and what `overview` says while the team changes hands and
 - **A bot that was stopped** stays stopped, also the one that led.
 - **Longer lines:** as for a change of a team.
 - **An older version** doesn't know `set_lead` and refuses the start as `invalid_request`. Its `overview` has no `takes_lead`.
+
+### Merging without asking
+
+`checked_merges` carries `{"fleet", "do"}`. `allow` lets the team merge a change into its own projects on this computer
+without asking the person, once another bot of it has found that exact commit good. `ask` has it ask before each merge
+again. It is off until the person allows it. What the computer looks at for each merge is in
+[task permissions](task-permissions.md#merging-after-another-bots-check). `runs/checked-merges` has the cards and the endings.
+
+- **The card for `allow` is `allow_checked_merges`.** `checkers` are the bots that check now and `lead` is the one that
+  merges; it stays on if either changes. `projects` are the team's projects on this computer now, and it covers those added
+  later too. The list can be empty.
+- **The card for `ask` is `ask_before_merges`.** Merges already made stay. Neither card names bots that restart, for none does.
+- **Say on the card what the yes doesn't cover.** The person is still asked when no other bot can check a change, when one
+  that was given it hasn't found it good, when it builds on something they declined or haven't answered, and when it changes the
+  bots' instructions or the usual files for putting a project online. A project that goes online by itself after a merge does
+  so without asking.
+- **The answer is `merges_allowed` or `merges_ask`,** with the `fleet`, and counts for the team's next merge.
+- **Go by `overview`.** A team's `checked_merges` is `true` while it may merge that way, and null when that can't be read. Its
+  `checkers` are the bots beside the lead that check its work: with none there is nothing to allow.
+- **What was merged is in `channel`,** for one team: `merges` has the last 20, newest first, each with the bot that merged it in
+  `by`, the `project`, `branch`, `commit`, `task_id` and `task_title`. `checked_by` names the bots that checked it, and is
+  empty for a merge that a person approved. `merges_window` says whether there are more (`truncated`) and whether one couldn't be
+  read (`unread`).
+- **Refused before the card,** beside `not_here`, `not_started` and `setup_denied`: `no_team`; `already_set` when it is that way
+  already; and for `allow`, `no_alias` (the computer has no name on record for the person in that team) and `no_checker`.
+- **Refused after it:** `preview_lapsed`, when anything the card stood on has changed.
+- **An older version** doesn't know `checked_merges` and refuses the start as `invalid_request`. Its `overview` has neither
+  `checked_merges` nor `checkers`, and its `channel` no `merges`.
 
 ### Changing a team's projects
 
@@ -1033,6 +1062,7 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | a project's `copies` | `made`, `missing`, `other`, `waiting` (a change is still making it), *`unknown`* |
 | a team's `takes_bot` | `yes`, `needs_lead` (only one that is made to lead), *`telegram`*, *`one_job`*, *`made_another_way`*, *`full`*, *null* (nobody can tell): why the workspace can't add a bot to it |
 | a team's `takes_lead` | `yes`, *`one_bot`*, *`made_another_way`*, *`telegram`*, *null* (nobody can tell): why the workspace can't let another bot run it |
+| a team's `checked_merges` | `true`, `false`, *null* (it can't be read) |
 | a team's `editable` | null, *`bot_projects`*, *`not_a_project_team`*, *`team_file_edited`*, *`team_file_elsewhere`* (its file isn't in the folder that the workspace changes): why its projects can't be changed here |
 | a project's `why` | null, `github_project`, *`project_has_bar`*: why it can't be taken off here |
 | an answer card's `review.state`, `review.verdict` | `found`, *`none`*; `approve`, *`changes`*, *`unclear`*, *null* when there is none |

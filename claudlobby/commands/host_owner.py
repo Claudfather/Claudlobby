@@ -39,6 +39,7 @@ _ACTION_LABELS = {
     "answer": ("answers to questions", "answer", "ALLOW-ANSWERS", "REVOKE-ANSWERS"),
     "mission": ("mission edits", "mission-edit", "ALLOW-MISSION", "REVOKE-MISSION"),
     "permission": ("permission decisions", "permission-decision", "ALLOW-PERMISSIONS", "REVOKE-PERMISSIONS"),
+    "merge": ("merges after a check", "checked-merge", "ALLOW-CHECKED-MERGES", "REVOKE-CHECKED-MERGES"),
 }
 
 
@@ -360,6 +361,8 @@ def _allow_action(args, paths, store, terminal, action):
     from ..runtime_admission import RuntimeIdentity, mutation_admission
 
     preview = _prepare_action_approval(args, paths, store, terminal)
+    if action == "merge":
+        _checker_needed(paths, preview["fleet"])
     _describe_action(terminal, preview)
     terminal.write(("This capability may be used only through this owner's explicitly bound connected workspace.\n"
                     if action in ("message", "nudge", "feedback", "answer") else
@@ -383,6 +386,14 @@ def _allow_action(args, paths, store, terminal, action):
     elif action == "mission":
         terminal.write("Allow this actor to edit the team mission and any member mission through the host updater.\n"
                        "Recomposition can pause and restore enrolled bots across this host.\n")
+    elif action == "merge":
+        terminal.write("Allow this fleet's lead to merge a change into the fleet's own projects on this computer without asking,\n"
+                       "once every bot that was given it to check has found that exact commit good.\n"
+                       "This covers its projects there now and any added later, and stays on if the lead or the checkers change.\n"
+                       "The lead still asks when a change builds on something you declined or haven't answered,\n"
+                       "or touches the bots' instructions or the usual files for putting a project online.\n"
+                       "A project that goes online by itself after a merge does so without asking too.\n"
+                       "This catches mistakes, not a bot that sets out to cheat: the bots share one account.\n")
     else:
         terminal.write("Allow this actor to approve, decline and revoke exact task permission requests.\n"
                        "Requests can concern merges, deployments, spending or deletion.\n"
@@ -395,11 +406,21 @@ def _allow_action(args, paths, store, terminal, action):
                             expected_release=preview.get("release")) as release:
         ctx = _approved_action_context(args, paths, store, preview, release)
         allow = {"message": store.allow_messages, "nudge": store.allow_nudges,
-                 "feedback": store.allow_feedback, "answer": store.allow_answers, "permission": store.allow_permissions, "mission": store.allow_mission}[action]
+                 "feedback": store.allow_feedback, "answer": store.allow_answers, "permission": store.allow_permissions, "mission": store.allow_mission,
+                 "merge": store.allow_checked_merges}[action]
+        if action == "merge":
+            _checker_needed(paths, preview["fleet"])  # and still, now that nothing else can change the team
         grant = allow(expected_owner=preview["owner"], fleet_uid=ctx.fleet_uid,
                       actor_uid=ctx.caller.uid, actor_alias=ctx.caller.alias)
     return CommandOutput({"state": "allowed", "grant": asdict(grant)},
                          lines=(f"Owner {label} allowed for this actor and fleet.",))
+
+
+def _checker_needed(paths, fleet):
+    from ..active_config import resolve_active_context
+    from ..plane.team_merges import crew
+    if not crew(resolve_active_context(root=paths.root, fleet=fleet, package=paths.package).fleet)["checkers"]:
+        raise CommandFailure("conflict", "this fleet has no bot beside its lead that checks its work")
 
 
 def _revoke_action(args, store, terminal, action):
@@ -411,6 +432,7 @@ def _revoke_action(args, store, terminal, action):
         "answer": (store.current_answer_grant, store.revoke_answers),
         "permission": (store.current_permission_grant, store.revoke_permissions),
         "mission": (store.current_mission_grant, store.revoke_mission),
+        "merge": (store.current_merge_grant, store.revoke_checked_merges),
     }[action]
     grant = current(expected_owner=owner, fleet_uid=args.fleet_uid)
     answers = _answers_with(store, owner, args.fleet_uid) if action == "message" else None
@@ -837,6 +859,8 @@ def dispatch(args):
                 lines.append("Answer grant: " + json.dumps(asdict(answer), ensure_ascii=True))
             for grant_row in status.mission_grants:
                 lines.append("Mission grant: " + json.dumps(asdict(grant_row), ensure_ascii=True))
+            for merge in status.merge_grants:
+                lines.append("Checked-merge grant: " + json.dumps(asdict(merge), ensure_ascii=True))
             for permission in status.permission_grants:
                 lines.append("Permission grant: " + json.dumps(asdict(permission), ensure_ascii=True))
             return CommandOutput({"state": state, "owner": asdict(grant) if grant else None,
@@ -845,7 +869,8 @@ def dispatch(args):
                                   "feedback_grants": [asdict(feedback) for feedback in feedbacks],
                                   "answer_grants": [asdict(answer) for answer in status.answer_grants],
                                   "permission_grants": [asdict(p) for p in status.permission_grants],
-                                  "mission_grants": [asdict(g) for g in status.mission_grants]},
+                                  "mission_grants": [asdict(g) for g in status.mission_grants],
+                                  "merge_grants": [asdict(g) for g in status.merge_grants]},
                                  lines=tuple(lines))
         with _terminal(paths.root) as terminal:
             if args.owner_action in {"connect", "disconnect"}:
@@ -876,9 +901,10 @@ def dispatch(args):
             if args.owner_action in {"allow-messages", "revoke-messages", "allow-nudges", "revoke-nudges",
                                      "allow-feedback", "revoke-feedback", "allow-answers", "revoke-answers",
                                      "allow-permissions", "revoke-permissions",
-                                     "allow-mission", "revoke-mission"}:
+                                     "allow-mission", "revoke-mission",
+                                     "allow-checked-merges", "revoke-checked-merges"}:
                 action = {"messages": "message", "nudges": "nudge", "feedback": "feedback", "answers": "answer",
-                          "permissions": "permission", "mission": "mission"}[
+                          "permissions": "permission", "mission": "mission", "checked-merges": "merge"}[
                     args.owner_action.split("-", 1)[1]]
                 with _grant_errors(action):
                     if args.owner_action.startswith("allow-"):

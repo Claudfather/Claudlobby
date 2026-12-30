@@ -325,7 +325,8 @@ GITHUB_REPO_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/(?!\
 #: Account folders no project, or folder a person approves, may sit in or hold.
 PROTECTED_HOME_NAMES = (".claude", ".ssh", ".config", ".local", "Library", ".codex", ".agents", ".aws", ".gnupg")
 #: How work reaches a project's main branch. `ask`: after review, the lead asks
-#: the owner and merges only an approved request (`claudlobby project merge`).
+#: the owner and merges only an approved request (`claudlobby project merge`), unless
+#: the owner lets the team merge after another bot's check (`--checked`).
 PROJECT_MERGE_SETTINGS = ("ask",)
 
 

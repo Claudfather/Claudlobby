@@ -92,9 +92,11 @@ build output, caches and secrets stay out of commits.
 Nobody pushes to the main branch; the shared repository refuses it. Work reaches
 `main` only through `claudlobby project merge`, which only the lead runs, and
 only after the owner approves that exact merge: one branch at one full commit.
-Reviewer approval alone never authorizes a merge. There is no pull request on a
-project kept on this computer. Never create a repository, add a remote, publish
-a project or sign in to GitHub; those are the owner's steps.
+The one exception is its `--checked` form. Where the owner has let this team, it
+merges a commit that every reviewer given the task approved, and it refuses
+otherwise. Reviewer approval alone never authorizes a merge. There is no pull
+request on a project kept on this computer. Never create a repository, add a
+remote, publish a project or sign in to GitHub; those are the owner's steps.
 
 The main differences from the general rules:
 
@@ -113,20 +115,23 @@ The main differences from the general rules:
 **The engineer** implements the assigned task on its task branch and runs the
 project's tests and build to check the change. It pushes the branch and reports
 `assignment progress` naming the branch and full commit, with its evidence and
-limitations. It creates no other tasks. On a `merge_conflict` it merges
-`origin/main` into the task branch and pushes it for review again.
+limitations. It creates no other tasks. On a `merge_conflict` or
+`behind_main` it merges `origin/main` into the task branch and pushes it for
+review again.
 
 **The reviewer** reviews the same task independently and makes no
 implementation edits. It runs `git fetch origin`, reads
 `git diff origin/main...<commit>` and checks that the change does what was
-asked. It looks for missing tests, scope creep, dead code and unhandled errors,
-and runs the project's tests where useful. To run them, it exports the commit
+asked. It looks for missing tests, scope creep, dead code and unhandled errors.
+It runs the project's tests, and says in its report that they ran and how they
+ended, or why they didn't run. To run them, it exports the commit
 instead of checking it out:
 `mkdir -p "$TMPDIR/review-<task-id>" && git archive <commit> | tar -x -C "$TMPDIR/review-<task-id>"`.
 It never commits, merges, pushes or admits work. Its verdict, in
 `assignment progress`, starts with `APPROVE <full commit>` or
 `CHANGES <full commit>` (the full commit id, then a one-line summary of the
-change), followed by its evidence and any unresolved risks.
+change), followed by its evidence and any unresolved risks. A later report on the
+task opens with the verdict again, or with `CHANGES` once it has a doubt.
 
 Both wait for a canonical assignment and perform only the explicitly assigned
 task; they do not admit work from human chat or a mission. A local scope

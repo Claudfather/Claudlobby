@@ -132,6 +132,44 @@ after a lost response reports the merge instead of merging twice; it records an
 earlier update only for this exact branch, commit and approved permission, and
 only while `main` still holds it (`not_merged` otherwise).
 
+### Merging after another bot's check
+
+The owner can let a team merge into its own local projects without being asked for
+each merge. That is off until they do, on a card of the workspace on Linux or with
+`host owner allow-checked-merges --target-fleet F --actor human:ALIAS`, and off again
+with `host owner revoke-checked-merges --fleet-uid FLEET_UID`. The grant is the
+team's, covers its local projects now and later, and ends with the owner's pairing.
+Merges already made stay. The lead then runs
+
+`claudlobby --json project merge PROJECT --checked --task TASK_ID --branch B --commit SHA --request-id UUID`
+
+It needs no permission record and merges only when all of this holds, against one
+reading of `main`:
+
+| What has to hold | Otherwise |
+|---|---|
+| The project is kept on this computer only, and the caller is the lead | `unsupported_origin`, `not_the_lead`, `not_a_shared_repository`, `github_copy` |
+| The task is open, was admitted for this project and is with the lead | `task_closed`, `other_project`, `task_not_held` |
+| The commit has everything `main` has, and is the branch's tip | `behind_main`, `branch_moved` |
+| The owner has agreed to every merge they were asked about for this task, or for a commit this one would bring | `owner_decides` |
+| Another bot that checks this team's work (its role is `reviewer`, or it is called that and has no role) was given the task, and every one that was opens its newest report with `APPROVE` and this full commit. No other bot's newest verdict on the task is `CHANGES` | `not_checked`, `not_approved` |
+| Each commit it would bring is, by author and committer, one of the team's bots and none that checked it | `other_author` |
+| It changes nothing the bots are told or run by, nor the usual files for checking a project or putting it online | `steering_files` |
+| The owner's grant is on | `not_allowed` |
+
+A refusal changes nothing, and says when the lead should ask with `--request`. `main`
+only moves forward to the checked commit, never to a merge commit, and not at all when
+another merge was first (`main_moved`). It records `project_merged` with `checked_by`
+in place of a permission. A merge that was cut off before its record is recorded once
+by the next try, under any request; a commit `main` already holds is
+`already_merged`, a logged merge that `main` lost is `not_merged`, and a commit the shared
+repository doesn't have is `commit_missing`.
+On a computer that records task facts without their words no verdict can be read, so
+`--checked` never merges there and the lead uses `--request`. It catches mistakes, not a bot that sets out to cheat, since the
+bots on a computer share one account. A project that goes online by itself after a
+merge does so after these too; the grant covers no other deploying, spending or
+deleting.
+
 A new shared repository refuses every push to `main`, non-fast-forward pushes
 and branch deletions, and keeps a reflog of every update; setup sets these again
 when it reuses an untouched one. Bots share one operating-system account, so

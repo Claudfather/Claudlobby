@@ -92,6 +92,7 @@
               "projects_change": null,
               "bot_change": null,
               "lead_change": null,
+              "checked_merges": false,
               "crew": [
                 {
                   "bot": "engineer",
@@ -190,7 +191,7 @@
         "provenance": {
           "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
           "checked_at": "2027-01-15T08:00:00.123456+00:00",
-          "last_ingest_seq": 123,
+          "last_ingest_seq": 124,
           "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
         },
         "data": {
@@ -207,6 +208,7 @@
               "projects_change": null,
               "bot_change": null,
               "lead_change": null,
+              "checked_merges": false,
               "crew": [
                 {
                   "bot": "engineer",
@@ -347,6 +349,7 @@
               "projects_change": null,
               "bot_change": null,
               "lead_change": null,
+              "checked_merges": false,
               "crew": [
                 {
                   "bot": "engineer",

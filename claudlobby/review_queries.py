@@ -592,6 +592,53 @@ def newest_review(task: Task, uids: Mapping[str, str]) -> dict | None:
     return {"by": bot, "verdict": verdict, "at": event.occurred_at, "commit": commit}
 
 
+#: Every way a bot can report on work it was given.
+_REPORTS = ("progress", "blocked_waiting", "returned_blocked", "failed", "completed")
+
+
+def checked_by(task: Task, uids: Mapping[str, str], commit: str, *, lead: str) -> tuple[tuple[str, ...], str | None]:
+    """The checkers (``uids``, by id) that found ``commit`` good, for a merge without the owner, or why it can't be one.
+
+    Stricter than ``review_of``, and for that merge alone. Every checker but the ``lead`` (a uid) that was given this
+    task counts, at least one of them, and for each the newest report of any kind on the last assignment it had here
+    has to open with ``APPROVE`` and this full commit. A bot that isn't asked any more, whatever its role is or was,
+    still stands in the way while its newest verdict asks for changes. The reason is ``not_checked`` or ``not_approved``.
+    """
+    events = {event.event_id: event for holder in (task, *task.assignments) for event in holder.history}
+    given: dict[str, list[str]] = {}
+    for assignment in sorted(task.assignments, key=lambda it: it.ingest_seq):
+        if assignment.assignee_uid != lead:
+            given.setdefault(assignment.assignee_uid, []).append(assignment.assignment_id)
+
+    def reports(uid: str, assignments: list[str]) -> list[re.Match | None]:
+        """What each of its own reports opens with, oldest first: a verdict, or None."""
+        found = []
+        for event in sorted(events.values(), key=lambda it: it.ingest_seq):
+            if (event.event not in _REPORTS or event.assignment_id not in assignments
+                    or event.emitter != TASK_EMITTER or event.actor_uid != uid):
+                continue
+            try:
+                detail = json.loads(event.detail or "")
+                words = detail["summary"] if "summary" in detail else detail["reason"]
+            except (ValueError, KeyError, TypeError):
+                words = None
+            found.append(_JUDGED.match(words) if isinstance(words, str) else None)
+        return found
+
+    counted = {bot: uid for bot, uid in uids.items() if uid in given}
+    if not counted:
+        return (), "not_checked"
+    for uid in counted.values():
+        newest = (reports(uid, given[uid][-1:]) or [None])[-1]
+        if newest is None or newest.groups() != ("APPROVE", commit):
+            return (), "not_approved"
+    for uid, assignments in given.items():
+        verdicts = [verdict for verdict in reports(uid, assignments) if verdict is not None]
+        if verdicts and verdicts[-1][1] == "CHANGES":
+            return (), "not_approved"
+    return tuple(sorted(counted)), None
+
+
 def plane_epoch(conn: sqlite3.Connection) -> str | None:
     """When the Plane took in its first row, whatever that was.
 

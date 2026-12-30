@@ -381,6 +381,9 @@
         "mission_more": false,
         "takes_bot": "made_another_way",
         "takes_lead": "made_another_way",
+        "checkers": [
+          "reviewer"
+        ],
         "settings_change": {
           "request_id": "00000000-0000-4000-8000-000000000002",
           "target": "team",
@@ -399,6 +402,9 @@
         "mission_more": false,
         "takes_bot": "made_another_way",
         "takes_lead": "made_another_way",
+        "checkers": [
+          "reviewer"
+        ],
         "settings_change": {
           "request_id": "00000000-0000-4000-8000-000000000002",
           "target": "team",
@@ -417,6 +423,9 @@
         "mission_more": false,
         "takes_bot": "made_another_way",
         "takes_lead": "made_another_way",
+        "checkers": [
+          "reviewer"
+        ],
         "settings_change": {
           "request_id": "00000000-0000-4000-8000-000000000005",
           "target": "bot:engineer",

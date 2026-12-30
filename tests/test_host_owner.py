@@ -477,6 +477,30 @@ def test_answers_are_allowed_shown_and_taken_back_at_the_terminal(message_owner,
     assert alone.answer_grants == () and len(alone.message_grants) == 1
 
 
+def test_checked_merges_are_allowed_shown_and_taken_back_at_the_terminal(message_owner, monkeypatch, capsys):
+    from claudlobby.plane import team_merges
+    store, _, _, ctx = message_owner
+    team = ("--target-fleet", "example", "--actor", ctx.caller.alias)
+    terminal(monkeypatch, iter(["ALLOW-CHECKED-MERGES\n"]))
+    assert call(store, "allow-checked-merges", *team) == 4  # nobody in this fleet checks
+    assert "no bot beside its lead that checks its work" in capsys.readouterr().err
+    monkeypatch.setattr(team_merges, "crew", lambda fleet: {"lead": fleet.manager, "checkers": ["other"], "projects": []})
+    terminal(monkeypatch, iter(["no\n"]))
+    assert call(store, "allow-checked-merges", *team) == 4 and store.merging_teams() == frozenset()
+    output = terminal(monkeypatch, iter(["ALLOW-CHECKED-MERGES\n"]))
+    assert call(store, "allow-checked-merges", *team) == 0 and store.merging_teams() == {ctx.fleet_uid}
+    assert "without asking" in output.getvalue() and "the bots share one account" in output.getvalue()
+    status = store.local_action_status()
+    assert status.message_grants == status.permission_grants == (), "it lets nobody answer or decide anything"
+    capsys.readouterr()
+    assert call(store, "status", "--json") == 0
+    assert json.loads(capsys.readouterr().out)["data"]["merge_grants"][0]["fleet_uid"] == ctx.fleet_uid
+    assert call(store, "status") == 0 and "Checked-merge grant: " in capsys.readouterr().out
+    terminal(monkeypatch, iter(["REVOKE-CHECKED-MERGES\n"]))
+    assert call(store, "revoke-checked-merges", "--fleet-uid", ctx.fleet_uid) == 0
+    assert store.merging_teams() == frozenset()
+
+
 def test_answers_allowed_while_the_person_reads_the_question_end_nothing(message_owner, monkeypatch, capsys):
     store, _, owner, ctx = message_owner
     binding = dict(expected_owner=owner, fleet_uid=ctx.fleet_uid, actor_uid=ctx.caller.uid, actor_alias=ctx.caller.alias)
@@ -490,7 +514,7 @@ def test_answers_allowed_while_the_person_reads_the_question_end_nothing(message
 
 
 @pytest.mark.parametrize("action", ["allow-messages", "revoke-messages", "allow-nudges", "revoke-nudges",
-                                    "allow-answers", "revoke-answers"])
+                                    "allow-answers", "revoke-answers", "allow-checked-merges", "revoke-checked-merges"])
 def test_message_grants_require_terminal_json_refusal_and_explicit_scope(message_owner, monkeypatch, action):
     store, _, _, ctx = message_owner
     extra = ["--target-fleet", "example", "--actor", "human:local-owner"] if action.startswith("allow-") else ["--fleet-uid", ctx.fleet_uid]

@@ -75,23 +75,34 @@ reports progress; neither one completes the task.
 After an approving verdict:
 
 1. Take the task back with one reassignment to yourself.
-2. Request the merge, with a reason that starts "Reviewer approved:" and the
+2. If the owner, the task or a mission asks to see or approve it first, use `--request`
+   straight away: go to step 3. Otherwise try to merge without asking, which works only
+   where the owner lets this team:
+   `claudlobby --json project merge PROJECT --checked --task TASK_ID --branch BRANCH --commit FULL_SHA --request-id UUID`
+   When it merges, go to step 5. When its refusal says to ask the owner, go on with
+   step 3. Any other refusal says what to put right first.
+3. Request the merge, with a reason that starts "Reviewer approved:" and the
    one-line summary:
    `claudlobby --json project merge --request PROJECT --task TASK_ID --branch BRANCH --commit FULL_SHA --reason 'Reviewer approved: SUMMARY' --request-id UUID`
    It prints the permission id. A refusal that the branch moved means the
    commit is not the branch's tip in the shared repository: ask the engineer.
-3. Tell the person, in the original request thread, that their OK is waiting
+4. Tell the person, in the original request thread, that their OK is waiting
    in the workspace. No reassignment until they answer.
-4. Once approved, merge with the same branch and commit:
+   Once approved, merge with the same branch and commit:
    `claudlobby --json project merge PROJECT --branch BRANCH --commit FULL_SHA --permission PERMISSION_ID --request-id UUID`
-   then complete the task and reply to the original request with the result.
    If the owner declines, ask them what to change.
+5. Once merged, complete the task and reply to the original request with the result.
+
+A doubt that a reviewer reports, before or after its verdict, counts as `CHANGES`:
+have it settled and the commit reviewed again before you merge or ask.
 
 A `merge_conflict` refusal changes nothing: the engineer merges `origin/main`
 into the task branch and pushes it, the reviewer reviews the new commit, and you
 ask again. `main_moved` means another merge landed first: run the same merge
-again with a new request UUID. After an uncertain result, retry with the same
-request UUID; it never merges twice.
+again with a new request UUID. `behind_main`, from `--checked` alone: the engineer
+merges `origin/main` into the task branch and pushes it, every reviewer that was
+given the task reviews the new commit, then try `--checked` again. After an
+uncertain result, retry with the same request UUID; it never merges twice.
 
 ### Finishing
 

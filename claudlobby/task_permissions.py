@@ -265,6 +265,38 @@ def _row_permission(conn, row, histories, *, root):
         raise TaskConflictError("permission history cannot be read") from exc
 
 
+def merge_stands_open(conn, task_id, concerns, *, root, host_uid, fleet_uid):
+    """Whether the owner was asked about this merge and hasn't agreed, or that can't be told.
+
+    Every merge request for the task counts, whatever its target says, and one for another task when
+    ``concerns(target)``. All of the fleet's requests are looked at, however many, and only those that count are
+    proven. One that nobody can prove a request (``_row_permission``) is none; one that can't be read counts.
+    The caller owns source admission.
+    """
+    found = []
+    for row in conn.execute(
+            "SELECT * FROM events WHERE kind='system' AND emitter=? AND host_uid=? AND fleet_uid=? "
+            "AND event='permission_requested' AND detail_truncated=0 ORDER BY ingest_seq",
+            (EMITTER, host_uid, fleet_uid)):
+        try:
+            data = json.loads(row["detail"])
+            counts = data["scope"]["action"] == "merge" and (
+                data["task_id"] == task_id or concerns(data["scope"]["target"]))
+        except (ValueError, TypeError, KeyError):
+            counts = True
+        if counts:
+            found.append(row)
+    histories = _histories(conn, [row["source_ref"] for row in found], host_uid=host_uid, fleet_uid=fleet_uid)
+    for row in found:
+        try:
+            permission = _row_permission(conn, row, histories, root=root)
+        except TaskQueryError:
+            return True
+        if permission is not None and permission.state != "approved":
+            return True
+    return False
+
+
 def _older_waits(conn, before, *, root, host_uid, fleet_uid):
     """Whether a request older than ``before`` may still wait: one with no later decision on record, unless
     nothing proves it a request (``_row_permission``). A recorded decision counts here without its own

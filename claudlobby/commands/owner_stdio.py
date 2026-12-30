@@ -41,9 +41,9 @@ _ACTIONS = frozenset(("prepare_directories", "initialize_owner", "pair_owner",
     "allow_setup", "actor_alias", "register_actor", "allow_messages", "install_provider",
     "start_workspace", "initialize_link_storage", "link_provider", "start_team", "finish_team", "answer_request",
     "add_project", "new_project", "remove_project", "stop_team", "start_again", "change_settings", "add_bot",
-    "set_lead"))
+    "set_lead", "allow_checked_merges", "ask_before_merges"))
 #: What the computer run can be asked for beside its own steps, at most one per start.
-_INTENTS = {"link_claude", "start_team", "answer", "project", "run_team", "settings", "add_bot", "set_lead"}
+_INTENTS = {"link_claude", "start_team", "answer", "project", "run_team", "settings", "add_bot", "set_lead", "checked_merges"}
 _BASE = {"version", "type", "seq", "session_id"}
 _FIELDS = {
     "start": {"profile", "expected_uid", "source_revision", "binding_sha256", "finish_setup"},
@@ -205,7 +205,8 @@ class OwnerStdio:
         projects; or the running-team intent, ``run_team``: ``{"fleet", "do"}``, a team's stop or its taking back;
         or the settings intent, ``settings``: ``{"fleet", "target", "set"}``, a name, a mission, a voice or a model;
         or the new-bot intent, ``add_bot``: ``{"fleet", "bot"}``, one more bot for a team, and ``project`` for its first one;
-        or the lead intent, ``set_lead``: ``{"fleet", "lead"}``, the bot that runs a team from now on.
+        or the lead intent, ``set_lead``: ``{"fleet", "lead"}``, the bot that runs a team from now on;
+        or the merges intent, ``checked_merges``: ``{"fleet", "do"}``, whether a team merges checked changes without asking.
         That start alone may be ``START_BYTES`` long, and ``CHOICES_BYTES`` with choices. With any intent but
         the link's and a null ``update_record`` its ``binding_sha256`` may be null: the intent-first
         run, which the computer admits by its own reads (``host_owner_setup._intent_first``)."""
@@ -242,6 +243,7 @@ class OwnerStdio:
                     or "settings" in value and not _settings_intent(value["settings"])
                     or "add_bot" in value and not _bot_intent(value["add_bot"])
                     or "set_lead" in value and not _lead_intent(value["set_lead"])
+                    or "checked_merges" in value and not _merges_intent(value["checked_merges"])
                     # Intent-first carries an intent, never the link's, and names no record: the page read nothing.
                     or first and (known is not None or not intents - {"link_claude"})
                     or known is not None and (
@@ -428,8 +430,20 @@ def _running_intent(value):
     """The start's running-team intent: exactly ``{"fleet", "do"}``, a team's name and ``stop``, ``stop_now``,
     ``keep`` or ``start`` (``plane/team_running.py``). One whole team per run."""
     from ..plane.team_running import DO
-    return (type(value) is dict and set(value) == {"fleet", "do"} and value["do"] in DO
+    return _team_does(value, DO)
+
+
+def _team_does(value, known):
+    """Exactly ``{"fleet", "do"}``: a team's name and one of the ``known`` things to do."""
+    return (type(value) is dict and set(value) == {"fleet", "do"} and value["do"] in known
             and isinstance(value["fleet"], str) and _FLEET.fullmatch(value["fleet"]) is not None)
+
+
+def _merges_intent(value):
+    """The start's merges intent: exactly ``{"fleet", "do"}``, a team's name and ``allow`` or ``ask``
+    (``plane/team_merges.py``)."""
+    from ..plane.team_merges import DO
+    return _team_does(value, DO)
 
 
 def _settings_intent(value):
@@ -592,6 +606,7 @@ def dispatch(args):
                 configured.settings = request.get("settings")
                 configured.add_bot = request.get("add_bot")
                 configured.set_lead = request.get("set_lead")
+                configured.checked_merges = request.get("checked_merges")
                 result = run_computer(configured, paths, store, consent=consent, profile=profile,
                                       **({"ssh": ssh} if ssh is not None else {}))
             else:

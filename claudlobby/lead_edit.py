@@ -24,7 +24,7 @@ from uuid import uuid4
 
 import yaml
 
-from .bot_edit import SETTINGS, TEAM_FILES, TeamFileDiffers, _looks_after, _reader, _refusing
+from .bot_edit import MERGES, SETTINGS, TEAM_FILES, TeamFileDiffers, _looks_after, _reader, _refusing
 from .commands.setup import OPENING_RULE
 from .composer import WORKER_SUDO_DENY
 from .git_projects import PROJECTS_FOLDER
@@ -66,7 +66,7 @@ _LEADS = (
             *(f"--fleet * checkin {some} *" for some in ("list", "record", "show")))),
         "Bash(claudlobby --fleet * brief *)", "Bash(claudlobby --fleet * fleet status *)", "Bash(claudron lookup *)",
         "Bash(gh pr list *)", "Bash(python3 *issue-intake.py* list *)")), frozenset()),
-    ("Put a change into the project, after your OK for each one.", frozenset(("Bash(claudlobby --json project merge *)",)),
+    (MERGES, frozenset(("Bash(claudlobby --json project merge *)",)),
      frozenset(("Bash(claudlobby project merge *)", "Bash(claudlobby * project merge *)"))),
     (LOOKS_AFTER, frozenset(f"Bash(claudlobby --json fleet {command})" for command in (
         "start --workers", "stop --workers", "stop --workers --now", "stop --workers --cancel", "restart --workers", "reload",

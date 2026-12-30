@@ -4,8 +4,9 @@ A local project's shared repository is bare. Each bot keeps its own clone at
 ``projects/<name>`` (start-bot.sh clones a missing one: ``clone_project_copies``
 in lib-common.sh). Work reaches ``main`` only through ``claudlobby project
 merge``: the lead requests a merge of one reviewed commit, and after the owner
-approves that exact request the same command merges it. Only the team's lead
-does either. A new repository refuses every push to `main`, forced pushes and
+approves that exact request the same command merges it. Where the owner has let
+the team, ``--checked`` merges one that another bot found good without asking
+(``merge_checked``). Only the team's lead does any of it. A new repository refuses every push to `main`, forced pushes and
 branch deletions, and keeps a reflog of every update. Bots share one account,
 so these are accident guards, not a wall.
 """
@@ -101,8 +102,9 @@ def _env() -> dict:
 
 
 def _run(git_dir: Path, *args: str, input: str | None = None, identity: tuple[str, str] | None = None,
-         objects_of: Path | None = None) -> subprocess.CompletedProcess:
-    """Run git on *git_dir*, with the objects of the repository *objects_of* when it names one."""
+         objects_of: Path | None = None, errors: str | None = None) -> subprocess.CompletedProcess:
+    """Run git on *git_dir*, with the objects of the repository *objects_of* when it names one. *errors* is what
+    becomes of an answer that isn't text."""
     env = _env()
     if identity is not None:
         env.update(GIT_AUTHOR_NAME=identity[0], GIT_AUTHOR_EMAIL=identity[1],
@@ -121,7 +123,7 @@ def _run(git_dir: Path, *args: str, input: str | None = None, identity: tuple[st
     settings = () if args[0] == "config" else _SETTINGS
     try:
         return subprocess.run(["git", f"--git-dir={git_dir}", *settings, *args], input=input, env=env,
-                              capture_output=True, text=True, timeout=_TIMEOUT.get())
+                              capture_output=True, text=True, errors=errors, timeout=_TIMEOUT.get())
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ProjectGitError("unavailable", "git could not run on the shared repository") from exc
 
@@ -271,16 +273,34 @@ def reflog_message(branch: str, commit: str, *, task_id: str, permission_id: str
     return f"project merge of {branch} at {commit}: task {task_id}, permission {permission_id}, request {request_id}"
 
 
-def recorded_update(git_dir: Path, message: str) -> tuple[str, str] | None:
-    """The (before, after) of the `main` update logged as exactly *message*, if any.
+def _main_updates(git_dir: Path):
+    """Every update of `main` that the shared repository logged, newest first: (before, after, message).
 
-    Every update of `main` is logged, so the entry just older than it holds `before`.
+    Every update of `main` is logged, so the entry just older than one holds its `before`.
     """
     listed = _run(git_dir, "reflog", "show", "--format=%H%x00%gs", _MAIN)
     entries = [line.partition("\0")[::2] for line in listed.stdout.splitlines()] if listed.returncode == 0 else []
-    for (after, subject), (before, _) in zip(entries, entries[1:]):
-        if subject == message:
-            return before, after
+    return [(before, after, message) for (after, message), (before, _) in zip(entries, entries[1:])]
+
+
+def recorded_update(git_dir: Path, message: str) -> tuple[str, str] | None:
+    """The (before, after) of the `main` update logged as exactly *message*, if any."""
+    return next(((before, after) for before, after, logged in _main_updates(git_dir) if logged == message), None)
+
+
+def _checked_message(branch: str, commit: str, *, task_id: str) -> str:
+    """How the reflog message of a merge without the owner begins. Like ``reflog_message``, but who checked it and the
+    request come after."""
+    return f"project merge of {branch} at {commit}: task {task_id}, checked by "
+
+
+def _checked_update(git_dir: Path, branch: str, commit: str, *, task_id: str):
+    """The newest `main` update that ``merge_checked`` logged for this task, branch and commit, under any request:
+    (before, after, the bots that checked it), or None."""
+    line = re.compile(re.escape(_checked_message(branch, commit, task_id=task_id)) + r"([^:]+), request [0-9a-f-]{36}")
+    for before, after, message in _main_updates(git_dir):
+        if found := line.fullmatch(message):
+            return before, after, tuple(found[1].split(", "))
     return None
 
 
@@ -322,9 +342,14 @@ def merge_into_main(git_dir: Path, commit: str, *, message: str, reflog: str,
             raise ProjectGitError("unavailable", "git could not merge in the shared repository")
         tree = merged.stdout.splitlines()[0]
         after = _git(git_dir, "commit-tree", tree, "-p", before, "-p", commit, "-m", message, identity=identity)
-    if _run(git_dir, "update-ref", "--create-reflog", "-m", reflog, _MAIN, after, before).returncode:
-        raise ProjectGitError("main_moved", "main changed during the merge; nothing was merged, ask again")
+    _update_main(git_dir, before, after, reflog)
     return before, after
+
+
+def _update_main(git_dir: Path, before: str, after: str, reflog: str) -> None:
+    """Move `main` from *before* to *after*, logged as *reflog*, or not at all if it isn't at *before* any more."""
+    if _run(git_dir, "update-ref", "--create-reflog", "-m", reflog, _MAIN, after, before).returncode:
+        raise ProjectGitError("main_moved", "main changed during the merge; nothing was merged, try again")
 
 
 # --- the merge request and the merge, through the task permission owner -------
@@ -725,3 +750,161 @@ def merge_project(ctx, request_id: str, project, *, branch: str, commit: str, pe
             receipt = _prepare(store, ctx, "project.merge", semantic, (raw,), task_id, permission.assignment_id)
             _commit(store, ctx, conn, receipt, (raw,), check, read_task=False)
             return MergeResult(request_id, project.name, task_id, permission_id, branch, commit, *recorded, False)
+
+
+# --- a merge without the owner, once another bot has checked it ----------------
+
+#: What a team never merges without the owner, wherever it is in the project and however it is written: what its bots
+#: are told or run by, and the usual files for checking a project or putting it online.
+_STEERING_FOLDERS = frozenset((".claude", ".github", ".husky", ".githooks"))
+_STEERING_FILES = frozenset((
+    "claude.md", "claude.local.md", "agents.md", ".mcp.json", ".pre-commit-config.yaml", "lefthook.yml", "lefthook.yaml",
+    ".gitlab-ci.yml", "vercel.json", "netlify.toml", "fly.toml", "railway.json", "railway.toml", "render.yaml",
+    "wrangler.toml", "wrangler.json", "wrangler.jsonc", "procfile", "dockerfile", "docker-compose.yml",
+    "docker-compose.yaml", "docker-compose.override.yml", "docker-compose.override.yaml", "compose.yml", "compose.yaml",
+    "compose.override.yml", "compose.override.yaml"))
+
+
+@dataclass(frozen=True)
+class CheckedMerge:
+    request_id: str
+    project: str
+    task_id: str
+    checked_by: tuple[str, ...]
+    branch: str
+    commit: str
+    before: str
+    after: str
+    replayed: bool
+
+    def as_dict(self) -> dict:
+        return {**asdict(self), "checked_by": list(self.checked_by), "merge": "fast_forward"}
+
+
+def _ask_owner(reason: str, why: str) -> ProjectGitError:
+    return ProjectGitError(reason, f"{why}; ask the owner with --request")
+
+
+def _steers(path: str) -> bool:
+    parts = path.casefold().split("/")
+    return parts[-1] in _STEERING_FILES or not _STEERING_FOLDERS.isdisjoint(parts)
+
+
+def _agreed(ctx, conn, git_dir: Path, project, task, branch: str, commit: str, main: str) -> tuple[str, ...]:
+    """The bots that checked *commit*, when nothing about it needs the owner: *main* is what the project holds."""
+    from .plane.team_merges import merging
+    from .review_queries import checked_by, checkers
+    from .task_permissions import merge_stands_open
+
+    fleet, held = ctx.context.fleet, task.current_assignment
+    if not task.open:
+        raise ProjectGitError("task_closed", "the task has ended")
+    if task.project_key != project.name:
+        raise _ask_owner("other_project", "the task wasn't admitted for this project")
+    if held is None or held.assignee_uid != ctx.caller.uid:
+        raise ProjectGitError("task_not_held", "take the task back first, then try again")
+    if not _is_ancestor(git_dir, main, commit):
+        raise ProjectGitError("behind_main", "the commit doesn't have what main has now; merge main into the branch, "
+                              "have the new commit checked and try again")
+    if branch_tip(git_dir, branch) != commit:
+        raise ProjectGitError("branch_moved", f"the shared repository's {branch} is not at that commit")
+    # Every commit that the merge would add, with the addresses as they are stored.
+    added = [line.split("\0") for line in _git(
+        git_dir, "log", "--format=%H%x00%ae%x00%ce", f"{main}..{commit}", errors="surrogateescape").splitlines()]
+    commits = {entry[0] for entry in added}
+
+    def concerns(target):
+        named = parse_merge_target(target)
+        return named is not None and named[0] == project.name and named[2] in commits
+
+    if merge_stands_open(conn, task.task_id, concerns, root=ctx.root, host_uid=ctx.host_uid, fleet_uid=ctx.fleet_uid):
+        raise _ask_owner("owner_decides", "the owner was asked about this change, or about one that is in it, and hasn't agreed")
+    who = checkers({bot: config.role for bot, config in fleet.bots.items()})
+    bots, why = checked_by(task, {bot: ctx.bots[bot].uid for bot in who if bot in ctx.bots}, commit, lead=ctx.caller.uid)
+    if why == "not_checked":
+        raise _ask_owner(why, "no other bot that checks this team's work was given the task")
+    if why is not None:
+        raise ProjectGitError(why, "not every bot that was given the task to check found this commit good in its newest "
+                              "report; have it mended or checked again")
+    own = {commit_identity(bot, config.name, fleet.name)[1] for bot, config in fleet.bots.items() if bot not in bots}
+    if any(len(entry) != 3 or not own.issuperset(address.lower() for address in entry[1:]) for entry in added):
+        raise _ask_owner("other_author", "it holds a commit by somebody else than this team's bots, or by one that checked it")
+    # -z and no renames: each path as it is, also the one that a moved file had before.
+    changed = _git(git_dir, "diff-tree", "-r", "-z", "--no-renames", "--name-only", "--ignore-submodules=none",
+                   main, commit, errors="surrogateescape")
+    if any(map(_steers, changed.split("\0"))):
+        raise _ask_owner("steering_files", "it changes what the bots are told, or how the project is checked or put online")
+    if ctx.fleet_uid not in (merging(ctx.root) or ()):
+        raise _ask_owner("not_allowed", "the owner hasn't let this team merge by itself, or that can't be read")
+    return bots
+
+
+def _on_record(ctx, conn, project, task_id: str, branch: str, update) -> bool:
+    """Whether a `project_merged` already names this update of `main`."""
+    from .task_state import TASK_EMITTER
+
+    fields = {"project": project.name, "task_id": task_id, "branch": branch, "before": update[0], "after": update[1]}
+    named = " AND ".join(f"json_extract(detail, '$.{field}')=?" for field in fields)
+    return conn.execute("SELECT 1 FROM events WHERE kind='system' AND event='project_merged' AND emitter=? "
+                        f"AND fleet_uid=? AND CASE WHEN json_valid(detail) THEN {named} END",
+                        (TASK_EMITTER, ctx.fleet_uid, *fields.values())).fetchone() is not None
+
+
+def merge_checked(ctx, request_id: str, project, *, task_id: str, branch: str, commit: str) -> CheckedMerge:
+    """Merge *commit* into `main` without asking the owner, who has let this team do so, once another bot of it
+    found exactly this commit good, and record `project_merged` with who that was.
+
+    Everything is checked against one reading of `main`, and `main` moves from exactly that or not at all: never with
+    a merge commit, whose files nobody checked. Whatever doesn't hold changes nothing and says why. A merge that was
+    cut off before its record is recorded by the next try, under any request, once.
+    """
+    from .plane.team_answer import project_copy
+    from .request_receipts import locked_request, semantic_digest
+    from .task_operations import _commit, _existing, _locked_task, _prepare, _raw, _reader, _replayed
+    from .task_queries import show_task
+
+    check_branch(project, branch, commit)
+    git_dir = _admitted(ctx, project)
+    if project_copy(project) is not None:
+        raise _ask_owner("github_copy", "the project is also kept on GitHub")
+    semantic = semantic_digest({"project": project.name, "branch": branch, "commit": commit, "checked": task_id})
+
+    def result(bots, before, after, replayed):
+        return CheckedMerge(request_id, project.name, task_id, tuple(bots), branch, commit, before, after, replayed)
+
+    with locked_request(ctx.root, ctx.fleet_uid, request_id) as store, _reader(ctx) as conn:
+        previous = _existing(store, ctx, "project.merge", semantic)
+        with _locked_task(store, task_id) as check:
+            if _replayed(store, previous, conn):
+                (detail,) = conn.execute("SELECT detail FROM events WHERE event_id=?",
+                                         (previous.intent.stages[0].facts[0].event_id,)).fetchone()
+                data = json.loads(detail)
+                return result(data["checked_by"], data["before"], data["after"], True)
+            main = _git(git_dir, "rev-parse", "--verify", f"{_MAIN}^{{commit}}")
+            if _run(git_dir, "cat-file", "-e", f"{commit}^{{commit}}").returncode:
+                raise ProjectGitError("commit_missing", "the shared repository does not hold that commit")
+            subject = _run(git_dir, "log", "-1", "--format=%s", commit, errors="replace").stdout.strip()[:200]
+            update = _checked_update(git_dir, branch, commit, task_id=task_id)
+            if update is not None:
+                # Merged by this form already. Record it if it was cut off before that.
+                if not _is_ancestor(git_dir, update[1], main):
+                    raise ProjectGitError("not_merged", "main does not hold the update this merge logged")
+                if _on_record(ctx, conn, project, task_id, branch, update):
+                    raise ProjectGitError("already_merged", "main already holds that commit")
+                before, after, bots = update
+            elif _is_ancestor(git_dir, commit, main):
+                raise ProjectGitError("already_merged", "main already holds that commit")
+            else:
+                task = show_task(conn, task_id, fleet_uid=ctx.fleet_uid).require_resolved()
+                bots = _agreed(ctx, conn, git_dir, project, task, branch, commit, main)
+                before, after = main, commit
+                _update_main(git_dir, before, after, _checked_message(branch, commit, task_id=task_id)
+                             + f"{', '.join(bots)}, request {request_id}")
+            raw = _raw(ctx, request_id, "system", {
+                "event": "project_merged", "subject_kind": "actor", "subject": ctx.caller.alias,
+                "data": {"project": project.name, "task_id": task_id, "checked_by": list(bots),
+                         "branch": branch, "commit": commit, "before": before, "after": after,
+                         "commit_subject": subject, "operation_request_id": request_id}}, previous)
+            receipt = _prepare(store, ctx, "project.merge", semantic, (raw,), task_id)
+            _commit(store, ctx, conn, receipt, (raw,), check, read_task=False)
+            return result(bots, before, after, False)

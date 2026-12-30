@@ -938,8 +938,8 @@ def test_computer_with_the_project_key_takes_the_same_route(installed, tmp_path)
     assert snapshot(home) == before
 
 
-# The computer run's running-team, settings, new-bot and lead intents: run_team, settings, add_bot and set_lead, held to the same rules as the project key.
-@pytest.mark.parametrize("key", ["run_team", "settings", "add_bot", "set_lead"])
+# The computer run's running-team, settings, new-bot, lead and merges intents: run_team, settings, add_bot, set_lead and checked_merges, held to the same rules as the project key.
+@pytest.mark.parametrize("key", ["run_team", "settings", "add_bot", "set_lead", "checked_merges"])
 @pytest.mark.parametrize("extra", [{}, {"update_record": RECORD}, {"binding_sha256": None}])
 def test_prelude_computer_request_takes_the_running_team_and_settings_keys(extra, key):
     module = payload()
@@ -978,6 +978,13 @@ def test_prelude_computer_request_takes_the_running_team_and_settings_keys(extra
     *[(action, frame(set_lead=True)) for action in ("setup", "status", "api")],
     *[(action, frame(update_record=None, set_lead=True)) for action in ("setup", "status", "api")],
     ("computer", frame(update_record=RECORD, binding_sha256=None, set_lead=True)),
+    *[("computer", frame(update_record=None, checked_merges=value)) for value in (False, None, 1, "true", {"fleet": "web-app", "do": "allow"})],
+    *[("computer", frame(update_record=None, checked_merges=True, **{other: True}))
+      for other in ("link_claude", "start_team", "answer", "project", "run_team", "settings", "add_bot", "set_lead")],
+    ("computer", frame(checked_merges=True)),
+    *[(action, frame(checked_merges=True)) for action in ("setup", "status", "api")],
+    *[(action, frame(update_record=None, checked_merges=True)) for action in ("setup", "status", "api")],
+    ("computer", frame(update_record=RECORD, binding_sha256=None, checked_merges=True)),
 ])
 def test_prelude_running_team_and_mission_keys_refuse_anything_else(action, raw):
     module = payload()
