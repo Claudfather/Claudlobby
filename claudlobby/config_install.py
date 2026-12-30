@@ -219,15 +219,36 @@ def _shared_outputs(plan):
     return shared
 
 
-def missing_review_output(plan, current):
-    """A changed output needs its verified old copy for comparison. An exact repair does not."""
-    published = {row["target"]: row["state"] for row in current["owned_outputs"]}
+def outputs_put_right(plan, current) -> list[dict]:
+    """Every generated file that is not as it was published, and what a yes to this plan does to it. Nobody may lose
+    a change of theirs without having read its name first. A missing folder is named once, for all that was in it."""
+    from .published_state import _ALWAYS_DIFFER
+
+    found = {}
+
+    def look(path, was, now, then):
+        if now in (was, then):
+            return
+        if was["kind"] == now["kind"] == "directory":
+            for name in was["entries"] | now["entries"]:
+                look(path / name, *(node.get("entries", {}).get(name, {"kind": "absent"}) for node in (was, now, then)))
+            return
+        if now["kind"] != "absent":
+            state = "removed" if then["kind"] == "absent" else "replaced"
+        else:
+            state = "missing" if then == was else "missing_changed"
+            while not os.path.lexists(path.parent):
+                path = path.parent
+        found[str(path)] = state if found.get(str(path), state) == state else "missing_changed"
+
+    published = {row["target"]: _desired(row["state"]) for row in current["owned_outputs"]}
     for change in plan.changes:
-        old = published.get(change.target)
-        if old and old["kind"] not in ("directory", "absent") and old != change.after:
-            if change.before["node"] != _desired(old):
-                return True
-    return False
+        now, then = review_nodes(change)
+        was = published.get(change.target, {"kind": "absent"})
+        # A plain folder holds what is a bot's own, and names no file here.
+        if change.after["kind"] != "directory" and Path(change.target).name not in _ALWAYS_DIFFER:
+            look(Path(change.target), was, now, then)
+    return [{"path": path, "state": found[path]} for path in sorted(found)]
 
 
 def check_publication_targets(plan, current):

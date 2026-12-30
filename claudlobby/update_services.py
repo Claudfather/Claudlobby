@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 from copy import copy
+from dataclasses import replace
 import hashlib
 import json
 import os
@@ -191,6 +192,12 @@ def _check(snapshot):
         raise UpdateError(f"native definition changed: {snapshot['path']}")
 
 
+def _check_generated(row):
+    """The published file is still the frozen one, or still missing where the preparation found it so."""
+    if not row.get("puts_back") or os.path.lexists(row["generated"]["path"]):
+        _check(row["generated"])
+
+
 def _enabling_links(installed):
     """Every link that has systemd start this unit by its name. It can dangle, and glob() alone skips a link that does."""
     return [link for folder in sorted(installed.parent.glob("*.wants"))
@@ -347,10 +354,20 @@ def freeze_service_intent(current_snapshot, adapter, install_directory, *, candi
             raise UpdateError("initial native preparation requires exact candidate render")
         rows = []
     else:
-        declarations = current_git_declarations(current_snapshot, manager)
+        # Only the render of `config apply` writes a missing file again. Every other update refuses for it.
+        # A file with no copy left that the render doesn't have either needs nothing here, so it has no row.
+        absent = {} if rendered is not None and rendered.effects.get("update_intent") == "settings" else None
+        declarations = current_git_declarations(current_snapshot, manager, absent)
+        if absent:
+            again = {str(declaration.source): content for declaration, _, content
+                     in staged_git_declarations(candidate_snapshot, rendered, manager)}
+            absent = {source: replace(file, content=again.get(source)) for source, file in absent.items()}
         inventory = read_whole_inventory(lambda: collect_enrollment(
-            Path(current_snapshot["data_root"]), declarations, adapter=_in_groups(adapter)).require_complete())
+            Path(current_snapshot["data_root"]), declarations, adapter=_in_groups(adapter), absent=absent).require_complete())
         rows = inventory.payload()["units"]
+        for row in rows:
+            if row["declaration"]["source"] in (absent or ()):
+                row["puts_back"] = True
     scheduled = {row["declaration"]["service"] for row in rows
                  if row["target"].endswith(".timer")}
     for row in rows:
@@ -998,7 +1015,7 @@ def quiesce_consumer(store, key, adapter):
         return progress
     if progress.get("session_gone"):
         row = {**row, "session_gone": True}
-    _check(row["generated"])
+    _check_generated(row)
     _darwin(adapter, row)
     if not is_unit_template(key) and progress.get("stop") is None and (progress.get("park") is None or row.get("legacy_parked")):
         if not row.get("legacy_parked"):

@@ -334,7 +334,7 @@ def _settings_review(record, current, candidate, rendered, rows, package):
     from .active_config import snapshot_context
     from .composer import effective_permission_mode
     from .config_evidence import account_settings_digest, compare_settings, named_proof, open_settings
-    from .config_install import change_effect, missing_review_output
+    from .config_install import change_effect, outputs_put_right
     from .known_values import KNOWN_EFFORTS, is_known_model
 
     basis = record["publication_basis"]
@@ -347,10 +347,9 @@ def _settings_review(record, current, candidate, rendered, rows, package):
     review = {"gaps": gaps} if gaps else {}
     if basis.get("account_settings") != account_settings_digest(rendered, package):
         review["hold"] = "account_review_required"
-    elif missing_review_output(rendered, current):
-        review["hold"] = "output_review_required"
-    if "hold" in review:
         categories.append(review["hold"])
+    if outputs := outputs_put_right(rendered, current):
+        review["outputs"] = outputs
     if rendered.effects["restart_notice"] != basis["restart_notice"]:
         categories.append("restart_notice")
         after = rendered.effects["restart_notice"]

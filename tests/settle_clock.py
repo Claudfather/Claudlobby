@@ -31,7 +31,7 @@ def moving_catalog_gate(monkeypatch, moves=1):
     admits. Undoes any fixture's stand-in for the gate. Returns the reads (each its root) and the waits."""
     reads = []
 
-    def read(root=None):
+    def read(root=None, **_kwargs):
         reads.append(root)
         if moves is None or len(reads) <= moves:
             raise CommandFailure("unavailable", "operator ancestry could not be verified: " + MOVED,

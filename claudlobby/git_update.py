@@ -2413,7 +2413,7 @@ def _application_environment(installation, python):
 
 
 def _application_stage(store, stage, *, source=None, python=None, runtime_fd=None, initialization=None, convert_sealed=False,
-                       mission_owner=False, require_basis=None):
+                       mission_owner=False, settings=False, require_basis=None):
     """One fixed private stage in a fresh verified application process."""
     store._assert_locked()
     if stage not in _STAGES:
@@ -2440,6 +2440,10 @@ def _application_stage(store, stage, *, source=None, python=None, runtime_fd=Non
         if stage != "authorize" or initialization is not None or convert_sealed:
             raise UpdateError("mission owner admission is limited to a new reviewed edit")
         args.append("--mission-owner")
+    if settings:
+        if stage != "authorize" or initialization is not None or convert_sealed or mission_owner:
+            raise UpdateError("a settings review is named only at its operator authorization")
+        args.append("--settings")
     if convert_sealed:
         if stage != 'authorize' or initialization is not None:
             raise UpdateError('sealed conversion is accepted only at local authorization')
@@ -4483,6 +4487,8 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
             options["convert_sealed"] = True
         elif mission_owner:
             options["mission_owner"] = True
+        elif update_intent == "settings":
+            options["settings"] = True
         authorized = _authorize_operator(store, **options)
         if not pending:
             software = update_intent == "software" and from_prepared_remote
@@ -7463,6 +7469,15 @@ _GAP_SAYS = {
 }
 
 
+#: What a yes does to a generated file that is not as it was published.
+_OUTPUT_SAYS = {
+    "missing": "Missing, goes back as it was published",
+    "missing_changed": "Missing, goes back with the changes above",
+    "replaced": "Changed by hand, this yes replaces it",
+    "removed": "Changed by hand, this yes removes it",
+}
+
+
 def _show_settings(held, review):
     print(f"Software stays at {held['target']}. Request {held['request_id']}.")
     for change in review["changes"]:
@@ -7475,7 +7490,10 @@ def _show_settings(held, review):
         else:
             print(f"{who}  {field} changed")
     print("Changed groups: " + ", ".join(review["categories"]))
-    print("Service plan in stop order. Only running bots restart.")
+    for output in review.get("outputs", ()):
+        path = output["path"]  # a file that nobody published can have any name
+        print(f"{_OUTPUT_SAYS[output['state']]}: {path if path.isprintable() else ascii(path)}")
+    print("A yes stops what runs on this computer and starts it again. What is stopped stays stopped. In stop order:")
     for row in review["services"]:
         effect = f", switch {row['switch']}" if row["switch"] else ""
         print(f"  {row['unit']}  {row['state']}{effect}")
@@ -7531,11 +7549,9 @@ def _settings_cli(installation, argv, *, deciding):
                 return _command_result(args, "unchanged", 0, "Settings are unchanged. Nothing was stopped.")
             effects = held["review_effects"]
             if reason := review.get("hold"):
-                why = ("The account binding or its policy differs from the published one."
-                       if reason == "account_review_required" else
-                       "The previous output is missing or differs from the published copy. Check config diff.")
                 return _command_result(args, reason, 6,
-                    f"{why} Nothing stopped. Verify the original settings before reviewing again. To decline, run "
+                    "The account binding or its policy differs from the published one. Nothing stopped. Verify the "
+                    "original settings before reviewing again. To decline, run "
                     f"claudlobby host update continue --expected-request {args.expected_request} --decline {effects}",
                     next_step="decline", review=effects)
             if len(json.dumps(review)) > _PROGRESS_BYTES - 1024:
