@@ -31,8 +31,8 @@ NOTHING_TYPED = TransportOutcome("failed", reason="recipient-menu-open")
 
 
 class Team:
-    """A lead, the bot worker, and the bot caller. ``typed`` holds the texts under the delivery's own lines, ``sent`` the
-    whole of each."""
+    """A lead, the bot worker, and the bot caller. ``typed`` holds the texts under the delivery's own lines, ``sent``
+    the whole of each."""
 
     def __init__(self, found):
         self.ctx, self.route, self.package, self.conn, _task, _assignment = _manager_delivery(found)
@@ -273,10 +273,11 @@ def _box(wire):
 
 def _held(wire, message_id):
     library = Path(deliveries.__file__).parent / "_runtime_scripts/lib-common.sh"
-    return subprocess.run(["bash", "-c", '. "$1"; set +e; trap - ERR; held_delivery_match "$2" "$3" empty', "_", str(library),
-                           _box(f"{wire}\n⟦plane:{message_id}⟧"), message_id],
-                          env={"PATH": os.environ["PATH"], "HOME": os.environ["HOME"]}, capture_output=True, text=True,
-                          encoding="utf-8", timeout=60).stdout
+    asks = '. "$1"; set +e; trap - ERR; held_delivery_match "$2" "$3" empty'
+    return subprocess.run(
+        ["bash", "-c", asks, "_", str(library), _box(f"{wire}\n⟦plane:{message_id}⟧"), message_id],
+        env={"PATH": os.environ["PATH"], "HOME": os.environ["HOME"]}, capture_output=True, text=True,
+        encoding="utf-8", timeout=60).stdout
 
 
 @pytest.mark.parametrize("mark, as_it_was", [
@@ -362,7 +363,8 @@ def test_instructions_that_wait_carry_it_and_so_do_the_ones_that_replace_them(es
 def test_instructions_a_free_worker_gets_at_once_answer_what_went_along(
         estate, monkeypatch, readable, arrives):  # noqa: F811
     desk = Handover(estate, monkeypatch)
-    desk.assignment_id = tasks.reassign(desk.ctx, str(uuid4()), desk.task_id, bot_id="worker", reason="again").assignment_id
+    desk.assignment_id = tasks.reassign(
+        desk.ctx, str(uuid4()), desk.task_id, bot_id="worker", reason="again").assignment_id
     desk.arrives = arrives
     if not readable:
         monkeypatch.setattr(deliveries.handover_history, "_compose", _breaks)
@@ -374,7 +376,8 @@ def test_instructions_a_free_worker_gets_at_once_answer_what_went_along(
         answer = unsure.value.data
     told = answer["history"]
     assert len(desk.typed) == 1 and told["state"] == ("included" if readable else "unread")
-    assert told["note"].startswith("the task's history went along: " if readable else "the task's history could not be read")
-    assert told.get("reports") == (0 if readable else None) and told.get("reason") == (None if readable else "ValueError")
+    assert told["note"].startswith(
+        "the task's history went along: " if readable else "the task's history could not be read")
+    assert (told.get("reports"), told.get("reason")) == ((0, None) if readable else (None, "ValueError"))
     if arrives:
         assert desk.hand(request_id=desk.request_id)["history"]["state"] == "as_first_recorded"

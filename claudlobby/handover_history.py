@@ -1,11 +1,12 @@
 """What a bot that takes over a task reads under its lead's words: the first request and the reports of earlier holders.
 
-It holds what `task show` and `fleet reports list` give every bot of the team, and nothing else. A pane gets line breaks
-as spaces, so each line says what it is and each text stands in quotes.
+It holds only what `task show` and `fleet reports list` show. A pane gets line breaks as spaces, so each line says what
+it is and each text stands in quotes; a quote sign inside a text is written as '.
 """
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from typing import NamedTuple
 
@@ -22,6 +23,12 @@ TITLE, ASKED, REASON, WORDS = 120, 700, 200, 400
 #: How a report's event reads.
 _KINDS = {"progress": "progress", "blocked_waiting": "blocked", "returned_blocked": "returned",
           "completed": "completed", "failed": "failed"}
+#: Written as an apostrophe inside a recorded text.
+_QUOTE_SIGNS = dict.fromkeys(map(ord, '"“”„‟＂〝〞〟'), "'")
+#: Written out, as `visible` writes a control character. The two joiners that emoji and some scripts need stay.
+_SHOWN_NOWHERE = re.compile("[\u200b\u2060\ufeff\U000e0000-\U000e007f]")
+#: The marks of a delivery and of pasted text, also with blanks inside. Written with a round bracket at the start.
+_MARKS = re.compile("|".join(" *".join(map(re.escape, mark)) for mark in ("⟦plane:", "[Claudlobby", "[Pastedtext#")))
 
 
 class History(NamedTuple):
@@ -84,6 +91,13 @@ def on_record(conn: sqlite3.Connection, message_id: str, *, words: str) -> Histo
     return History(under_them, {"state": "as_first_recorded", "note": f"the message is the one first recorded{told}"})
 
 
+def _written(text: str) -> str:
+    """A recorded text as the history types it: on one line, with the signs above written their other way."""
+    line = _SHOWN_NOWHERE.sub(lambda found: f"\\u{ord(found[0]):04x}" if found[0] < "\U00010000" else
+                              f"\\U{ord(found[0]):08x}", visible(" ".join(text.split())))
+    return _MARKS.sub(lambda found: f"({found[0][1:]}", line.translate(_QUOTE_SIGNS))
+
+
 def _compose(conn, task, assignment, bots, more, room) -> History | None:
     """Newest report first, until the next one does not fit. None when not even the request does."""
     from .commands.task_read import _names, _recorded_clock, _reported, _who
@@ -92,9 +106,12 @@ def _compose(conn, task, assignment, bots, more, room) -> History | None:
 
     def quoted(text: str, most: int) -> str:
         nonlocal cut
-        whole = visible(" ".join(text.split()))
+        whole = _written(text)
         cut += len(whole) > most
         return f'"{shortened(whole, most)}"'
+
+    def who(uid) -> str:
+        return _written(names(uid))
 
     def said(event, most: int) -> str:
         text, state = words_of(event)
@@ -104,12 +121,15 @@ def _compose(conn, task, assignment, bots, more, room) -> History | None:
                   and one.terminal_event.successor_id == assignment.assignment_id), None)
     reports = sorted((event for event in task.history if _reported(event) and event.event in _KINDS
                       and event.ingest_seq < assignment.ingest_seq), key=lambda event: event.ingest_seq, reverse=True)
-    who = _who(_names(conn, {event.actor_uid for event in (*reports, *filter(None, [moved])) if event.actor_uid}, bots))
+    spoken = (*reports, *filter(None, [moved]))
+    names = _who(_names(conn, {event.actor_uid for event in spoken if event.actor_uid}, bots))
     clock, total = _recorded_clock(), len(reports)
     lines = [HEADING, f"Task: {quoted(task.title, TITLE)}"]
     asked = bool(task.body and task.body.strip())
-    if asked:
-        lines.append(f"First asked: {quoted(task.body, ASKED)}")
+    # A task's row does not say whether its text was kept private or never given: the oldest words beside it tell.
+    private = not asked and bool(spoken) and words_of(min(spoken, key=lambda event: event.ingest_seq))[1] == "withheld"
+    if asked or private:
+        lines.append(f"First asked: {quoted(task.body, ASKED) if asked else '(withheld)'}")
     if moved is not None:
         lines.append(f"Handed over {clock(moved.occurred_at)} by {who(moved.actor_uid)}: {said(moved, REASON)}")
 
@@ -130,21 +150,23 @@ def _compose(conn, task, assignment, bots, more, room) -> History | None:
         report = (f"Report {number} of {total}, {clock(event.occurred_at)}, {who(event.actor_uid)}, "
                   f"{_KINDS[event.event]}: {said(event, WORDS)}")
         found = _result(conn, event)["links"]
-        links = [visible(url) for url in dict.fromkeys(
+        recorded = [url for url in dict.fromkeys(
             (found["pr_url"], *(found["artifacts"] or ()), *(found["issues"] or ()))) if url]
-        # A link is whole or left out. Only the newest report goes in without one of its links.
+        # Only web addresses go along, each as recorded. Only the newest report goes in without one that has no room.
+        links = [url for url in recorded if url.lower().startswith(("http://", "https://")) and _written(url) == url]
         most = next((count for count in range(len(links), -1, -1 if not shown else -len(links) - 1)
                      if fits(" ".join((report, *links[:count])),
-                             ending(number - 1, links_left + len(links) - count))), None)
+                             ending(number - 1, links_left + len(recorded) - count))), None)
         if most is None:
             cut = before
             break
         lines.append(" ".join((report, *links[:most])))
-        shown, links_left = shown + 1, links_left + len(links) - most
+        shown, links_left = shown + 1, links_left + len(recorded) - most
     lines.append(ending(total - shown, links_left))
     facts = {"state": "included", "reports": shown, "reports_left_out": total - shown, "links_left_out": links_left,
              "texts_cut": cut}
-    note = _note(total, "its request" if asked else "its title", **facts)
+    least = "its request" if asked else "its title (the request is withheld)" if private else "its title"
+    note = _note(total, least, **facts)
     return History("\n\n" + "\n".join(lines), {**facts, "note": note})
 
 
