@@ -174,6 +174,15 @@ def test_a_note_keeps_its_date_where_the_setting_names_a_folder_inside_the_vault
     assert team.assign("worker").deliver(notes="export").notes["lines"] == LINES
 
 
+def test_a_note_keeps_its_date_where_the_setting_is_a_link_to_a_teams_folder(team, vault, tmp_path):  # noqa: F811
+    (vault.root / ".claudron-vault").touch()
+    (vault.root / "team" / "shared").mkdir(parents=True)
+    (vault.root / "team" / "fleet.yaml").touch()
+    (tmp_path / "linked").symlink_to(vault.root / "team")
+    vault.wired(str(tmp_path / "linked"))
+    assert team.assign("worker").deliver(notes="export").notes["lines"] == LINES
+
+
 def test_a_note_whose_headers_values_repeat_has_no_date(team, vault):  # noqa: F811
     repeats = "\n".join(["v0: &v0 [x, x, x, x]",
                          *(f"v{n}: &v{n} [{', '.join([f'*v{n - 1}'] * 4)}]" for n in range(1, 5))])

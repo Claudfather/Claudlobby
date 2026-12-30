@@ -126,7 +126,9 @@ def _run(argv: list[str]) -> tuple[int, bytes]:
 
 def _root(vault: Path) -> Path:
     """The root of the vault that the setting names. `lookup` takes a folder inside a vault too, and names each note
-    from the root. A team's folder there can hold `shared/`, as a root does, and is none."""
+    from the root. A team's folder there can hold `shared/`, as a root does, and is none. A link in the setting is
+    followed first."""
+    vault = vault.resolve()
     outside = next((folder for folder in (vault, *vault.parents) if not (folder / "fleet.yaml").is_file()), vault)
     return (detect_vault(outside) or vault).resolve()
 
