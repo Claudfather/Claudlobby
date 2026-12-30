@@ -400,9 +400,8 @@ def _published_inputs(store, record, rendered) -> str:
     from .update_operation import _require_published_declarations
 
     current = read_current_config(store.root, installation=store.installation, revision=record["before"])
-    # Older coordinators never set require_clean or check declarations at prepare.
-    if not record.get("require_clean"):
-        _require_published_declarations(rendered, current)
+    # Asked here too, and not only at prepare: before anybody is asked about the lists, and older coordinators never did.
+    _require_published_declarations(rendered, current)
     basis = record.get("publication_basis")
     if (isinstance(basis, dict) and basis.get("publication") == current["fingerprint"]
             and basis.get("revision") == current["revision"]):
@@ -410,12 +409,20 @@ def _published_inputs(store, record, rendered) -> str:
     return "unknown"
 
 
-def _require_published_inputs(store, record, rendered, package):
+def _require_published_inputs(store, record, rendered, package, was=None):
     """An explicit apply accepts the version's own changes. Local inputs such as a team's
-    library and templates need settings review even when its declarations are unchanged."""
-    from .config_evidence import account_settings_digest
+    library and templates need settings review even when its declarations are unchanged.
 
-    inputs = _published_inputs(store, record, rendered)
+    ``was``: the teams with their two lists, which were found as published. The one list can bring a file that no bot had,
+    such as the team's own copy of a skill. That is no change of a file, so only what ``was`` read has to be the same."""
+    from .config_evidence import account_settings_digest
+    from .config_plan import same_input
+
+    if was is not None:
+        inputs = "same" if all(same_input(was.inputs[path], rendered.inputs[path])
+                               for path in was.inputs.keys() & rendered.inputs.keys()) else "changed"
+    else:
+        inputs = _published_inputs(store, record, rendered)
     if inputs == "same":
         return
     if inputs == "changed" and record.get("require_clean"):
@@ -475,9 +482,14 @@ def _render_candidate(store, record, package):
         from .bot_add import approved_declaration
         options["declaration_edit"] = approved_declaration(record)
     paths = _render_paths(store, record, package)
-    as_published = bool(record.get("require_clean") or _untyped_upgrade(store, record))
-    if files := rewritten_files(store, record, package, paths,
-                                lambda was: as_published and _published_inputs(store, record, was) != "same"):
+    as_published, was = bool(record.get("require_clean") or _untyped_upgrade(store, record)), None
+
+    def refused(render):
+        nonlocal was
+        was = render
+        return as_published and _published_inputs(store, record, was) != "same"
+
+    if files := rewritten_files(store, record, package, paths, refused):
         options["rewritten"] = files
     try:
         rendered = render_git_configuration(paths, revision=record["target"], root=store.root, package=package,
@@ -487,7 +499,7 @@ def _render_candidate(store, record, package):
             raise
         raise MissionConflict(str(exc)) from exc
     if as_published:
-        _require_published_inputs(store, record, rendered, package)
+        _require_published_inputs(store, record, rendered, package, was if files else None)
     record["candidate_render"] = rendered.fingerprint
     record["restart_notice"] = {"on": rendered.effects["restart_notice"]}
     if not record.get("mission_edit"):  # a person waits for that edit alone, and the next update says them

@@ -46,7 +46,8 @@ def rewritten_files(store, record, package, fleet_paths, refused=lambda _was: Fa
     """Each settings file that this update rewrites, with its bytes now and then. ``record`` keeps why another one stays.
     ``refused``: whether the update refuses the teams as they are anyway. Then nobody is asked anything first."""
     record.pop("lists_kept", None)
-    record.pop("needs_yes", None)
+    if record.pop("needs_yes", None):  # of a run that was cut off; what refuses this one can be something else
+        store.save(record)
     if (any(record.get(own) for own in ("mission_edit", "addition_scope", "initialization_scope", "conversion_scope"))
             or record.get("update_intent") == "settings"
             or not (store.installation.source / "claudlobby/connector_conversion.py").is_file()):

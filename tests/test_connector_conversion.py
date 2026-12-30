@@ -8,7 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from claudlobby import config_install as install, connector_conversion as conversion, git_update as updater, update_operation
+from claudlobby import config_install as install, config_staging, connector_conversion as conversion, git_update as updater
+from claudlobby import update_operation
 from claudlobby.active_config import publish_current_config, snapshot_from_plan
 from claudlobby.commands import connector_keys
 from claudlobby.config_plan import ConfigInputChanged, ConfigPlanBuilder, PlanError
@@ -90,7 +91,10 @@ def _published(case, *others, **options):
 def test_every_file_of_every_bot_is_as_before_and_nobody_is_asked(case, monkeypatch, tmp_path):
     asked, path = _asks(monkeypatch, "no"), case.paths.fleet_yaml
     record, old = {"needs_yes": True, "lists_kept": {"x": "y"}}, path.read_bytes()  # Of a run of this update that was cut off.
-    files = _files(case, record)
+    saved = []  # In the saved record too: a later stage that refuses reads it there.
+    store = SimpleNamespace(**{**vars(_store(case)), "save": lambda kept: saved.append(dict(kept))})
+    files = conversion.rewritten_files(store, record, case.package, [case.paths])
+    assert saved and not any("needs_yes" in kept for kept in saved)
     new = old.replace(b"    mcp:\n", b"    connectors:\n").replace(
         b"integrations: [linear, posthog, style]", b"connectors: [{linear: {server: false}}, posthog, style]")
     assert files == {path: (old, new)} and record == {} and asked.asked == 0
@@ -646,11 +650,13 @@ def _settings(case):
     return Path(_config(case)["fleets"]["web-app"]["manifest"])
 
 
-def _on_a_computer(monkeypatch, line=None):
-    """That computer, its file and what is in it. ``line`` is written in for the first bot and in use already, and the
-    computer can take ``claudlobby update``."""
+def _on_a_computer(monkeypatch, line=None, library=None):
+    """That computer, its file and what is in it. ``line`` is written in for the first bot and in use already, with the
+    ``library`` files of the team's own, and the computer can take ``claudlobby update``."""
     case = put_back("converts", _converts, monkeypatch)
     path = _settings(case)
+    for name, text in (library or {}).items():
+        _write(path.parent / "library" / name, text)
     if line:
         _reads_the_levels(monkeypatch)
         text = path.read_text()
@@ -793,6 +799,45 @@ def test_a_changed_file_of_the_persons_own_is_refused_before_they_are_asked(monk
     # What the update rewrote is no changed file for the next one.
     assert path.read_bytes() != before and _apply_to(case, case.add_target("The next one"))["phase"] == "done"
     assert asked.asked == 1
+
+
+def test_a_yes_that_brings_a_bot_the_teams_own_skill_is_enough(monkeypatch):
+    """The folder of that skill is new among what the update reads, and nobody changed a file."""
+    case, path, before = _on_a_computer(monkeypatch, "integrations: deploy", {
+        "integrations/deploy.md": "---\nrequires: {skills: [deploy]}\n---\n# Deploy\nAsk first.\n",
+        "skills/deploy/SKILL.md": "---\nname: deploy\ndescription: Deploys\n---\nOne at a time.\n"})
+    asked, git, real = _asks(monkeypatch, "yes"), Path.home() / ".gitconfig", config_staging.render_git_configuration
+
+    def saves(*args, **options):
+        git.write_text("[user]\n    name = Example\n")
+        return real(*args, **options)
+    with monkeypatch.context() as patch:  # One that did change, after the yes, is one all the same.
+        patch.setattr(config_staging, "render_git_configuration", saves)
+        with pytest.raises(UpdateError, match="local files changed since publication"):
+            updater.apply_or_continue(case.installation, target=case.add_target(), from_prepared_remote=True)
+    git.unlink()
+    skills = case.root / "local/web-app/runtime/bots"
+    assert not list(skills.glob("*/.claude/skills/deploy")) and path.read_bytes() == before
+    assert _apply_to(case, case.add_target("Again"))["phase"] == "done" and asked.asked == 2
+    assert list(skills.glob("*/.claude/skills/deploy/SKILL.md")) and path.read_bytes() != before
+
+
+def test_a_settings_file_saved_while_the_update_is_prepared_is_refused_before_they_are_asked(monkeypatch):
+    """The edits were counted before that."""
+    case, path, before = _on_a_computer(monkeypatch, "integrations: linear")
+    stands, real = read_update(case.installation), updater._application_stage
+    edited = before + b"# saved meanwhile\n"
+
+    def saves(store, stage, **options):
+        if stage == "render":
+            path.write_bytes(edited)
+        return real(store, stage, **options)
+    monkeypatch.setattr(updater, "_application_stage", saves)
+    asked = _asks(monkeypatch, "yes")
+    with pytest.raises(UpdateError, match="pending declarations"):
+        updater.apply_or_continue(case.installation, target=case.add_target(), from_prepared_remote=True)
+    _closed(case, stands)
+    assert asked.asked == 0 and path.read_bytes() == edited
 
 
 def test_a_changed_input_is_still_the_updates_own_affair(case, monkeypatch):
