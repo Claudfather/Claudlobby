@@ -1114,7 +1114,7 @@ def _end_with_the_bot(store, record, package):
     """The last of a change that takes a bot off its team: its stop is no longer asked for, and what the owner approved for it
     is taken back. The change isn't done before that is written, and each part can run again."""
     from .plane.team_off import take_back
-    from .resources import get_resources
+    from .standalone.resources import get_resources
     from .stop_request import withdraw
     edit, left = record["mission_edit"], record["leaves"]
     if left.get("ended"):
