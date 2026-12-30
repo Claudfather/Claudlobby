@@ -28,8 +28,8 @@ def _leave(case, bot, reason="looking into a hang", by="operator"):  # noqa: F81
 
 
 def _one(case, bot, note):  # noqa: F811
-    return (f"1 bot has a note {NOTE}. This update restarts it too, and that ends its note: {case.team}/{bot}, until "
-            f"{note.end} (set by {note.by}): {note.reason}.{LAST}")
+    return (f"1 bot has a note {NOTE}. If it runs, this update restarts it too, and that ends its note: "
+            f"{case.team}/{bot}, until {note.end} (set by {note.by}): {note.reason}.{LAST}")
 
 
 def _told(capsys):
@@ -121,6 +121,23 @@ def test_update_names_the_note_that_it_ends(later, monkeypatch, capsys):  # noqa
     assert leave_alone.standing(later.folder(later.bots[0])) is None
 
 
+def test_a_bot_without_a_session_is_not_started_and_keeps_its_note(later, monkeypatch, capsys):  # noqa: F811
+    """The line names it too, without a look for its session, and says that the update restarts those that run."""
+    _seen(later, monkeypatch)
+    (runs, gone), said = later.bots[:2], []
+    unit, = (unit for unit in later.states if gone in unit)
+    later.states[unit] = "enabled loaded inactive"
+    for bot in (runs, gone):
+        _leave(later, bot)
+    monkeypatch.setattr(updater, "_say", said.append)
+    assert _update(later, monkeypatch, capsys, "--json")[0] == 0
+    line, = (line for line in said if NOTE in line)
+    assert line.startswith(f"2 bots have a note {NOTE}. This update restarts those that run, and that ends their ")
+    assert f"{later.team}/{runs}, " in line and f"{later.team}/{gone}, " in line
+    assert leave_alone.standing(later.folder(runs)) is None
+    assert leave_alone.standing(later.folder(gone)) is not None and later.states[unit] == "enabled loaded inactive"
+
+
 def test_config_apply_names_nothing(tmp_path, monkeypatch, capsys):
     from tests.test_update_addition import _boots_again, _computer
 
@@ -165,8 +182,8 @@ def test_each_note_is_named_with_its_end_who_set_it_and_why(bots, tmp_path):
     bo, ada, zoe = bots("acme/bo", "acme/ada", "bakery/zoe")
     ends = [_note(ada), _note(bo, "bot:acme/ari", "comparing two runs.", 7), _note(zoe, hours=1)]
     assert update_notes.notes_it_ends(tmp_path) == (
-        f"3 bots have a note {NOTE}. This update restarts them too, and that ends their notes: acme/ada, until "
-        f"{ends[0]} (set by operator): looking into a hang; acme/bo, until {ends[1]} (set by bot:acme/ari): "
+        f"3 bots have a note {NOTE}. This update restarts those that run, and that ends their notes: acme/ada, "
+        f"until {ends[0]} (set by operator): looking into a hang; acme/bo, until {ends[1]} (set by bot:acme/ari): "
         f"comparing two runs; bakery/zoe, until {ends[2]} (set by operator): looking into a hang.{LAST}")
 
 
@@ -190,8 +207,8 @@ def test_nothing_of_a_note_that_cannot_be_read_is_shown(bots, tmp_path, what):
     path.write_text("made up\n" if what == "other words" else hidden)
     until = leave_alone.standing(ada).end
     assert update_notes.notes_it_ends(tmp_path) == (
-        f"1 bot has a note {NOTE}. This update restarts it too, and that ends its note: acme/ada, until {until} "
-        f"(its note can't be read).{LAST}")
+        f"1 bot has a note {NOTE}. If it runs, this update restarts it too, and that ends its note: acme/ada, "
+        f"until {until} (its note can't be read).{LAST}")
 
 
 @pytest.mark.parametrize("count", [5, 6, 8])

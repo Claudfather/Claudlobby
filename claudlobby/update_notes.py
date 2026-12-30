@@ -16,7 +16,11 @@ _NAMED = 5
 
 
 def notes_it_ends(root) -> str | None:
-    """The line, or None without such a note. A bot that is stopped on purpose is not started, so its note stays."""
+    """The line, or None without such a note. A bot that is stopped on purpose is not started, so its note stays.
+
+    So does the note of a bot whose session is gone. Nobody looks for that here, so the line says that it is about
+    bots that run.
+    """
     try:
         notes = []
         for context in published_directory(root).contexts:
@@ -36,9 +40,9 @@ def _named(bot: str, note: Note) -> str:
 
 
 def _line(notes: list[str]) -> str:
-    who, them, their = (("1 bot has", "it", "its note") if len(notes) == 1 else
-                        (f"{len(notes)} bots have", "them", "their notes"))
-    said = f"{who} a note to be left alone. This update restarts {them} too, and that ends {their}: "
+    who, restarts, their = (("1 bot has", "If it runs, this update restarts it too", "its note") if len(notes) == 1 else
+                            (f"{len(notes)} bots have", "This update restarts those that run", "their notes"))
+    said = f"{who} a note to be left alone. {restarts}, and that ends {their}: "
     said += "; ".join(notes[:_NAMED])
     if (more := len(notes) - _NAMED) > 0:
         said += f"; and {more} more. claudlobby --fleet TEAM fleet status shows every note of a team"
