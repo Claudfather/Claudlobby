@@ -133,7 +133,8 @@ def _compose(conn, task, assignment, bots, more, room) -> History | None:
             (found["pr_url"], *(found["artifacts"] or ()), *(found["issues"] or ()))) if url]
         # A link is whole or left out. Only the newest report goes in without one of its links.
         most = next((count for count in range(len(links), -1, -1 if not shown else -len(links) - 1)
-                     if fits(" ".join((report, *links[:count])), ending(number - 1, len(links) - count))), None)
+                     if fits(" ".join((report, *links[:count])),
+                             ending(number - 1, links_left + len(links) - count))), None)
         if most is None:
             cut = before
             break
