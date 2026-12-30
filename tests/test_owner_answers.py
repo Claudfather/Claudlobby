@@ -10,7 +10,7 @@ from uuid import uuid4
 import pytest
 
 from claudlobby import (application_questions, message_operations, message_transport, operation_context,
-                        task_operations as tasks, task_questions)
+                        task_operations as tasks, task_permissions, task_questions)
 from claudlobby.__main__ import main
 from claudlobby.message_transport import SESSION_ABSENT, TransportOutcome
 from claudlobby.plane import owner_answers, question_reads
@@ -121,6 +121,22 @@ def test_a_permission_for_messages_answers_nothing_and_says_so(site):
     site.store.revoke_messages(expected_owner=site.owner, fleet_uid=site.ctx.fleet_uid)
     assert site.context().json() == NO, "a person who may do neither learns nothing more than for a message"
     assert (site.answers(), site.sent) == (0, [])
+
+
+def test_an_answer_opens_no_approval_and_its_permission_asks_for_none(site):
+    """Writing and answering are all this person may do, as after a team's start. The bot's request still waits."""
+    scope = task_permissions.PermissionScope("deploy", "the shop", "Only this once.")
+    asked = task_permissions.request_permission(site.worker, str(uuid4()), site.task.task_id, scope=scope,
+                                                reason="The shop is ready.").permission
+    site.allow()
+    sent = site.send(site.press("Yes, I approve it. Deploy the shop."))
+    assert sent["status"] == "answered"
+    with closing(connect_ro(db_file(site.root))) as conn:
+        now = task_permissions.read_permission(conn, asked.permission_id, root=site.root, host_uid=site.ctx.host_uid,
+                                               fleet_uid=site.ctx.fleet_uid)
+    assert (asked.state, now.state, now.decided_by) == ("pending", "pending", None)
+    held = site.store.local_action_status()
+    assert (len(held.answer_grants), held.permission_grants, held.mission_grants) == (1, (), ())
 
 
 def test_an_answer_is_recorded_once_as_the_person_this_computer_knows_and_reaches_the_bot(site):

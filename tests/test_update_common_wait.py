@@ -453,6 +453,31 @@ def _run(case):
         return str(exc)
 
 
+def test_first_upgrade_timeout_closes_the_request_and_leaves_the_unit_idle(tmp_path, monkeypatch, clock, leads):
+    from tests.test_update_addition import _boots_again, _computer
+    from tests.test_update_operation import _reads_the_levels, _recorded_source
+
+    case = _computer(tmp_path, monkeypatch, owner="on")
+    _reads_the_levels(monkeypatch)
+    _boots_again(case)
+    _answering(case, monkeypatch, clock, leads)
+    _recorded_source(case, tmp_path)
+    before = read_update(case.installation)
+    target = case.add_target()
+    updater.apply_or_continue(case.installation, target=target, update_intent="software")
+    first = read_update(case.installation)
+    monkeypatch.setattr(updater, "_FIRST_UPGRADE_PREDECESSOR", first["before"])
+    restored = updater._run_native_update(case.installation)
+    assert restored["request_id"] == before["request_id"] and updater.healthy_done(restored)
+    assert case.told and updater._read_closed(case.root / "state", first["request_id"])["by_itself"]
+    assert case.installation.preflight() == first["before"]
+    case.busy.clear()
+    with UpdateStore(case.installation) as store:
+        updater._require_previous_worker(store, store.load())
+    updater.apply_or_continue(case.installation, target=target, update_intent="software")
+    assert read_update(case.installation)["request_id"] != first["request_id"]
+
+
 def test_an_update_whose_wait_ran_out_has_changed_nothing_at_all(computer):
     """No stop, no timer, no mark on a bot, and no record that holds the timed jobs or the next update back."""
     case, before = computer, read_update(computer.installation)

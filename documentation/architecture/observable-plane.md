@@ -75,6 +75,10 @@ end of an update for what it changed, see the doors table below); `plane doctor`
 counts the provisional ones. Session uids are transcript-stable
 (`sess_` + sha256 of the platform session id — the bash copy retired with the SessionStart hook (#2145 P3); another agent CLI derives in Python only, through `ids.session_alias(id, agent_cli)` (#2145 F2)).
 
+Use `plane-lookup.py --root <root> --session <session_uid>` to list the session's
+task events and sent messages in ledger order across the host. The lookup prints
+metadata only. Derive the UID with `claudlobby.plane.ids.derive_session_uid(native_id, agent_cli)`.
+
 ## Owner access foundation
 
 `plane/owner_access.py` is an internal policy/state primitive: it holds the local

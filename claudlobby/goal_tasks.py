@@ -8,6 +8,7 @@ from the one of ``task permission list``.
 
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 import sqlite3
 
@@ -30,20 +31,23 @@ _GROUPS = {"waiting": "waits for a person", "in_work": "in work", "queued": "que
            "ended": "ended"}
 
 
-def read_goal(conn, task_ids, *, root, host_uid, fleet_uid, every=False) -> dict:
+def read_goal(conn, task_ids, *, root, host_uid, fleet_uid, every=False, newest=ENDED, held=None) -> dict:
     """The goal's tasks as ``--json`` shows them, with the pull requests not asked about yet (``ask_github``).
 
-    *conn* is inside a read transaction. ``every`` shows all the ended ones too.
+    *conn* is inside a read transaction. ``every`` shows all the ended ones too, not only the ``newest``. ``held`` is
+    the team's tasks when the caller has read them in that transaction.
     """
     given, conn.row_factory = conn.row_factory, sqlite3.Row  # the readers below name their columns
     try:
-        return _read(conn, task_ids, root=root, host_uid=host_uid, fleet_uid=fleet_uid, every=every)
+        snapshot = (read_tasks(conn, fleet_uid=fleet_uid, task_ids=task_ids) if held is None else
+                    replace(held, tasks=tuple(task for task in held.tasks if task.task_id in task_ids)))
+        return _read(conn, snapshot, root=root, host_uid=host_uid, fleet_uid=fleet_uid,
+                     newest=None if every else newest)
     finally:
         conn.row_factory = given
 
 
-def _read(conn, task_ids, *, root, host_uid, fleet_uid, every) -> dict:
-    snapshot = read_tasks(conn, fleet_uid=fleet_uid, task_ids=task_ids)
+def _read(conn, snapshot, *, root, host_uid, fleet_uid, newest) -> dict:
     asked, _ = waiting_questions(conn, snapshot, root=root)
     questions: dict[str, list] = {}
     for one in asked:
@@ -54,7 +58,7 @@ def _read(conn, task_ids, *, root, host_uid, fleet_uid, every) -> dict:
     ended.sort(key=lambda task: (instant_key(task.terminal_event.occurred_at) or "", task.terminal_event.ingest_seq),
                reverse=True)
     shown = sorted((task for task in snapshot.tasks if task.state is None or task.open),
-                   key=lambda task: (task.ingest_seq, task.task_id)) + (ended if every else ended[:ENDED])
+                   key=lambda task: (task.ingest_seq, task.task_id)) + ended[:newest]
     requests = _requests(conn, shown, root=root, host_uid=host_uid, fleet_uid=fleet_uid)
     merges = _merges(conn, root, shown)
 
@@ -67,6 +71,7 @@ def _read(conn, task_ids, *, root, host_uid, fleet_uid, every) -> dict:
         rows.append({
             "task_id": task.task_id, "title": shortened(task.title, TITLE), "group": _group(task, waits),
             "state": task.state, "holder_alias": held and held.assignee_uid,
+            "since": _since(task) if task.open else None,
             "ended_at": end and end.occurred_at, "ended_by_alias": end and end.actor_uid,
             "waits_for_person": waits, "requests_unread": unread,
             "pull_requests": [{"url": url, "state": "unknown"} for url in links],
@@ -83,6 +88,14 @@ def _read(conn, task_ids, *, root, host_uid, fleet_uid, every) -> dict:
     left_out = len(ended) - counts["ended"]
     counts["ended"] = len(ended)
     return {"tasks": rows, "counts": counts, "left_out": left_out}
+
+
+def _since(task) -> str:
+    """When the one who holds the task got it, or since when nobody has it: it was given back, or only admitted."""
+    if task.current_assignment:
+        return task.current_assignment.occurred_at
+    back = [given.terminal_event for given in task.assignments if given.terminal_event]
+    return max(back, key=lambda event: event.ingest_seq).occurred_at if back else task.occurred_at
 
 
 def _group(task, waits) -> str:
@@ -115,12 +128,14 @@ def _requests(conn, tasks, *, root, host_uid, fleet_uid) -> dict[str, tuple[list
 
 
 def _merges(conn, root, tasks) -> dict[str, list[dict]]:
-    """What was merged for these tasks in projects that are kept on this computer."""
+    """What was merged for these tasks in projects that are kept on this computer. A record that doesn't name all
+    three of a merge is no merge that can be shown."""
+    named = ("project", "branch", "commit")
     ids, merges = {task.task_id for task in tasks}, {}
     if ids:
         for one in recorded_merges(conn, root, after=min(task.ingest_seq for task in tasks) - 1,
-                                   wanted=lambda merge: merge["task_id"] in ids):
-            merges.setdefault(one["task_id"], []).append({key: one[key] for key in ("project", "branch", "commit")})
+                                   wanted=lambda merge: merge["task_id"] in ids and {*named} <= merge.keys()):
+            merges.setdefault(one["task_id"], []).append({key: one[key] for key in named})
     return merges
 
 

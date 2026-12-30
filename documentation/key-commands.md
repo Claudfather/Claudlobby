@@ -122,6 +122,9 @@ claudlobby --fleet F fleet move --system NAME  # only before the first update: m
 claudlobby workstream list  # the fleet's workstream registry, with titles
 claudlobby workstream show ID  # how far a goal is: what waits for a person, then each task with who has it and its pull requests; GitHub is asked whether those are merged, for 10 seconds at most
 claudlobby workstream show ID --all  # every ended task too, not only the newest 10
+claudlobby project show KEY  # what a project is, then how it stands: what waits for a person, its open goals with their next step, who has each open task and since when, and the last 3 tasks that ended, with the address of a pull request
+claudlobby workstream open --plan DIR  # a plan's folder, as /claudna:forge writes it, becomes a goal with one task for each slice; the goal and its slices are shown first, and a yes at the terminal records them
+claudlobby --json workstream open --plan DIR --as-shown CODE --request-id UUID  # without a terminal: records what the call without --as-shown and --request-id showed
 claudlobby workstream <open|progress|renew|block|unblock|close|prune> ...  # change it; each takes --request-id
 claudlobby brief --bot <name> [--json] # one read door over fleet state for a bot; a manager's also says how each bot of the team stands
 claudlobby host cache warm  # download what the MCP servers start from now; an update and a daily job also do
@@ -146,6 +149,14 @@ claudlobby library create --kind <skill|guardrail>
 claudlobby migration <status|workstreams>
 claudlobby --fleet F migration workstream-backfill [--apply --request-id UUID]  # once per fleet after the update: each open task with no open workstream gets its own
 ```
+
+## How a project stands
+
+`project show KEY` begins with what waits for a person. Below such a task stand its ID and the one that an answer takes: the question's or the request's. The rest is at most 5 open goals, 10 open tasks and the 3 that ended last, and a last line counts what is left out and names the command that shows it. GitHub isn't asked, so a pull request is only an address there; `workstream show ID` says whether it is merged.
+
+- **A task** counts for the project recorded on it, else for its goal's. An open task with neither is only counted, whichever project is shown.
+- **A goal** that names no project stands in every project that one of its tasks belongs to. "2 of 4 ended" counts all its tasks, also those of another project.
+- **When the record can't be read,** what the project is still shows, and one line says why the rest doesn't.
 
 ## Leave a bot alone for now
 
@@ -371,6 +382,16 @@ Your words are never cut for it. Where they leave no room, one line with that co
 does not fit; and when the history can't be read, the instructions go in with one line that says so. One more line of the
 answer says how much went along, and `--json` has the same under `history`. Later deliveries of the same assignment bring none,
 unless nothing was typed before. A repeat with the same request UUID sends the text as it was first recorded.
+
+The lead can send vault notes along. `assignment deliver ... --notes "two to four words"` searches the vault set for the
+lead's bot with `claudron lookup` and puts the title and date of at most three notes under the instructions, under a line
+that says that they are material to look up, not instructions; no text of a note goes along. The date is the note's
+`updated`, else `created`. With `--show-notes` in place of `--text` or `--file`, the command only shows those lines: nothing
+is recorded or sent, and no request ID is needed. A delivery goes out without the lines when there is no vault or no
+Claudron, when the search finds nothing, fails or takes more than ten seconds, and when the instructions leave no room; one
+line of the answer says which, and `--json` has it under `notes`. Without `--notes` nothing is searched. A repeat with the
+same request UUID and the same words sends what was first recorded. Where a team keeps no message texts, it searches again
+and sends only the very same lines, else nothing.
 
 After the delivery, `assignment deliver` looks at the bot's own checkouts of the task's repository, directly under its
 `projects/` folder. When nothing was fetched into any of them for three days or more, one more line names the newest, the branch

@@ -3066,9 +3066,23 @@ def _parse_host_override(path: Path, f: TextIO | str) -> tuple[dict, str]:
     return jobs, prefix
 
 
-def host_jobs_snapshot(path: Path, content: bytes | None) -> tuple[dict, str]:
+_HOST_JOB_TIMING_FIELDS = frozenset({"schedule", "interval", "startup_delay", "persistent", "randomized_delay"})
+
+
+def host_jobs_snapshot(path: Path, content: bytes | None, *, published_times=None) -> tuple[dict, str]:
     """Apply one captured override to every job, including the updater's own."""
     packaged = (_load_system_defaults().get("host") or {}).get("jobs") or {}
+    if published_times is not None:
+        # A calendar schedule and an interval are alternatives. Keep the original
+        # timing fields as a group, before applying the host's own overrides.
+        packaged = dict(packaged)
+        for name, timing in published_times.items():
+            if name == "update-restart-notice" and timing is None:
+                packaged.pop(name, None)
+            elif name in packaged and isinstance(timing, dict) and timing.keys() <= _HOST_JOB_TIMING_FIELDS:
+                packaged[name] = {k: v for k, v in packaged[name].items() if k not in _HOST_JOB_TIMING_FIELDS} | timing
+            else:
+                raise RuntimeError("cannot verify published host schedules")
     text = (content or b"").decode(locale.getpreferredencoding(False))
     override = _parse_host_override(path, text)
     return _apply_host_override(packaged, path, override=override), override[1]

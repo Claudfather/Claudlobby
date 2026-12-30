@@ -124,6 +124,12 @@ FLEET_WORKSTREAM_RECORDED_SQL = (
     "SELECT 1 FROM workstreams WHERE workstream_id = ? AND fleet_uid = ?"
 )
 
+# The project that each workstream of the fleet names, an archived one's too.
+# Binds (fleet_uid,).
+FLEET_WORKSTREAM_PROJECTS_SQL = (
+    "SELECT workstream_id, project_key FROM workstreams WHERE fleet_uid = ?"
+)
+
 # The newest READABLE `reports_acked` event among a set of uids (subject OR
 # actor — an ack lands on the viewer's own actor; the uids span every alias
 # variant the bot minted, the R2a rule). Decoded by SQLite: a row whose detail

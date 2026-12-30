@@ -2417,7 +2417,7 @@ def composed_text_sources(
         if told is not None and told.is_file() and told not in seen:
             seen.add(told)
             try:
-                out.append((told, told.read_text(encoding="utf-8")))
+                out.append((told, paths.library_text(told)))
             except (OSError, UnicodeDecodeError):
                 pass
 
