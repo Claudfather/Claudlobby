@@ -55,7 +55,8 @@ def _work(access, package, fleet, lead, was):
     """``(open, again, counts)``: how much work of the team is open (``lead_edit.open_work``), and two times
     ``{request: task title}`` of what the owner approved and nobody used: for the bot ``was``, good for nothing once it
     doesn't lead, and for ``lead``, good again once it does. ``RequestWaits`` for a request of ``was`` that waits for an
-    answer, ``unreadable`` when they can't all be read in time."""
+    answer, ``unreadable`` when they can't all be read in time. ``lead`` is None for one that isn't on the team yet: it has
+    no work and was given nothing."""
     from ..lead_edit import open_work
     from ..task_permissions import EMITTER, list_task_permissions
     from ..task_state import TASK_EMITTER, read_tasks
@@ -63,7 +64,8 @@ def _work(access, package, fleet, lead, was):
     deadline = time.monotonic() + READ_SECONDS
     try:
         host_uid, fleet_uid, uids = _who(access, package, fleet)
-        approved = {uids[was]: {}, uids[lead]: {}}
+        mine = uids[lead] if lead is not None else None
+        approved = {uids[was]: {}, mine: {}}
         with _snapshot(access.root, host_uid) as conn:
             # One walk over the records tells which tasks have a request at all; each of those is then read by itself.
             asks = {row[0] for row in conn.execute(
@@ -92,7 +94,7 @@ def _work(access, package, fleet, lead, was):
                         approved[by][item["permission_id"]] = bounded_title(task.title)
                 if more:
                     raise AccessDenied("unreadable")
-            return open_work(conn, fleet_uid, uids[lead], uids[was]), approved[uids[was]], approved[uids[lead]]
+            return open_work(conn, fleet_uid, mine, uids[was]), approved[uids[was]], approved[mine]
     except AccessDenied:
         raise
     except Exception:

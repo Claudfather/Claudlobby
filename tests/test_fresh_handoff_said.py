@@ -17,9 +17,9 @@ from claudlobby.supervision_inventory import Adapter
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401
 from tests.test_bot_operations import _worker_cli
 from tests.test_fresh_restart import _REQUESTING_CLI, _as_generated
-from tests.test_lossless_restart import LIB_COMMON, _iso
+from tests.test_lossless_restart import LIB_COMMON, _enabled, _iso
 
-_SETTINGS = ("RESUME_MAX_AGE_S", "SESSION_RESUME_COMMAND", "CLAUDE_CONFIG_DIR")
+_SETTINGS = ("RESUME_MAX_AGE_S", "SESSION_RESUME_COMMAND", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_PLUGIN_DIRS")
 
 
 def _bot(tmp_path, age, *settings, env_file=None):  # noqa: F811
@@ -82,6 +82,19 @@ def test_a_setting_in_an_env_file_counts_for_both(tmp_path, age, line, said):  #
     bot = _bot(tmp_path, age, env_file=f"{line}\n")
     assert bot_operations._fresh_handoff(Adapter(), bot)[0] == said
     assert _the_start_sends(bot) == ""
+
+
+@pytest.mark.parametrize("settings, said", [
+    pytest.param((), "no_command", id="off"),
+    pytest.param(("CLAUDE_FLAGS='--plugin-dir /made/up/claudna'",), "read", id="given-at-the-launch"),
+])
+def test_both_know_a_plugin_that_the_bot_has_off(tmp_path, monkeypatch, settings, said):  # noqa: F811
+    """By the bot's own launch: a plugin folder in the caller's environment is not the bot's."""
+    bot = _bot(tmp_path, timedelta(hours=2), *settings)
+    (bot / ".claude/settings.local.json").write_text(_enabled("claudna", Claudfather=False))
+    monkeypatch.setenv("CLAUDE_CODE_PLUGIN_DIRS", "/made/up/claudna")
+    assert bot_operations._fresh_handoff(Adapter(), bot)[0] == said
+    assert bool(_the_start_sends(bot)) == (said == "read")
 
 
 @pytest.mark.parametrize("own, said", [("a folder", "read"), ("a link", "unknown")], ids=["its-own", "not-checkable"])

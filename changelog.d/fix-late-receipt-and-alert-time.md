@@ -1,0 +1,3 @@
+### Fixed — a late receipt still counts, and an alert gets more time to reach the manager's pane
+
+Where a message has no receipt after the first wait, the sending command looks at the recipient's pane. If a turn is running there, or the box holds nothing to submit, the command now waits 12 seconds more for the receipt before it answers that the delivery is not confirmed. That wait presses no Enter and sends nothing again. An alert or a notice to the manager's pane now has 30 seconds to go in, as an ordinary message has, where it had 8; the chat keeps 8. The alert about a failed recording keeps 8 seconds for each channel.
