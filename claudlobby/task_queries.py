@@ -169,7 +169,10 @@ def cursor_since(cursor: str | None) -> str | None:
         payload = json.loads(base64.b64decode(cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True))
     except (ValueError, TypeError):
         return None
-    since = payload.get("since") if isinstance(payload, dict) else None
+    if not isinstance(payload, dict):
+        return None
+    held = payload.get("scope", payload)  # `fleet reports list` keeps its filters in a scope of their own
+    since = held.get("since") if isinstance(held, dict) else None
     return since if instant_key(since) is not None else None
 
 
