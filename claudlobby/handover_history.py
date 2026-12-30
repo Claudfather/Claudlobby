@@ -107,7 +107,8 @@ def _compose(conn, task, assignment, bots, more, room) -> History | None:
     who = _who(_names(conn, {event.actor_uid for event in (*reports, *filter(None, [moved])) if event.actor_uid}, bots))
     clock, total = _recorded_clock(), len(reports)
     lines = [HEADING, f"Task: {quoted(task.title, TITLE)}"]
-    if task.body and task.body.strip():
+    asked = bool(task.body and task.body.strip())
+    if asked:
         lines.append(f"First asked: {quoted(task.body, ASKED)}")
     if moved is not None:
         lines.append(f"Handed over {clock(moved.occurred_at)} by {who(moved.actor_uid)}: {said(moved, REASON)}")
@@ -143,14 +144,15 @@ def _compose(conn, task, assignment, bots, more, room) -> History | None:
     lines.append(ending(total - shown, links_left))
     facts = {"state": "included", "reports": shown, "reports_left_out": total - shown, "links_left_out": links_left,
              "texts_cut": cut}
-    return History("\n\n" + "\n".join(lines), {**facts, "note": _note(total, **facts)})
+    note = _note(total, "its request" if asked else "its title", **facts)
+    return History("\n\n" + "\n".join(lines), {**facts, "note": note})
 
 
-def _note(total: int, *, state, reports, reports_left_out, links_left_out, texts_cut) -> str:
+def _note(total: int, least: str, *, state, reports, reports_left_out, links_left_out, texts_cut) -> str:
     if not total:
-        told = "its request, no reports"
+        told = f"{least}, no reports"
     elif not reports:
-        told = f"its request, without the {'earlier report' if total == 1 else f'{total} earlier reports'}"
+        told = f"{least}, without the {'earlier report' if total == 1 else f'{total} earlier reports'}"
     elif not reports_left_out:
         told = f"{total} earlier report{'' if total == 1 else 's'}"
     else:
