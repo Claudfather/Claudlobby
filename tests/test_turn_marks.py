@@ -125,6 +125,11 @@ def test_only_an_empty_box_shows_no_turn():
     ("✻ fixing the parser (step 2)… (3s · 1k tokens)\n", "❯ ", False),
     ("✻ Émettant… (3s)\n", "❯ ", False),
     ("* Thinking…\n", "❯ ", False),
+    ("│ the opening hours moved, and the…\n\n● Approved.\n\n✻ Baked for 40s\n", "❯ ", True),  # a cut-off tool message
+    ("  ├ the first of the files…\n  ⎿  Read the hours and the…\n▎ a quoted line…\n", "❯ ", True),
+    ("│ the footer, and the…\n✻ Working…\n", "❯ ", False),                 # with a turn under it
+    ("● Running 2 agents…\n  │ ⎿  Initializing…\n", "❯ ", False),
+    ("│ the footer, and the…\n", "❯ half a mess", False),
     ("", "❯ half a mess", False),
     ("", "❯ Press up to edit queued messages", False),
     ("❯ \n────\n", "❯ 1. Yes\n  2. No", False),
