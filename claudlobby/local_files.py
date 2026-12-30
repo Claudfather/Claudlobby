@@ -81,8 +81,9 @@ def _entries(value):
 
 def kept(external, leads, accounts, bots, places=()):
     """What goes into a render, and from there into the record of a publication. ``external`` has the state of each file
-    outside the package as settings are compared by it, ``leads`` where a mount or another choice of the computer leads,
-    ``bots`` the account's file of each bot, and ``places`` where a file is looked for that is read only if it is there."""
+    outside the package as settings are compared by it, ``leads`` where a mount or another choice of the computer leads (None:
+    a mount that is left out), ``bots`` the account's file of each bot, and ``places`` where a file is looked for that is
+    read only if it is there."""
     files, leads = {}, dict(leads)
     for path, (_, state) in external.items():
         if path not in accounts:
@@ -100,9 +101,11 @@ class Changes:
     accounts: list[dict]
     #: Bots whose account is another one than before.
     moved: list[str]
+    #: Mounts that a render left out, which no review can take.
+    left_out: list[str]
 
     def __bool__(self):
-        return bool(self.files or self.accounts or self.moved)
+        return bool(self.files or self.accounts or self.moved or self.left_out)
 
 
 def changes(was, now) -> Changes | None:
@@ -111,7 +114,9 @@ def changes(was, now) -> Changes | None:
         return None
     old, new = was["files"], now["files"]
     files = {path for path in old.keys() & new.keys() if old[path] != new[path]}
-    files |= {path for path in was["leads"].keys() & now["leads"].keys() if was["leads"][path] != now["leads"][path]}
+    led = {path for path in was["leads"].keys() & now["leads"].keys() if was["leads"][path] != now["leads"][path]}
+    left_out = {path for path in led if now["leads"][path] is None}
+    files |= led - left_out
     # Only in one of them: it came or went when both read the folder it is in.
     both = (old.keys() & new.keys()) - files
     files |= {path for path in old.keys() ^ new.keys() if (old.get(path) or new.get(path)) and os.path.dirname(path) in both}
@@ -125,7 +130,7 @@ def changes(was, now) -> Changes | None:
         if rows := _settings(before["settings"], found["settings"], ours):
             bots = sorted(bot for bot, own in now["bots"].items() if own == path)
             accounts.append({"file": path, "bots": bots, "settings": rows})
-    return Changes(sorted(files), accounts, sorted(moved))
+    return Changes(sorted(files), accounts, sorted(moved), sorted(left_out))
 
 
 def _settings(was, now, ours):
@@ -198,6 +203,10 @@ def why_refused(found: Changes, root) -> str:
     if found.moved:
         return (f"{ACCOUNT_CHANGED} The account of {_some(found.moved)} is another one than at the last update. "
                 "Verify the original account and policy before retrying.")
+    if found.left_out:
+        return (f"{FILES_CHANGED} A folder that a team mounts for a bot is left out now: it leads out of your home folder, or "
+                "something else stands at its place. Put that right, or take the mount out of the team's file and run "
+                f"claudlobby config apply. Left out: {_some([name(path) for path in found.left_out])}.")
     if found.accounts:
         files = [row["file"] for row in found.accounts] + [name(path) for path in found.files]
         return (f"{ACCOUNT_CHANGED} Look at it, then run claudlobby config apply in your own terminal. It shows what changed "

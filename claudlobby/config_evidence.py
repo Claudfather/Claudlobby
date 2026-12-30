@@ -568,18 +568,27 @@ def _input_digest(builder, package, declarations, contexts=()):
     return None if outside is None else _digest(_json([outside, builder.effects.get("mount_sources", {})]))
 
 
+def _mounts(builder, contexts):
+    """Where each mount of a bot leads, by its link and the folder that the team's file names. None: this render leaves it
+    out."""
+    placed = builder.effects.get("mount_sources", {})
+    for context in contexts:
+        for name, bot in context.fleet.bots.items():
+            for mount, target in bot.mounts.items():
+                link = str(context.paths.bot_runtime(name) / "mounts" / mount)
+                yield f"{link} -> {target}", placed[builder.changes[link].after["target"]] if link in builder.changes else None
+
+
 def own_files(builder, contexts, package, accounts):
     """The same with a fingerprint for each file (`local_files`), or None without that digest. ``accounts``: what the settings
     file of each Claude account holds (`local_files.account`)."""
     if not builder.effects["settings_proof"]["inputs"]:
         return None
     declarations = {item["path"] for pair in builder.effects["fleet_sources"].values() for item in pair.values()}
-    # A declared mount that this render leaves out leads nowhere. With another place of the host settings or another home
-    # folder, the files read there are other ones.
-    leads = {**{os.path.abspath(Path(target).expanduser()): None for context in contexts
-                for bot in context.fleet.bots.values() for target in bot.mounts.values()},
-             **builder.effects.get("mount_sources", {}),
-             "the place of the host settings": builder.effects["host_policy_path"], "the home folder": str(Path.home())}
+    # With another place of the host settings or another home folder, the files read there are other ones.
+    leads = {**dict(_mounts(builder, contexts)), "the home folder": str(Path.home()),
+             f"the place of the host settings ({config.HOST_OVERRIDE_ENV})":
+             os.path.realpath(builder.effects["host_policy_path"])}
     voices = {os.path.abspath(place) for context in contexts for bot in context.fleet.bots.values() if bot.voice
               for place in context.paths.voice_places(bot.voice) if not place.is_relative_to(package.library)}
     return local_files.kept(_outside(builder, package, declarations, contexts), leads, accounts, account_files(contexts),

@@ -1620,7 +1620,8 @@ def test_software_update_binds_mount_destination(staging_case, retarget):
     if link.is_symlink():
         alias.unlink()
         alias.symlink_to(second if retarget == "before" else case.root)
-        with pytest.raises(ConfigInputChanged, match=f"local files changed.*{alias}"):
+        said = "Changed" if retarget == "before" else "take the mount out .*Left out"
+        with pytest.raises(ConfigInputChanged, match=f"local files changed.*{said}: .*/mounts/files -> {alias}"):
             _next_settings(case, current, record, previous)
         assert link.readlink() == alias
     else:

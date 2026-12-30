@@ -561,10 +561,6 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         if any(item["path"] in builder.changes for pair in builder.effects["fleet_sources"].values()
                for item in pair.values()):
             raise PlanError("software updates cannot write declarations")
-        for targets in builder.effects["bot_paths"].values():
-            for access in targets[1:]:
-                if builder.inputs[access]["state"]["node"] != builder.changes[access].after:
-                    raise ConfigInputChanged("channel access inputs changed")
         if (read_current_config(root, installation=package.installation) != current
                 or unnamed_team_files(root, manifests)):
             raise ConfigInputChanged("the selected publication or fleet scope changed during rendering")
@@ -573,6 +569,10 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         why, _ = refused_inputs(published_review, builder.effects, root, account_digest(builder, contexts))
         if why:
             raise ConfigInputChanged(f"cannot preserve published settings: {why}")
+        for targets in builder.effects["bot_paths"].values():
+            for access in targets[1:]:
+                if builder.inputs[access]["state"]["node"] != builder.changes[access].after:
+                    raise ConfigInputChanged("channel access inputs changed")
         compare_settings(published_review.get("settings"), proof, require_same=True, revision=current["revision"],
                          files=local_files.changes(published_review.get("local_files"), builder.effects.get("local_files")))
         builder.effects["published_review"] = published_review

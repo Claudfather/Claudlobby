@@ -129,8 +129,7 @@ def test_a_file_that_is_found_another_way_is_named(staging_case, monkeypatch):  
     computer's own variables say."""
     case, voice, work = staging_case, staging_case.root / "lena.md", Path.home() / "work"
     manifest, role = case.paths.fleet_yaml, "      expertise: [stage-role]\n"
-    manifest.write_text(manifest.read_text().replace(
-        role, f"{role}      voice: lena.md\n      mounts:\n        work: {work}\n", 1))
+    manifest.write_text(manifest.read_text().replace(role, f"{role}      voice: lena.md\n      mounts: {{work: ~/work}}\n"))
     work.mkdir()
 
     def kept():
@@ -143,10 +142,15 @@ def test_a_file_that_is_found_another_way_is_named(staging_case, monkeypatch):  
     assert local_files.changes(without, found).files == local_files.changes(found, without).files == [str(voice)]
     work.rmdir()
     work.symlink_to("/")
-    outside = kept()
-    assert local_files.changes(found, outside).files == [str(work)]
+    outside, links = kept(), [f"{case.paths.bot_runtime(bot)}/mounts/work" for bot in ("primary-manager", "primary-worker")]
+    change = local_files.changes(found, outside)
+    assert change.left_out == [f"{link} -> ~/work" for link in links] and not change.files
+    work.unlink()
+    work.mkdir()
+    Path(links[0]).mkdir(parents=True)  # Something of the bot's own is at the place of one link.
+    assert local_files.changes(found, kept()).left_out == [f"{links[0]} -> ~/work"]
     monkeypatch.setenv(HOST_OVERRIDE_ENV, str(case.root / "other.yaml"))
-    assert local_files.changes(outside, kept()).files == ["the place of the host settings"]
+    assert f"the place of the host settings ({HOST_OVERRIDE_ENV})" in local_files.changes(outside, kept()).files
 
 
 def test_the_record_is_made_the_same_way_as_long_as_its_number_stays():
@@ -222,7 +226,22 @@ def test_a_changed_account_takes_one_yes_that_only_a_person_can_give(team, monke
     assert code == 0 and line in shown and "Read the file before you say yes" in shown
     for text in (named, shown, json.dumps(review), json.dumps(no)):
         assert "private words" not in text
-    assert ACCOUNT_CHANGED in named and way in named and f"Changed: {team.account}" in named
+    assert ACCOUNT_CHANGED in named and way in named and "Changed: <home>/account/settings.json." in named
+    _taken(team)
+
+
+def test_a_mount_that_is_left_out_has_a_way_on_of_its_own(tmp_path, monkeypatch, capsys):
+    """`config apply` can't compare such a bot, so it says the same as the other commands."""
+    team = _Team(tmp_path, monkeypatch, capsys, mounts={"work": "~/work"})
+    updater._fetch_prepared_target(team.case.installation, team.later)
+    (Path.home() / "work").symlink_to("/")
+    code, reviewed = team.apply()
+    assert code == 6 and reviewed["outcome"] == "refused"
+    for said in (reviewed["why"], _refused(team)):
+        assert FILES_CHANGED in said and "take the mount out of the team's file and run claudlobby config apply" in said
+        assert "Left out: local/web-app/runtime/bots/engineer/mounts/work -> ~/work." in said
+    team.edit(mounts={})
+    team.approved(team.apply()[1])
     _taken(team)
 
 
