@@ -10,8 +10,8 @@ from uuid import uuid4
 
 import pytest
 
-from claudlobby import (application_messages, application_tasks, assignment_delivery, context, message_operations,
-                        message_transport, operation_context, task_operations)
+from claudlobby import (application_messages, application_tasks, assignment_delivery, context, handover_history,
+                        message_operations, message_transport, operation_context, task_operations)
 from claudlobby.__main__ import main
 from claudlobby.message_queries import MessageIdentity, ReceiptObservation
 from claudlobby.message_transport import TransportOutcome
@@ -984,17 +984,26 @@ def test_assignment_deliver_text_preserves_distinct_worker_and_reviewer_handoffs
     _generated(monkeypatch, root, host.installation)
     second = _delivery_call(capsys, root, *review_request, expected=5)["data"]
     assert second["destination"]["uid"] == ctx.bots["reviewer"].uid
+    assert "history" not in first["data"]
+    assert second["history"]["note"] == "the task's history went along: 1 earlier report"
     confirm("reviewer")
-    assert _delivery_call(capsys, root, *review_request, expected=0)["data"]["delivery"] == "received"
+    received = _delivery_call(capsys, root, *review_request, expected=0)["data"]
+    assert received["delivery"] == "received" and received["history"]["state"] == "as_first_recorded"
+    assert main(["--root", str(root), "assignment", "deliver", *review_request]) == 0
+    assert capsys.readouterr().out.splitlines()[1:] == [
+        "the message is the one first recorded, with the task's history."]
 
+    review_as_typed = submitted[1][2].split("\n\n", 1)[1]
+    assert review_as_typed.startswith(f"{review}\n\n{handover_history.HEADING}\n")
+    assert 'worker, progress: "Implementation ready for review"\nMore: ' in review_as_typed
     assert [(msg_id, envelope.split("\n\n", 1)[1]) for _, msg_id, envelope, _, _ in submitted] == [
-        (first["data"]["message_id"], implement), (second["message_id"], review),
+        (first["data"]["message_id"], implement), (second["message_id"], review_as_typed),
     ]
     with sqlite3.connect(db_file(root)) as conn:
         assert conn.execute("SELECT work_item_id, assignment_id, sender_uid, recipient_uid, body "
                             "FROM communications WHERE message_class='task_request' ORDER BY ingest_seq").fetchall() == [
             (task.task_id, implementation.assignment_id, ctx.caller.uid, ctx.bots["worker"].uid, implement),
-            (task.task_id, review_id, ctx.caller.uid, ctx.bots["reviewer"].uid, review),
+            (task.task_id, review_id, ctx.caller.uid, ctx.bots["reviewer"].uid, review_as_typed),
         ]
 
 

@@ -382,6 +382,37 @@ _reader_page() {  # _reader_page <tag> <message>
     fi
 }
 
+# --- The reminder about bots stopped on purpose (#2243), when the fleet's lead is one of them ---
+# A reminder goes to the lead's pane, and a stopped lead has none. So while it is stopped, one message for the whole
+# team goes to the team's chat, on the same days, and no other bot's reminder is raised. It counts as told only once
+# the chat took it: with no chat known, or after a post that failed, the next sweep tries again.
+_lead_stopped_page() { _reader_page lead_stopped "$1"; return "$_READER_PAGE_FAILED"; }
+
+# _remind_of_stopped_lead <seconds stopped>: the lead is the bot in the loop, and its stop record was just read.
+_remind_of_stopped_lead() {
+    if [ -z "$_ESCALATION_CHAT_ID" ]; then
+        echo "fleet-pulse: $bot_id, the lead of $fleet, is stopped and no chat is known, so nobody was reminded" >&2
+        return 0
+    fi
+    debounce_notify "$state_dir" "$fleet.$bot_id" "stopped_reminded.paged" _lead_stopped_page \
+        "FLEET REMINDER (${fleet}): $bot_id, the lead of the team, is stopped: on purpose since $(epoch_to_iso_utc "$_STOP_EPOCH" || true) by $_STOP_BY, $(( $1 / 86400 )) days ago. While it is, nobody leads the team. A reminder, not an outage: if the team should run again, claudlobby --fleet $fleet fleet start starts it." \
+        "" "$_remind_s"
+}
+
+# _lead_is_stopped: whether the fleet's lead is stopped on purpose, by the two facts the loop below reads for each
+# bot. Its own copies of the record's variables keep those of the bot in the loop.
+_lead_is_stopped() {
+    local dir service _STOP_EPOCH="" _STOP_BY=""
+    for dir in "${sweep_dirs[@]}"; do
+        bot_is_manager "$dir" || continue
+        service=$(bot_conf_get "$dir" BOT_SERVICE "")
+        if [ -n "$service" ] && ! svc_is_registered "$dir" "$service" && _stop_record_read "$dir"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
 # --- Cutover overdue-reader guard (chunk 5): a REFUSED --all is not "nothing overdue" ---
 # The overdue reader refuses (rc 3) when the plane cannot serve — there is
 # nothing to fall back to; the sweep above keeps its rc and stderr,
@@ -911,12 +942,16 @@ for bot_dir in "${sweep_dirs[@]}"; do
             _remind_s=$(( _STOPPED_REMIND_DAYS * 86400 ))
             _stopped_for=$(( $(date +%s) - _STOP_EPOCH ))
             if [ "$_stopped_for" -ge "$_remind_s" ]; then
-                debounce_notify "$state_dir" "$fleet.$bot_id" "stopped_reminded" _notify_current_bot \
-                    "$bot_id stopped — on purpose since $(epoch_to_iso_utc "$_STOP_EPOCH" || true) by $_STOP_BY, $(( _stopped_for / 86400 )) days ago. A reminder, not an outage: if it should run again, the manager runs claudlobby --json bot start $bot_id." "$_mgr_token" "$_remind_s"
+                if bot_is_manager "$bot_dir"; then
+                    _remind_of_stopped_lead "$_stopped_for"
+                elif ! _lead_is_stopped; then
+                    debounce_notify "$state_dir" "$fleet.$bot_id" "stopped_reminded" _notify_current_bot \
+                        "$bot_id stopped — on purpose since $(epoch_to_iso_utc "$_STOP_EPOCH" || true) by $_STOP_BY, $(( _stopped_for / 86400 )) days ago. A reminder, not an outage: if it should run again, the manager runs claudlobby --json bot start $bot_id." "$_mgr_token" "$_remind_s"
+                fi
             fi
         fi
     else
-        debounce_clear "$state_dir" "$fleet.$bot_id" "stopped_reminded"
+        _clear_current_bot "stopped_reminded"
     fi
     if [ "$_unit_missing" -eq 1 ]; then
         # one cause now: the episodes of the causes it replaces close

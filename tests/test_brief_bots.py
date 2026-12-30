@@ -84,7 +84,8 @@ def test_the_section_reads_as_a_manager_needs_it():
         "task": {"task_id": "wi_engineer0", "title": "Fix the export"}, "context_tokens": 310_000,
         "stopping": None, "stopping_since": None, "stopping_by": None, "stopping_now": None,
         "stopping_waits_for": None, "stopping_waits_on": None, "stopping_looked_at": None,
-        "stopping_nobody_looks": None, "stopping_begun": None, "left_alone": None, "unreadable": {}}
+        "stopping_nobody_looks": None, "stopping_begun": None, "left_alone": None, "menu": None, "screen_read_at": None,
+        "unreadable": {}}
 
 
 #: What one bot is, the group it stands in and what its line says. In the order of the section.

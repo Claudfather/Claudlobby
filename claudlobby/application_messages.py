@@ -143,7 +143,8 @@ def deliver_bound_assignment(ctx, route, *, body, request_id, assignment_id, ret
             "delivery": result.delivery, "replayed": result.replayed,
             "attempt_no": result.attempt_no, "receipt_observation": None,
             "integrity_verdict": None, "reason": result.reason, **runtime_provenance(route),
-            **({} if result.replaces is None else {"replaces": result.replaces})}
+            **({} if result.replaces is None else {"replaces": result.replaces}),
+            **({} if result.history is None else {"history": result.history})}
     if result.delivery == "held":
         return waits_answer(route, data)
     # The transport withheld its Enter (rc 3, #1236), or could not read the pane after it

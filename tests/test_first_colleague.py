@@ -506,9 +506,11 @@ def test_a_registry_that_says_anything_else_is_never_published(ivo, monkeypatch,
     (None, "You run this team now. Until now ivo worked alone."),
     ({"all": 0, "lead": 0, "was": 0}, "You run this team now. Until now ivo worked alone. Open tasks: 0."),
     ({"all": 1, "lead": 0, "was": 1}, "You run this team now. Until now ivo worked alone. Open tasks: 1, of them 1 with ivo, which goes on "
-                                      "with it and reports to you. You close them."),
+                                      "with it and reports to you. You close them. Before you ask your person about a task that ivo "
+                                      "has, read what ivo reports or ask ivo: the record can be older than the work."),
     ({"all": 3, "lead": 0, "was": 2}, "You run this team now. Until now ivo worked alone. Open tasks: 3, of them 2 with ivo, which goes on "
-                                      "with them and reports to you. You close them.")])
+                                      "with them and reports to you. You close them. Before you ask your person about a task that "
+                                      "ivo has, read what ivo reports or ask ivo: the record can be older than the work.")])
 def test_what_the_new_lead_reads_first(work, words):
     assert first_lead("ivo", work) == words
 

@@ -38,7 +38,7 @@ Each row in the protocol keeps what its event means and what the manager does; t
 
 The stop door removes the unit file and records the stop, who made it and an optional `--reason`, in the bot's `data/.stopped`. fleet-pulse reads that record and stays silent: no row, no push, no escalation.
 
-Once it has been stopped `fleet_pulse.stopped_remind_days` days (default 3, `0` off), the manager gets one reminder push, then one every as many days: never a page. `bot start` removes the record. A record left beside an installed unit (someone reinstalled the unit by hand or a start or stop failed partway) is from a stop that is over: the sweep removes it once it is 15 minutes old, so a later loss of that unit pages `unit_missing`, and one the sweep cannot remove is pushed to the manager as `stop_record_kept` until it is gone. The plane's `bot_stopped` and `bot_started` rows are the audit trail; the sweep never reads them, so a stop made while the plane is down stays quiet.
+Once it has been stopped `fleet_pulse.stopped_remind_days` days (default 3, `0` off), the manager gets one reminder push, then one every as many days: never a page. When you, the manager, are the bot that was stopped, one reminder for the whole fleet goes to the fleet's alert channel instead, on the same days. `bot start` removes the record. A record left beside an installed unit (someone reinstalled the unit by hand or a start or stop failed partway) is from a stop that is over: the sweep removes it once it is 15 minutes old, so a later loss of that unit pages `unit_missing`, and one the sweep cannot remove is pushed to the manager as `stop_record_kept` until it is gone. The plane's `bot_stopped` and `bot_started` rows are the audit trail; the sweep never reads them, so a stop made while the plane is down stays quiet.
 
 ## Active Notifications (push)
 
@@ -48,7 +48,7 @@ Reading events at decision points is the default, but silent stalls — the reas
 [FLEET-PULSE] <bot> activity_stuck — no tool calls for 11400s while not idle (likely hung mid-task)
 ```
 
-**An alert about you, the fleet manager, also posts to the fleet's alert channel**, once an episode (#997). Its push lands in your own pane, and when your pane is the one that cannot act, nobody else in the fleet sees it. The post goes through the escalation's chat and sender. The reminder about a bot stopped on purpose posts nothing, and neither does `bot_subreaper_missing` about you: your pane can act on that one.
+**An alert about you, the fleet manager, also posts to the fleet's alert channel**, once an episode (#997). Its push lands in your own pane, and when your pane is the one that cannot act, nobody else in the fleet sees it. The post goes through the escalation's chat and sender. The reminder about a bot stopped on purpose posts only when that bot is you, and `bot_subreaper_missing` about you posts nothing: your pane can act on that one.
 
 **Not yet captured via hooks:** several fleet-health signals are not derivable from the Claude Code PreToolUse/PostToolUse hook payload.
 

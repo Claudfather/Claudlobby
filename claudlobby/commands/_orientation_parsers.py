@@ -222,6 +222,8 @@ def register_orientation_subparsers(sub, *, list_only=None):
                 route.set_defaults(func=_fleet_runtime_dispatch, public_command=f"fleet.{action}")
             from ._message_write_parsers import register_report_write_subparsers
             register_report_write_subparsers(children)
+            from ._task_read_parsers import register_recap_parser
+            register_recap_parser(children)
             inbox = children.add_parser("inbox", help="Read fleet work and a viewer's report attention")
             inbox.add_argument("--json", action="store_true", help="One schema-1 result object")
             inbox.add_argument("--bot", metavar="VIEWER", help="Read as this declared viewer; never changes caller identity")

@@ -7,9 +7,11 @@ from pathlib import Path
 import os
 import re
 import sqlite3
+import sys
 
 from ..activation_state import ActivationError
 from ..command_result import CommandFailure, CommandOutput
+from ..plain_words import visible
 from ..request_ids import canonical_request_id
 from ..task_operations import UNSPECIFIED_ASSIGNMENT
 from ..application_tasks import (_reference, _text, _committed_notification,
@@ -68,9 +70,11 @@ def _inputs(args) -> dict:
             body = MessageBody.from_input(args.text)
         except MessagePayloadError as exc:
             raise CommandFailure("invalid_argument", str(exc)) from exc
-        if not isinstance(args.actor, str) or not re.fullmatch(r"human:[^\s:/]+", args.actor):
+        may_be_none = getattr(args, "left_out", False)  # then the command finds it, once it knows who calls
+        if not (args.actor is None and may_be_none) and (
+                not isinstance(args.actor, str) or not re.fullmatch(r"human:[^\s:/]+", args.actor)):
             raise CommandFailure("invalid_argument", "--actor requires an existing local human: alias")
-        expected = args.expected_assignment
+        expected = "none" if args.expected_assignment is None and may_be_none else args.expected_assignment
         if expected != "none" and (not isinstance(expected, str)
                 or not re.fullmatch(ID_PATTERNS["assignment"], expected)):
             raise CommandFailure("invalid_argument", "--expected-assignment requires a canonical assignment or none")
@@ -179,13 +183,35 @@ def feedback_bound_task(ctx, route, package, *, request_id, task_id, body,
                         expected_assignment_id, admit_read=None):
     """CLI rendering of the shared feedback outcome."""
     from ..application_tasks import feedback_bound_task as feedback
+    from .task_left_out import comment_outcome
 
     result = feedback(ctx, route, package, request_id=request_id, task_id=task_id,
                       body=body, expected_assignment_id=expected_assignment_id,
                       admit_read=admit_read)
-    data = result.data
-    return CommandOutput(data, release_id=result.release_id, lines=(
-        f"{data['task_id']}\t{data['message_id']}\trecording=committed\tnotification=received",))
+    return CommandOutput(result.data, release_id=result.release_id,
+                         lines=(comment_outcome(result.data, ctx.context.fleet.manager),))
+
+
+def _comment(args, ctx, route, package, values) -> CommandOutput:
+    """``task feedback``, with what a person left out filled in, and for a person in words. A program's answer stays."""
+    from . import task_left_out as left_out
+
+    lead, whose = ctx.context.fleet.manager, ""
+    if args.expected_assignment is None:
+        values["expected_assignment_id"], said = left_out.holder(ctx, values["task_id"])
+        whose = " " + said
+    again = left_out.command(args, ctx.context.fleet.name, "task", "feedback", values["task_id"], "--actor", args.actor,
+                             "--expected-assignment", values["expected_assignment_id"] or "none", f"--text={args.text}")
+    if getattr(args, "left_out", False):
+        print(left_out.recording(f"comment as {visible(args.actor)}.{whose}", again), file=sys.stderr, flush=True)
+    try:
+        return feedback_bound_task(ctx, route, package, request_id=args.request_id, **values)
+    except CommandFailure as exc:
+        if args.json or "recording" not in exc.data:
+            raise
+        uncertain = exc.data["recording"] != "committed" or exc.error.code == "notification_unverified"
+        raise CommandFailure(exc.error.code, left_out.comment_outcome(exc.data, lead), data=exc.data,
+                             hint=left_out.once_more(again) if uncertain else None, release_id=exc.release_id) from exc
 
 
 def dispatch(args) -> CommandOutput:
@@ -232,6 +258,9 @@ def dispatch(args) -> CommandOutput:
         with mutation_admission(root, identity=RuntimeIdentity.current(),
                                 expected_release=bound_release) as release:
             release_id = runtime_release_id(release)
+            if args.public_command == "task.feedback" and args.actor is None:
+                from .task_left_out import only_person
+                args.actor = only_person(args, root, fleet_name)
             ctx = (bind_task_context(selected, operator_alias=args.actor)
                    if args.public_command == "task.feedback" else
                    resolve_task_mutation_context(root=root, fleet=selected.fleet.name,
@@ -269,8 +298,7 @@ def dispatch(args) -> CommandOutput:
                     retry_uncertain=args.retry_uncertain)
                 notification_data.update(closed)
             elif args.public_command == "task.feedback":
-                return feedback_bound_task(ctx, route, selected.paths.package,
-                                           request_id=args.request_id, **values)
+                return _comment(args, ctx, route, selected.paths.package, values)
             elif args.public_command == "task.nudge":
                 return nudge_bound_task(ctx, route, selected.paths.package,
                     request_id=args.request_id, task_id=values["task_id"],

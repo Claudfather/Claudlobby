@@ -98,7 +98,8 @@ def run_check(args, *, tick: bool = False, name: str | None = None, say=_key_lin
     lines = say(result)
     if result.fleet_source_changed:
         lines.append((f"{result.fleet}: fleet.yaml differs from current configuration; this run checked "
-                      "the committed roster. Apply the authored change through host update."
+                      "the committed roster. Apply the edit with `claudlobby config apply`. A bot or a team "
+                      "added or removed by hand is not applied that way."
                       if runtime_provenance(result) else
                       f"{result.fleet}: fleet.yaml has changed since activation; this run checked "
                       "the activated roster, and the change is checked once it is activated."))

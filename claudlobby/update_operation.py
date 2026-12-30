@@ -914,7 +914,7 @@ def _resume_restarted(store, record, package):
         notice = lead_notice(len(outcome["delivered"]), len(outcome["undelivered"]), reason=restart_reason(record),
                              down=down, bots=bots, lead=context.fleet.manager)
         if (led := _led_from_now(record)) and led["fleet"] == fleet:
-            notice = f"{_new_lead(store, record, led)} {notice}"
+            notice = f"{_new_lead(store, record, led, context.fleet)} {notice}"
         try:
             _notify_lead(context, package, notice, record["request_id"])
         except Exception as exc:
@@ -932,24 +932,26 @@ def _led_from_now(record):
     return {"fleet": edit["fleet"], "lead": edit["name" if joined else "lead"], "was": edit["was"], "joined": joined}
 
 
-def _new_lead(store, record, led):
+def _new_lead(store, record, led, fleet):
     """What the bot that leads from now on reads first: that it does, and how much work is open. ``led`` is
-    ``_led_from_now``. Without the record of the work, only the first."""
+    ``_led_from_now``, ``fleet`` its team as declared. Without the record of the work, only the first."""
     from .lead_edit import open_work
-    from .planned_restart import first_lead, new_lead
+    from .planned_restart import called, first_lead, new_lead
     says = first_lead if led["joined"] else new_lead
+    was = led["was"]
     try:
         team = record["candidate_config"]["identities"]["fleets"][led["fleet"]]
         with closing(connect_ro(db_file(store.root))) as conn:
-            return says(led["was"], open_work(conn, team["fleet_uid"], team["bots"][led["lead"]], team["bots"][led["was"]]))
+            work = open_work(conn, team["fleet_uid"], team["bots"][led["lead"]], team["bots"][was])
+        return says(was, work, called(fleet, was))
     except Exception as exc:
         print(f"held-messages: the open work was not read ({type(exc).__name__})", file=sys.stderr, flush=True)
-        return says(led["was"], None)
+        return says(was, None)
 
 
 def _tell_the_one_that_led(store, record, package):
     """One line to the bot that led a team until this update, if it restarted: its old conversation says that it leads."""
-    from .planned_restart import led_until_now, worked_alone
+    from .planned_restart import called, led_until_now, worked_alone
     led = _led_from_now(record)
     if led is None:
         return
@@ -961,7 +963,8 @@ def _tell_the_one_that_led(store, record, package):
         team = copy(context.fleet)
         team.manager = led["was"]  # a line of this kind goes to the bot that the team's configuration names
         says = worked_alone if led["joined"] else led_until_now
-        _notify_lead(replace(context, fleet=team), package, says(led["lead"]), record["request_id"])
+        line = says(led["lead"], called(context.fleet, led["lead"]))
+        _notify_lead(replace(context, fleet=team), package, line, record["request_id"])
     except Exception as exc:
         print(f"held-messages: the notice to the earlier lead was not sent ({type(exc).__name__})", file=sys.stderr, flush=True)
 
