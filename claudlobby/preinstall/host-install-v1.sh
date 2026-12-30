@@ -726,6 +726,14 @@ class Runner:
                 left = min(end - time.monotonic(), self.remaining())
                 if left <= 0:
                     raise unavailable()
+                if not selector.get_map():
+                    # Its output is over, so only its end is left. With nothing to
+                    # read, select would sleep its whole time over that end.
+                    try:
+                        process.wait(timeout=min(left, 0.2))
+                    except subprocess.TimeoutExpired:
+                        pass
+                    continue
                 for key, _events in selector.select(min(left, 0.2)):
                     block = os.read(key.fileobj.fileno(), 65536)
                     if not block:
@@ -1206,18 +1214,23 @@ def stage_and_prepare(install, data, staging, expected, python, runner, env, loc
             os.close(record)
         (temporary / "tmp").mkdir(mode=0o700)
         runner.tmpdir = str(temporary / "tmp")
+        # Does this Python make an environment that works? Without pip: unpacking
+        # that is nearly all of the time, and the environment that stays does it.
         probe = temporary / "probe"
-        value = runner([str(python), "-I", "-m", "venv", str(probe)], env=env)
+        value = runner([str(python), "-I", "-m", "venv", "--without-pip", str(probe)], env=env)
         if value.returncode:
             raise Refusal("prerequisite_unusable", "unavailable", exit_code=6)
         value = runner([str(probe / "bin/python"), "-I", "-B", "-c",
-            "import ssl,encodings,plistlib,pip,sys; assert sys.prefix != sys.base_prefix"], env=env)
+            "import ssl,encodings,plistlib,ensurepip,sys; assert sys.prefix != sys.base_prefix"], env=env)
         if value.returncode:
             raise Refusal("prerequisite_unusable", "unavailable", exit_code=6)
         source = temporary / "source"
         source.mkdir(mode=0o700)
         git(runner, env, source, "init", "--quiet", ".")
-        git(runner, env, source, "fetch", "--no-tags", "--no-recurse-submodules", "--", REMOTE, expected["ref"])
+        # This copy is only checked, imported and removed. The one that stays
+        # fetches the history, which updates need.
+        git(runner, env, source, "fetch", "--depth=1", "--no-tags", "--no-recurse-submodules", "--", REMOTE,
+            expected["ref"])
         fetched = git(runner, env, source, "rev-parse", "--verify", "FETCH_HEAD^{commit}").stdout.decode().strip()
         if fetched != expected["ref"]:
             raise Refusal("source_mismatch", next_step="inspect")

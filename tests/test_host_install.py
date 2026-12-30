@@ -242,6 +242,18 @@ def test_child_output_overflow_is_bounded_and_drained(tmp_path):
     assert runner.drained and not runner.active
 
 
+def test_the_runner_never_waits_for_output_that_is_over(monkeypatch):
+    module = payload()
+    class Selector(module.selectors.DefaultSelector):
+        def select(self, timeout=None):
+            assert self.get_map(), "it would sleep the whole time, whenever the child ends"
+            return super().select(timeout)
+    monkeypatch.setattr(module.selectors, "DefaultSelector", Selector)
+    runner = module.Runner(time.monotonic() + 30)
+    result = runner(["/bin/sh", "-c", "echo said; exec >&- 2>&-; sleep 0.3; exit 3"], env=constructed_env())
+    assert (result.returncode, result.stdout) == (3, b"said\n") and runner.drained and not runner.active
+
+
 @pytest.mark.parametrize("kind", ["wrong-inode", "read-only", "hardlink", "wrong-mode", "nonempty"])
 def test_bootstrap_borrowed_lock_is_verified_not_an_integer_bypass(tmp_path, kind):
     from claudlobby import bootstrap
@@ -319,7 +331,8 @@ def local_install_source(tmp_path_factory):
             env=constructed_env(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null"),
             capture_output=True, check=True, timeout=15)
         return result.stdout.decode().strip()
-    git("init", "--quiet"); git("add", "."); git("commit", "--quiet", "-m", "immutable fixture")
+    git("init", "--quiet"); git("commit", "--quiet", "--allow-empty", "-m", "earlier")
+    git("add", "."); git("commit", "--quiet", "-m", "immutable fixture")
     return remote, wheels, git("rev-parse", "HEAD")
 
 
@@ -364,6 +377,9 @@ class LocalRunner(original):
   if crash=="probe" and "venv" in args and args[-1].endswith("/probe"): die()
   if crash=="fetch" and "fetch" in args: die()
   if crash=="download" and "download" in args: die()
+  if crash=="pip" and "venv" in args and args[-1].endswith("/env"):
+   made=super().__call__([*args[:-1],"--without-pip",args[-1]],env=env,timeout=timeout)
+   return m.subprocess.CompletedProcess(args,1,made.stdout,b"fixture: no pip")
   if crash=="child" and "download" in args:
    args=["/bin/sh","-c",'mktemp -d "$TMPDIR/pip-XXXXXX" >/dev/null && kill -KILL $PPID']
   if action=="status":
@@ -443,6 +459,18 @@ def test_actual_interrupted_dependency_preparation_retains_receipt_and_explicit_
     assert snapshot(home) == before
     resumed = invoke_fixture(tmp_path, home, local_install_source, "prepare")
     assert resumed.returncode == 0 and json.loads(resumed.stdout)["state"] == "prepared"
+
+
+def test_an_environment_whose_pip_could_not_be_unpacked_is_finished_by_the_next_prepare(tmp_path, local_install_source):
+    home = tmp_path / "account"; home.mkdir(mode=0o700)
+    failed = invoke_fixture(tmp_path, home, local_install_source, "prepare", crash="pip")
+    assert failed.returncode == 4 and json.loads(failed.stdout)["next"] == "inspect"
+    family = home / ".local/share/claudlobby-browser"
+    assert (family / "install/env/pyvenv.cfg").exists() and not list((family / "staging").iterdir())
+    status = invoke_fixture(tmp_path, home, local_install_source, "status")
+    assert status.returncode == 0 and json.loads(status.stdout)["next"] == "resume_same", status.stdout
+    resumed = invoke_fixture(tmp_path, home, local_install_source, "prepare")
+    assert resumed.returncode == 0 and json.loads(resumed.stdout)["state"] == "prepared", resumed.stdout
 
 
 @pytest.mark.parametrize("startup", ["sitecustomize.py", "foreign.pth"])
