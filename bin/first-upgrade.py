@@ -35,24 +35,19 @@ def changed_resources(directory, entries, git):
             yield str(file), {"sha256": node["sha256"], "commit": git["commit"]}
 
 
-def retention_change(packaged, jobs, switches):
-    # Another timer can also invoke cleanup. Trust only the verified package commands.
-    for name, job in jobs.items():
-        if job.get("enroll") is not False:
-            require(job.get("script") == packaged[name].get("script"),
-                    "Cannot verify custom host job commands. Keep the current installation and pending edits.")
-    if (jobs["plane-prune"].get("enroll") is False or switches.get("PLANE_PRUNE_ENABLED") == "0"
-            or switches.get("PLANE_PRUNE_SYSTEM_EVENTS_ENABLED") == "1"):
-        return None
-    return ("Scheduled cleanup will start deleting tool_call and wip_uncommitted events after 30 days. "
-            "Only an existing backlog triggers a one-time checked copy. Other events and the ledger stay.")
+# This release changes the command itself, including manual runs and custom timers.
+EVENT_RETENTION_CHANGE = (
+    "After this upgrade, scheduled or manual plane prune runs can delete tool_call and wip_uncommitted "
+    "events past the selected window. The default is 30 days. --days can change it. "
+    "Only an existing backlog triggers a one-time checked copy. Other events and the ledger stay."
+)
 
 
 def review_retention(basis, args):
-    if change := basis["event_retention_change"]:
-        print(change, flush=True)
-        require(not args.apply or args.accept_30_day_event_retention,
-                "Keep the current installation. Only add --accept-30-day-event-retention if you approve this change.")
+    print(EVENT_RETENTION_CHANGE, flush=True)
+    require(not args.apply or args.accept_event_retention,
+            "Keep the current installation. Only add --accept-event-retention if you approve this change.")
+    basis["event_retention_change"] = EVENT_RETENTION_CHANGE
 
 
 def original(store, rec, current, package):
@@ -166,7 +161,6 @@ def original(store, rec, current, package):
         restart_notice=False,
         request_id=rec["request_id"],
         host_defaults=times,
-        event_retention_change=retention_change(jobs, host_jobs, prior.effects["switches"]["host"]),
         resources=resources,
         account_settings=evidence.account_settings_digest(prior, package),
     )
@@ -225,7 +219,7 @@ def main():
     p.add_argument("installation", type=Path)
     p.add_argument("target")
     p.add_argument("--apply", action="store_true")
-    p.add_argument("--accept-30-day-event-retention", action="store_true",
+    p.add_argument("--accept-event-retention", action="store_true",
                    help="accept the disclosed event cleanup change for this first upgrade")
     p.add_argument("--resume", metavar="REQUEST", help="resume preparation or verify a closed first-upgrade worker")
     args = p.parse_args()
@@ -252,6 +246,7 @@ def main():
             require(
                 args.apply
                 and rec.get("update_intent") == "software"
+                and rec["publication_basis"].get("event_retention_change") == EVENT_RETENTION_CHANGE
                 and rec["before"] == predecessor
                 and rec["target"] == args.target
                 and u._head(inst) == predecessor
@@ -305,6 +300,7 @@ def main():
                     return verify_closed_worker(store, rec, args.resume, args.target, Adapter(package))
             else:
                 basis = original(store, rec, current, package)
+            review_retention(basis, args)
             paths = _render_paths(store, {}, package)
             preview = ConfigPlanBuilder(store.root, effects={})
             staging._render_configuration(
@@ -318,7 +314,6 @@ def main():
                 published_review=basis,
                 update_intent="software",
             )
-            review_retention(basis, args)
             print(
                 "Verified published team settings, schedules, source and previous worker. Dispatch approval is checked at apply.",
                 "Published resources restored:",
