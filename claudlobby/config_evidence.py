@@ -317,6 +317,8 @@ def refused_inputs(basis, effects, root, account):
     ``account`` is the `account_settings_digest` of this render."""
     from .git_update import _FIRST_UPGRADE_PREDECESSOR
 
+    if left_out := local_files.why_left_out(effects.get("local_files"), root):
+        return left_out, False
     found = local_files.changes(basis.get("local_files"), effects.get("local_files"))
     if found is not None:
         return local_files.why_refused(found, root) if found else None, False
@@ -570,13 +572,14 @@ def _input_digest(builder, package, declarations, contexts=()):
 
 def _mounts(builder, contexts):
     """Where each mount of a bot leads, by its link and the folder that the team's file names. None: this render leaves it
-    out."""
+    out, or nobody can follow it."""
     placed = builder.effects.get("mount_sources", {})
     for context in contexts:
         for name, bot in context.fleet.bots.items():
             for mount, target in bot.mounts.items():
                 link = str(context.paths.bot_runtime(name) / "mounts" / mount)
-                yield f"{link} -> {target}", placed[builder.changes[link].after["target"]] if link in builder.changes else None
+                staged = builder.changes[link].after if link in builder.changes else {}
+                yield f"{link} -> {target}", placed.get(staged.get("target"))
 
 
 def own_files(builder, contexts, package, accounts):

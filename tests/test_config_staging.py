@@ -1620,7 +1620,7 @@ def test_software_update_binds_mount_destination(staging_case, retarget):
     if link.is_symlink():
         alias.unlink()
         alias.symlink_to(second if retarget == "before" else case.root)
-        said = "Changed" if retarget == "before" else "take the mount out .*Left out"
+        said = "Changed" if retarget == "before" else "take the mount out .*config apply. Left out"
         with pytest.raises(ConfigInputChanged, match=f"local files changed.*{said}: .*/mounts/files -> {alias}"):
             _next_settings(case, current, record, previous)
         assert link.readlink() == alias
@@ -1718,6 +1718,26 @@ def test_software_update_requires_equal_settings(staging_case, monkeypatch, chan
         _next_settings(case, current, record, previous)
     assert not previous.directory.exists()
     assert source.read_bytes() == pending + (b"# saved during render\n" if change == "sync" else b"")
+
+
+def test_a_changed_access_file_of_a_channel_can_be_approved(staging_case):
+    """The review names it as a file of the person's own. Another generated file without its published copy is still held."""
+    from claudlobby.config_install import missing_review_output
+
+    case = staging_case
+    previous, current, _record = _published_settings(case)
+    access = Path.home() / composer.telegram_channel_rel("primary_worker") / "access.json"
+    access.write_text(json.dumps({**json.loads(access.read_bytes()), "pending": {"new": {}}}))
+
+    def held(plan):
+        shutil.rmtree(plan.directory)
+        plan = config_staging.render_git_configuration([case.paths], revision=previous.revision, update_intent="settings")
+        return plan, missing_review_output(plan, current)
+    plan, is_held = held(previous)
+    assert _changes(plan)[access].after != _changes(previous)[access].after and not is_held
+    source = case.paths.fleet_yaml
+    source.write_text(source.read_text().replace("primary-worker:\n", "primary-worker:\n      model: haiku\n"))
+    assert held(plan)[1]
 
 
 def test_software_update_takes_what_only_the_version_changes_in_the_generated_files(staging_case, monkeypatch):

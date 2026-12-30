@@ -20,6 +20,7 @@ import yaml
 from claudlobby import config_staging, git_update as updater, local_files
 from claudlobby.commands import connector_keys
 from claudlobby.config import DEFAULT_MARKETPLACES, HOST_OVERRIDE_ENV
+from claudlobby.config_evidence import refused_inputs
 from claudlobby.git_update import ACCOUNT_CHANGED, FILES_CHANGED, UpdateError
 from tests.conftest import constructed_env
 from tests.test_config_apply_open_settings import _Team
@@ -143,12 +144,12 @@ def test_a_file_that_is_found_another_way_is_named(staging_case, monkeypatch):  
     work.rmdir()
     work.symlink_to("/")
     outside, links = kept(), [f"{case.paths.bot_runtime(bot)}/mounts/work" for bot in ("primary-manager", "primary-worker")]
-    change = local_files.changes(found, outside)
-    assert change.left_out == [f"{link} -> ~/work" for link in links] and not change.files
+    assert {link for link, leads in outside["leads"].items() if leads is None} == {f"{link} -> ~/work" for link in links}
     work.unlink()
     work.mkdir()
     Path(links[0]).mkdir(parents=True)  # Something of the bot's own is at the place of one link.
-    assert local_files.changes(found, kept()).left_out == [f"{links[0]} -> ~/work"]
+    why, untold = refused_inputs({}, {"local_files": kept()}, case.root, None)  # also where the last update kept no list
+    assert why.endswith(f"Left out: {links[0].removeprefix(f'{case.root}/')} -> ~/work.") and not untold
     monkeypatch.setenv(HOST_OVERRIDE_ENV, str(case.root / "other.yaml"))
     assert f"the place of the host settings ({HOST_OVERRIDE_ENV})" in local_files.changes(outside, kept()).files
 
@@ -238,10 +239,13 @@ def test_a_mount_that_is_left_out_has_a_way_on_of_its_own(tmp_path, monkeypatch,
     code, reviewed = team.apply()
     assert code == 6 and reviewed["outcome"] == "refused"
     for said in (reviewed["why"], _refused(team)):
-        assert FILES_CHANGED in said and "take the mount out of the team's file and run claudlobby config apply" in said
+        assert FILES_CHANGED in said and "take the mount out of the team's file. Then run claudlobby config apply" in said
         assert "Left out: local/web-app/runtime/bots/engineer/mounts/work -> ~/work." in said
     team.edit(mounts={})
     team.approved(team.apply()[1])
+    team.edit(mounts={"disk": "/"})
+    assert "Left out: local/web-app/runtime/bots/engineer/mounts/disk -> /." in team.apply()[1]["why"], "a new one too"
+    team.edit(mounts={})
     _taken(team)
 
 

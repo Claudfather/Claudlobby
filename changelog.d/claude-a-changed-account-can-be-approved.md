@@ -1,4 +1,4 @@
-### Fixed — An update names the file of yours that changed, and there is always one way on
+### Fixed — An update names the file of yours that changed, and the way on
 
 Where `claudlobby update` or `claudlobby host update apply` refuses because `~/.gitconfig`, a team's own file or the settings
 of a Claude account changed since the last update, it now says which one. `claudlobby config apply` shows the change and asks

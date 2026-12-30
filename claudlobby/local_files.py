@@ -14,7 +14,6 @@ two versions declares: the installed one's first start comes after its publicati
 import json
 import os
 from dataclasses import dataclass
-from pathlib import Path
 
 from .config_plan import _digest, _json, _the_finders
 from .git_update import ACCOUNT_CHANGED, FILES_CHANGED
@@ -82,8 +81,8 @@ def _entries(value):
 def kept(external, leads, accounts, bots, places=()):
     """What goes into a render, and from there into the record of a publication. ``external`` has the state of each file
     outside the package as settings are compared by it, ``leads`` where a mount or another choice of the computer leads (None:
-    a mount that is left out), ``bots`` the account's file of each bot, and ``places`` where a file is looked for that is
-    read only if it is there."""
+    a mount that is left out or can't be followed), ``bots`` the account's file of each bot, and ``places`` where a file is
+    looked for that is read only if it is there."""
     files, leads = {}, dict(leads)
     for path, (_, state) in external.items():
         if path not in accounts:
@@ -101,11 +100,9 @@ class Changes:
     accounts: list[dict]
     #: Bots whose account is another one than before.
     moved: list[str]
-    #: Mounts that a render left out, which no review can take.
-    left_out: list[str]
 
     def __bool__(self):
-        return bool(self.files or self.accounts or self.moved or self.left_out)
+        return bool(self.files or self.accounts or self.moved)
 
 
 def changes(was, now) -> Changes | None:
@@ -114,9 +111,7 @@ def changes(was, now) -> Changes | None:
         return None
     old, new = was["files"], now["files"]
     files = {path for path in old.keys() & new.keys() if old[path] != new[path]}
-    led = {path for path in was["leads"].keys() & now["leads"].keys() if was["leads"][path] != now["leads"][path]}
-    left_out = {path for path in led if now["leads"][path] is None}
-    files |= led - left_out
+    files |= {path for path in was["leads"].keys() & now["leads"].keys() if was["leads"][path] != now["leads"][path]}
     # Only in one of them: it came or went when both read the folder it is in.
     both = (old.keys() & new.keys()) - files
     files |= {path for path in old.keys() ^ new.keys() if (old.get(path) or new.get(path)) and os.path.dirname(path) in both}
@@ -130,7 +125,7 @@ def changes(was, now) -> Changes | None:
         if rows := _settings(before["settings"], found["settings"], ours):
             bots = sorted(bot for bot, own in now["bots"].items() if own == path)
             accounts.append({"file": path, "bots": bots, "settings": rows})
-    return Changes(sorted(files), accounts, sorted(moved), sorted(left_out))
+    return Changes(sorted(files), accounts, sorted(moved))
 
 
 def _settings(was, now, ours):
@@ -200,21 +195,26 @@ def untold(*, account):
             "terminal. It asks once.")
 
 
+def _short(paths, root):
+    return _some([path.removeprefix(f"{root}/") for path in paths])
+
+
+def why_left_out(now, root) -> str | None:
+    """Why no command takes a mount that this render leaves out: its settings can't be compared, now or at the next update."""
+    left_out = sorted(path for path, leads in now["leads"].items() if leads is None) if now else None
+    if left_out:
+        return (f"{FILES_CHANGED} A folder that a team mounts for a bot is left out: it leads out of your home folder, it can't "
+                "be followed, or something else stands at its place. Put that right, or take the mount out of the team's file. "
+                f"Then run claudlobby config apply. Left out: {_short(left_out, root)}.")
+
+
 def why_refused(found: Changes, root) -> str:
     """Which files changed, and the one way on: the same words for every command that takes a version."""
-    def name(path):
-        return str(Path(path).relative_to(root)) if Path(path).is_relative_to(root) else path
-
     if found.moved:
         return (f"{ACCOUNT_CHANGED} The account of {_some(found.moved)} is another one than at the last update. "
                 "Verify the original account and policy before retrying.")
-    if found.left_out:
-        return (f"{FILES_CHANGED} A folder that a team mounts for a bot is left out now: it leads out of your home folder, or "
-                "something else stands at its place. Put that right, or take the mount out of the team's file and run "
-                f"claudlobby config apply. Left out: {_some([name(path) for path in found.left_out])}.")
     if found.accounts:
-        files = [row["file"] for row in found.accounts] + [name(path) for path in found.files]
         return (f"{ACCOUNT_CHANGED} Look at it, then run claudlobby config apply in your own terminal. It shows what changed "
-                f"and asks once. Changed: {_some(files)}.")
+                f"and asks once. Changed: {_short([row['file'] for row in found.accounts] + found.files, root)}.")
     return (f"{FILES_CHANGED} Use claudlobby config apply only to review changes you intend to publish. "
-            f"Changed: {_some([name(path) for path in found.files])}.")
+            f"Changed: {_short(found.files, root)}.")

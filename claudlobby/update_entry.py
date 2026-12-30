@@ -405,7 +405,8 @@ def _taken_as_they_are(rendered) -> bool | None:
             terminal.say("", "The last update kept no list of this computer's own files that this version can compare, so "
                          "nobody can say whether one of them changed since. They say how your bots behave, and what may run "
                          "without asking:",
-                         "  the files that you wrote for a team, the host settings and ~/.gitconfig,",
+                         "  the files that you wrote for a team, the host settings, ~/.gitconfig and who may write to a bot on "
+                         "Telegram,",
                          "  and the settings of each Claude account that a bot uses. In them now:",
                          *("    " + line for line in accounts),
                          "Check that these are the accounts that your bots have used so far.", "",
