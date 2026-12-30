@@ -828,8 +828,8 @@ def _agreed(ctx, conn, git_dir: Path, project, task, branch: str, commit: str, m
         raise _ask_owner(why, "no other bot that checks this team's work now was given the task (if there is one, have "
                          "it check first)")
     if why == "checker_left":
-        raise _ask_owner(why, "a bot that isn't on the team any more asked for changes and can't look again; say so in the "
-                         "reason, with what it asked for")
+        raise _ask_owner(why, "a bot that isn't on the team any more asked for changes and can't look again; have another "
+                         "bot that checks look first if there is one, and say in the reason what was asked for")
     if why is not None:
         raise ProjectGitError(why, "not every bot that was given the task to check found this commit good in its newest "
                               "report; have it mended or checked again")
