@@ -1,5 +1,6 @@
 """What a person chose for a new team, checked (claudlobby/team_choices.py). No disk, network or clock."""
 from copy import deepcopy
+from dataclasses import replace
 
 import pytest
 
@@ -62,6 +63,11 @@ def test_a_team_may_work_without_a_checker(raw):
     assert read(raw, PLACES).needs_project
 
 
+def test_form_2_asks_for_answers_and_is_the_same_team_otherwise():
+    plain, asking = read(choices(), PLACES), read(choices(form=2, answers=True), PLACES)
+    assert (plain.answers, asking.answers) == (False, True) and replace(asking, answers=False) == plain
+
+
 def changed(number, **more):
     raw = choices()
     raw["bots"][number - 1].update(more)
@@ -70,8 +76,10 @@ def changed(number, **more):
 
 REFUSED = [
     # code, field, bot, the choices
-    ("choices_form", "form", None, {"form": 2, "folder": "x"}),
+    *(("choices_form", "form", None, {"form": form, "folder": "x"}) for form in (3, 0, -1)),
     *(("choices_broken", None, None, raw) for raw in (
+        choices(answers=True), choices(form=2), *(choices(form=2, answers=no) for no in (False, None, 1, "true", {})),
+        choices(form=2, answers=True, extra=1), 
         None, [], {}, choices(form=True), choices(form="1"), choices(extra=1), {**choices(), "bots": []},
         {key: value for key, value in choices().items() if key != "lead"}, choices(name=7), choices(name="  "),
         choices(mission=None), choices(lead="b9"), choices(lead="Ada"), choices(bots={}), choices(projects="shop"),

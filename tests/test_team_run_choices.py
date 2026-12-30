@@ -32,7 +32,7 @@ from claudlobby.plane.identity import resolve_fleet
 from claudlobby.plane.owner_source import source_host_uid
 from claudlobby.plane.owner_access import AccessDenied, AccessUnavailable
 from tests.connected_session import CHANGES, change_connection
-from tests.test_plane_owner_setup import ALIAS
+from tests.test_plane_owner_setup import ACTOR_UID, ALIAS, FLEET_UID
 from tests.test_team_run import Channel, _goal_unsent, _linux, _plans, _run
 from tests.test_team_start import GOAL, Started, _stopped
 
@@ -52,6 +52,8 @@ def asks(team_id=ID, **more):
     return {"choices": choices(**more), "team_id": team_id}
 
 
+#: What the page adds to ask that the yes also lets the person answer the bots' questions.
+ANSWERS = {"form": 2, "answers": True}
 ALONE = {"lead": None, "bots": [bot("b1", "cast.nova", "Nova", job="Water the plants.")]}
 
 
@@ -99,6 +101,125 @@ def test_a_team_from_choices_starts_on_one_card_and_nothing_is_sent(computer):
     assert team_start.goalless_start(computer.access, "online-store")["request_id"] == record["request_id"], "its lead may greet"
 
 
+def _started(computer, **more):
+    """A start of the shop up to its finish. Returns its card and what the finish is started with."""
+    channel = Channel()
+    _run(computer, asks(**more), channel)
+    record = read_update(computer.case.installation)
+    computer.case.run_job()
+    return channel.scopes[0], {"plan_id": channel.scopes[0]["plan_id"], "request_id": record["request_id"],
+                               "config_fingerprint": record["config_fingerprint"], "target": record["target"]}
+
+
+def _may(computer):
+    """Who may write and who may answer, for every team; and that nothing else was allowed."""
+    held = computer.access.local_action_status()
+    assert (held.nudge_grants, held.feedback_grants, held.permission_grants, held.mission_grants) == ((), (), (), ())
+    return tuple([(grant.fleet_uid, grant.actor_uid, grant.actor_alias) for grant in grants]
+                 for grants in (held.message_grants, held.answer_grants))
+
+
+def _allow(computer, action, actor=ACTOR_UID, alias=ALIAS):
+    """A permission given at the computer before the finish."""
+    getattr(computer.access, "allow_" + action)(expected_owner=computer.access.current_grant(), fleet_uid=FLEET_UID,
+                                                actor_uid=actor, actor_alias=alias)
+
+
+THEIRS = [(FLEET_UID, ACTOR_UID, ALIAS)]
+OTHERS = ("actor_" + "4" * 32, "human:someone-else")
+
+
+def test_one_yes_allows_messages_and_answers_when_the_page_asked_and_taking_messages_back_ends_both(computer):
+    card, ids = _started(computer, **ANSWERS)
+    assert card["answers"] is True and _row(computer)["answers"] is True
+    assert "answers" not in _file(computer) and _may(computer) == ([], [])
+    assert computer.finish(ids, unattended=True)["messages"]["state"] == "allowed"
+    assert _may(computer) == (THEIRS, THEIRS)
+    computer.access.revoke_messages(expected_owner=computer.access.current_grant(), fleet_uid=FLEET_UID)
+    assert _may(computer) == ([], [])
+    computer.finish(ids, unattended=True)
+    assert _may(computer) == ([], []), "a finish that runs again gives nothing back"
+
+
+def test_answers_taken_back_alone_stay_taken_back(computer):
+    _, ids = _started(computer, **ANSWERS)
+    computer.finish(ids, unattended=True)
+    computer.access.revoke_answers(expected_owner=computer.access.current_grant(), fleet_uid=FLEET_UID)
+    computer.finish(ids, unattended=True)
+    assert _may(computer) == (THEIRS, [])
+
+
+def test_an_older_page_gets_the_card_of_before_and_messages_alone(computer):
+    card, ids = _started(computer)
+    assert "answers" not in card and "answers" not in _row(computer)
+    computer.finish(ids, unattended=True)
+    assert _may(computer) == (THEIRS, [])
+
+
+def test_a_no_allows_nothing(computer):
+    channel = Channel(decline=True)
+    assert _refusal(computer, asks(**ANSWERS), channel)[0] == "declined"
+    assert channel.scopes[0]["answers"] is True and computer.rows() == [] and _may(computer) == ([], [])
+
+
+def test_the_yes_to_a_card_without_answers_starts_no_team_with_them(computer):
+    plan = team_start.plan_choices(computer.access, asks())
+    with pytest.raises(AccessDenied, match="^preview_lapsed$"):
+        team_start.start_team(computer.access, plan["plan_id"], plan["fingerprint"], None, ALIAS, plan["project"], asks(**ANSWERS))
+    assert computer.rows() == []
+
+
+@pytest.mark.parametrize("asked", [True, False], ids=["its card said so", "an older start"])
+@pytest.mark.parametrize("cut", ["before the finish", "in the finish"])
+def test_a_start_that_was_interrupted_gives_what_its_own_card_said(computer, monkeypatch, asked, cut):
+    """The page's `{}` finishes it. An older start's row is one that a version before this one wrote."""
+    _, ids = _started(computer, **(ANSWERS if asked else {}))
+    if cut == "in the finish":
+        with monkeypatch.context() as patch:
+            patch.setattr(computer.card, "register", lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
+            with pytest.raises(KeyboardInterrupt):
+                computer.finish(ids, unattended=True)
+        assert _row(computer)["messages"]["state"] == "in_progress" and _may(computer) == ([], [])
+    _run(computer, {})
+    assert _may(computer) == (THEIRS, THEIRS if asked else [])
+
+
+def test_both_are_written_or_neither(computer, monkeypatch):
+    _, ids = _started(computer, **ANSWERS)
+    write = type(computer.access)._allow_action_in
+
+    def stops(store, conn, action, *args):
+        if action == "answer":
+            raise sqlite3.OperationalError("disk I/O error")
+        return write(store, conn, action, *args)
+    with monkeypatch.context() as patch:
+        patch.setattr(type(computer.access), "_allow_action_in", stops)
+        with pytest.raises((sqlite3.Error, AccessUnavailable)):
+            computer.finish(ids, unattended=True)
+    assert _may(computer) == ([], []) and _row(computer)["messages"]["state"] == "in_progress"
+    computer.finish(ids, unattended=True)
+    assert _may(computer) == (THEIRS, THEIRS)
+
+
+@pytest.mark.parametrize("held, state, may", [
+    (["messages"], "kept", ("other", None)), (["answers"], "kept", (None, "other")),
+    (["messages", "answers"], "kept", ("other", "other"))])
+def test_a_permission_under_another_name_stays_as_it_is_and_nothing_joins_it(computer, held, state, may):
+    _, ids = _started(computer, **ANSWERS)
+    for action in held:
+        _allow(computer, action, *OTHERS)
+    assert computer.finish(ids, unattended=True)["messages"]["state"] == state
+    assert _may(computer) == tuple([(FLEET_UID, *OTHERS)] if one else [] for one in may)
+
+
+def test_messages_already_allowed_under_this_name_go_on_beside_answers_under_another(computer):
+    _, ids = _started(computer, **ANSWERS)
+    _allow(computer, "messages")
+    _allow(computer, "answers", *OTHERS)
+    assert computer.finish(ids, unattended=True)["messages"]["state"] == "allowed"
+    assert _may(computer) == (THEIRS, [(FLEET_UID, *OTHERS)])
+
+
 def test_one_bot_alone_starts_without_a_project(computer):
     channel = Channel()
     _run(computer, asks(**ALONE), channel)
@@ -113,7 +234,7 @@ def test_the_choices_that_cannot_be_taken_are_refused_before_a_card(computer):
     assert _refusal(computer, asks(name="x" * 61)) == ("too_long", {"field": "name"}, [])
     assert _refusal(computer, asks(bots=[*bots[:2], bot("b3", "cast.rhea", "Owner")])) == (
         "name_reads_as_person", {"field": "name", "bot": "b3"}, [])
-    assert _refusal(computer, asks(form=2))[0] == "choices_form"
+    assert _refusal(computer, asks(form=3))[0] == "choices_form"
     assert _refusal(computer, asks(name="\ud800"))[0] == "hidden_text"
     computer.take("shop")
     assert _refusal(computer, asks(projects=["shop"])) == ("project_exists", {"field": "projects"}, [])
@@ -199,7 +320,7 @@ def test_the_same_yes_again_gives_the_first_start_and_a_new_request_says_it_star
     assert _refusal(computer, asks(OTHER)) == ("earlier_start_unfinished", {"team": "online-store"}, [])
     computer.finish(first, unattended=True)
     kept, updated = _row(computer), read_update(computer.case.installation)
-    for changed in (asks(name="Tea room"), asks(form=2)):  # the id decides, before the choices are looked at
+    for changed in (asks(name="Tea room"), asks(form=3)):  # the id decides, before the choices are looked at
         assert _refusal(computer, changed) == ("already_started", {"team": "online-store", "start": "running"}, [])
     assert (_row(computer), read_update(computer.case.installation), len(computer.rows())) == (kept, updated, 1)
     assert _plans(computer) == [] and not (computer.root / "local/tea-room").exists()

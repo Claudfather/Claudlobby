@@ -308,6 +308,7 @@ while an older guided setup's launch is finishing.
 
 Nudges and feedback are allowed only in the computer's terminal, with `claudlobby host owner allow-actions`. Answers are allowed
 there, too: `claudlobby host owner connect` asks for them together with messages, and later for teams that have only messages.
+The start of a team a person put together allows them with messages when [the page asks for it](#a-team-a-person-put-together).
 `claudlobby request show REQUEST_ID` is the receipt there;
 `message send`, `task nudge` and `task feedback` send, and `task question answer` answers.
 
@@ -376,7 +377,8 @@ The times were measured on a Mac with a stand-in for the bot; a small computer i
 with the same `request_id`. After a lost reply, look at the task's `questions` before you say that nothing was saved. The `code` is there when the person can do
 something about it: `answer_empty`, `answer_too_long`, `answer_not_allowed_characters` or `answers_not_allowed`.
 
-**Its permission is its own.** One for messages does not cover answers. `context` then refuses with 403 `denied` and the
+**Its permission is its own.** One for messages does not cover answers; the yes to a new team's card gives both when that
+card says so. Without it `context` refuses with 403 `denied` and the
 `code` `answers_not_allowed`: say that answering needs a yes at the computer, where `claudlobby host owner connect` asks for it.
 Taking messages back for a team takes answers back with them; answers can also be taken back alone. A 403 without a `code` is as for a message.
 
@@ -846,6 +848,13 @@ and every code the choices can be refused with.
 - **Offer Start only while `state` has `team.choices`,** and it is at least the `form` you send. A computer that leaves it
   out is older: offer its update instead. The number is the highest form it can start, so it can start every form up to
   that one, and a later form needs no new key.
+- **Form 2 asks for answers too.** It is form 1 with `"answers": true`, and no other value. The card then has `answers: true`:
+  say before the yes that the person can write to the team's bots and answer their questions from here. The one yes allows both
+  under the card's name, or neither. It approves nothing: a merge or another request keeps its own card. Form 1, a goal and
+  `{}` never ask for it, their cards don't have the field, and the start allows messages alone. A start that is finished
+  later, by `{}` or another version too, allows only what its own card said. When messages are allowed under another name
+  already, or only answers are, the start allows neither and leaves that permission as it is. When messages are allowed
+  under the card's name and answers under another, both stay as they are.
 - **The computer checks everything again** and never puts something else in place. A refusal has `code` and, where it can
   name them, `field`, `bot` (the mark from the choices) and `team`. It never repeats what the person typed.
 - **The card is the finished team,** made from its file. Show all of it. `name` is what the computer calls something, `shown`
