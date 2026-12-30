@@ -387,7 +387,7 @@ def test_the_first_start_of_a_team_with_plugins_is_no_change(tmp_path, monkeypat
                                     "extraKnownMarketplaces": MARKET}))
     _later_reads_more(monkeypatch, later)
     updater._fetch_prepared_target(case.installation, later)
-    updater.apply_or_continue(case.installation, target=later, from_prepared_remote=True)
+    updater.apply_or_continue(case.installation, target=later, update_intent="software", from_prepared_remote=False)
     assert updater.healthy_done(case.run_job()) and updater._head(case.installation) == later
 
 
