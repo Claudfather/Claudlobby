@@ -783,11 +783,13 @@ the endings, and what `overview` says while the bot leaves and after it.
 - **What stays on the computer:** the bot's folder, as it is, and its own keys that are files, in a place of their own under
   `state/left`. Nothing is deleted, and no key is ended at its service. No page can bring the bot back yet. A new bot never gets its
   short name.
-- **Its open tasks stay open.** The team's lead reads in its brief, at its next start, which ones a bot has that isn't on the
-  team any more, and hands them out again. A message that waits for the bot ends, and its sender is told.
+- **Its open tasks stay open.** The brief of the team's lead says which ones a bot has that isn't on the team any more, and how
+  to hand them out again. A lead that picks up its earlier conversation, as after most starts, reads that only when it next looks
+  at its brief: the person can ask it what is open. A message that waits for the bot ends, and its sender is told.
 - **The card is `take_off`,** made from the finished team. Check that `fleet` and the bot's `name` are what the person asked for.
   `bot` is one row as on the card of a new team, and `lead` the bot that runs the team. `nobody_checks` and `nobody_changes` are
-  about the whole team without it. `others` has each bot that may do more or no longer from then on, in `can` and `no_longer`: it is empty
+  true only when this bot was the last one that did it; false doesn't say that somebody still does.
+  `others` has each bot that may do more or no longer from then on, in `can` and `no_longer`: it is empty
   for the teams that the workspace makes, where only the rules about this one bot go with it. `open` counts its open tasks.
   `projects` are those that it has a copy of: what it did there that isn't merged yet stays in its folder, whether or not it pushed it. `keys` is true
   when it has keys of its own; they work at their service until the person ends them there. `bots` are those of other teams that restart,
