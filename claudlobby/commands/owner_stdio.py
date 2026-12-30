@@ -492,6 +492,7 @@ def _admit(args, request):
     import pwd
     import sys
     from pathlib import Path
+    from .operator_check import OperatorCheck
     from .operator_context import require_operator_context
     from ..context import resolve_paths
     from ..plane.owner_source import fresh_owner_setup
@@ -507,7 +508,7 @@ def _admit(args, request):
         fresh_owner_setup(paths.root, allow_absent=True)
         require_operator_context()
     else:
-        require_operator_context(paths.root, settle_s=ADMISSION_GATE_SETTLE_S)
+        args.operator_check = OperatorCheck(paths.root, settle_s=ADMISSION_GATE_SETTLE_S)
     return paths
 
 
