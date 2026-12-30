@@ -713,12 +713,13 @@ def compaction_since(directory: Path, since: float, *, cap: int = CONTEXT_TAIL_B
     newest usage row, so a turn after the compaction does not hide it.
 
     The session's rows are read from its end backwards, in 64 KiB blocks, and the
-    read stops at the first timed row older than ``since`` (Claude Code appends
-    rows in time order; see ``parse_window``), and never past ``cap``. A read
-    that reaches the session's first row without passing ``since`` sets
-    ``session_after: true``: the whole session is newer than ``since``. ``reason``
-    names why the answer is unknown: a capped read, or an unreadable listing,
-    session or file."""
+    read stops at the first main-chain call (``main_call``) older than ``since``,
+    never past ``cap``. No other older row stops it: what Claude Code writes back
+    after a boundary, an attachment for one, can carry a time from before it. A
+    read that reaches the session's first row and met none older than ``since``
+    sets ``session_after: true``: the whole session is newer than ``since``.
+    ``reason`` names why the answer is unknown: a capped read, or an unreadable
+    listing, session or file."""
     result = {"compaction": None, "session_after": False, "reason": None, "session": None,
               "bytes_read": 0, "cap": cap}
     sessions, issue = session_transcripts(directory)
@@ -730,7 +731,7 @@ def compaction_since(directory: Path, since: float, *, cap: int = CONTEXT_TAIL_B
     name, size, _ = chosen
     result["session"] = name[:-len(".jsonl")]
     floor = datetime.fromtimestamp(since, timezone.utc)
-    tail = None
+    tail, older = None, False
     try:
         with open(directory / name, "rb") as fh:
             tail = _Tail(fh, size, cap)
@@ -740,7 +741,10 @@ def compaction_since(directory: Path, since: float, *, cap: int = CONTEXT_TAIL_B
                 if at is None:
                     continue
                 if at < floor:
-                    return {**result, "bytes_read": tail.bytes_read}
+                    if main_call(obj) is not None:
+                        return {**result, "bytes_read": tail.bytes_read}
+                    older = True
+                    continue
                 if b'"compact_boundary"' in line:
                     row = compaction_row(obj)
                     if row is not None:
@@ -752,7 +756,7 @@ def compaction_since(directory: Path, since: float, *, cap: int = CONTEXT_TAIL_B
                 "bytes_read": tail.bytes_read if tail else 0}
     if tail.capped:
         return {**result, "bytes_read": tail.bytes_read, "reason": "since_not_reached_within_cap"}
-    return {**result, "bytes_read": tail.bytes_read, "session_after": True}
+    return {**result, "bytes_read": tail.bytes_read, "session_after": not older}
 
 
 def parse_window(path: str, size: int, since: datetime, until: datetime,

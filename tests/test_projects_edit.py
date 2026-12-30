@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shlex
 from pathlib import Path
 import shutil
 import sqlite3
@@ -191,7 +192,7 @@ def _sha(data):
 
 
 def _conf(*names):
-    return ("export FLEET_MANIFEST_SHA256=x\nexport CLAUDLOBBY_PROJECTS='"
+    return ("export FLEET_NAME=sample\nexport CLAUDLOBBY_PROJECTS='"
             + " ".join(f"{name}={_origin(name)}" for name in names) + "'\n").encode()
 
 
@@ -261,14 +262,21 @@ def _candidate_case(tmp_path, monkeypatch):
                             changes={target: SimpleNamespace(after={**state, "sha256": _sha(unspliced[target])}
                                                              if target in unspliced else state)
                                      for target, state in previous.items()})
-    monkeypatch.setattr(edit, "_render", lambda package, snapshot, path, content: prior)
+    # The same teams with the reviewed splice, as this stage renders them itself.
+    ours = {_sha(data): data for data in rendered.values() if data is not None}
+    spliced = SimpleNamespace(inputs=inputs, effects=effects, contents=ours,
+                              changes={target: SimpleNamespace(after={**previous[target], "sha256": _sha(data)}
+                                                               if data is not None else previous[target])
+                                       for target, data in rendered.items()})
+    monkeypatch.setattr(edit, "_render", lambda package, snapshot, path, content, updated=None:
+                        prior if updated is None else spliced)
 
     def check(contents=rendered, extra=None, inputs=inputs, package=None, candidate_source=None, **overrides):
         stand_in = _Rendered(contents, {**previous, **(extra or {})}, effects, inputs)
         edit.check_candidate({**current, **overrides}, candidate, stand_in, edit_record, package=package,
                              candidate_source=candidate_source)
 
-    return SimpleNamespace(check=check, rendered=rendered, prior=prior, previous=previous, bots=bots, other=other,
+    return SimpleNamespace(check=check, rendered=rendered, prior=prior, spliced=spliced, previous=previous, bots=bots, other=other,
                            stamp=stamp, other_stamp=other_stamp, inputs=inputs, package_file=package_file,
                            current=current, candidate=candidate, record=edit_record, effects=effects)
 
@@ -279,7 +287,7 @@ def test_the_candidate_check_allows_the_splice_and_nothing_else(tmp_path, monkey
     case = _candidate_case(tmp_path, monkeypatch)
     case.check()
     lead_conf = str(case.bots["lead"] / "bot.conf")
-    # A projects line other than the reviewed list.
+    # A team file other than the reviewed change gives.
     with pytest.raises(MissionConflict, match="reviewed change"):
         case.check({**case.rendered, lead_conf: _conf("first-project", "second-project")})
     # An output outside the team's files.
@@ -294,17 +302,17 @@ def test_the_candidate_check_allows_the_splice_and_nothing_else(tmp_path, monkey
         case.check({**case.rendered, case.other_stamp: _stamped("other", "e" * 64, "candidate")})
     with pytest.raises(MissionConflict, match="stamp"):
         case.check({**case.rendered, case.stamp: _stamped("sample", "e" * 64, "candidate")})
-    # A stamp whose mode is not the unspliced render's.
-    unspliced = case.prior.changes[case.other_stamp]
-    case.prior.changes[case.other_stamp] = SimpleNamespace(after={**unspliced.after, "mode": 0o600})
+    # A stamp whose mode is not the one this stage renders.
+    ours = case.spliced.changes[case.other_stamp]
+    case.spliced.changes[case.other_stamp] = SimpleNamespace(after={**ours.after, "mode": 0o600})
     with pytest.raises(MissionConflict, match="stamp"):
         case.check()
-    case.prior.changes[case.other_stamp] = unspliced
-    # An output unchanged since publication that the unspliced declaration no longer renders.
-    case.prior.changes[case.other] = SimpleNamespace(after={**case.previous[case.other], "sha256": "0" * 64})
+    case.spliced.changes[case.other_stamp] = ours
+    # An output unchanged since publication that this stage doesn't render so.
+    case.spliced.changes[case.other] = SimpleNamespace(after={**case.previous[case.other], "sha256": "0" * 64})
     with pytest.raises(MissionConflict, match="other generated"):
         case.check()
-    case.prior.changes[case.other] = SimpleNamespace(after=case.previous[case.other])
+    case.spliced.changes[case.other] = SimpleNamespace(after=case.previous[case.other])
     # A team file the unspliced declaration no longer renders as published: only the splice may explain a change.
     case.prior.changes[str(case.bots["engineer"] / "CLAUDE.md")] = SimpleNamespace(after={"sha256": "0" * 64})
     with pytest.raises(MissionConflict, match="published files differ"):
@@ -424,7 +432,9 @@ def _team_files(paths):
 
 
 def _projects_line(paths, bot):
-    return edit._projects_line((paths.bot_runtime(bot) / "bot.conf").read_bytes())
+    (line,) = [line for line in (paths.bot_runtime(bot) / "bot.conf").read_text().splitlines()
+               if line.startswith("export CLAUDLOBBY_PROJECTS=")]
+    return shlex.split(line.removeprefix("export CLAUDLOBBY_PROJECTS="))[0]
 
 
 def test_preview_refusals_on_a_started_computer(tmp_path, monkeypatch, scratch_plane_env):
@@ -512,7 +522,9 @@ def test_add_and_remove_through_the_updater(tmp_path, monkeypatch, scratch_plane
         # A request id is never replayed.
         _refused("preview_lapsed", edit.apply_projects, package, "sample", preview["change"], preview["request_id"],
                  preview["review"], authorize=lambda: LABEL)
-        record = read_update(host.installation)["mission_edit"]
+        record = read_update(host.installation)
+        assert "connectors" not in record  # a reviewed edit changes no server: nothing is downloaded
+        record = record["mission_edit"]
         assert record["authority"] == LABEL and set(record) == {
             "kind", "fleet", "snapshot", "source", "proposed", "change", "authority", "review"}
         host.run_job()
@@ -606,6 +618,34 @@ def test_a_stage_time_conflict_retires_the_render_and_is_refused(tmp_path, monke
     assert host.dispatches == dispatches
 
 
+def test_a_switch_changed_after_the_approval_never_refuses_the_edit(tmp_path, monkeypatch, scratch_plane_env):
+    """Its check renders again from the `.env` levels as they are, so a run cut short of its job is not asked twice."""
+    from claudlobby.git_update import UpdateStore, apply_or_continue, read_update
+
+    host, paths, package = _host(tmp_path, monkeypatch, scratch_plane_env)
+    preview = edit.preview_projects(package, "sample", "remove", "first-project", authority=LABEL)
+    finalize = UpdateStore.finalize_prepare
+
+    def cut(*args, **kwargs):
+        finalize(*args, **kwargs)
+        raise InterruptedError("cut")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(UpdateStore, "finalize_prepare", cut)
+        with pytest.raises(InterruptedError, match="cut"):
+            edit.apply_projects(package, "sample", preview["change"], preview["request_id"], preview["review"],
+                                authorize=lambda: LABEL)
+    record = read_update(host.installation)
+    assert (record["phase"], record["finalized"]) == ("prepare", True)
+    with (host.root / ".env").open("a") as level:
+        level.write("export SESSION_EXPORT_ENABLED=0\n")
+    assert apply_or_continue(host.installation)["job"] == {"dispatch": "started"}
+    assert host.run_job()["config_fingerprint"] == record["config_fingerprint"]
+    assert edit.projects_status(package, "sample", preview["request_id"])["phase"] == "done"
+    assert "first-project" not in _projects_line(paths, "sample-manager")
+
+
+@pytest.mark.every_push(reason="it guards who may approve")
 def test_an_approval_label_meets_the_operator_gate_never_the_owner_process(tmp_path, monkeypatch, scratch_plane_env):
     from claudlobby import git_update as updater
     from claudlobby.git_update import UpdateError, read_update
@@ -637,7 +677,7 @@ def _package_copy(package, checkout):
 
     for name in ("library", "templates", "claudlobby/_runtime_scripts"):
         shutil.copytree(getattr(package, {"library": "library", "templates": "templates"}.get(name, "native")),
-                        checkout / name, symlinks=True)
+                        checkout / name, symlinks=True, ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copy2(package.system_yaml, checkout / "claudlobby/system.yaml")
     for name in ("fleet.yaml.seed", "projects.yaml.seed", ".env.seed.example"):
         shutil.copy2(package.seeds / name, checkout / name)
@@ -725,10 +765,10 @@ def _bound(package, checkout):
                    system_yaml=checkout / "claudlobby/system.yaml")
 
 
-def from_git_checkouts(host, package, tmp_path, monkeypatch):
+def from_git_checkouts(host, package, tmp_path, monkeypatch, edit=edit):
     """Run the update stages as a computer does: the prepare stage from the installed checkout, the render
     from the candidate worktree (``_git_checkouts``). Returns the candidate package and each candidate
-    check's outcome, None or its refusal."""
+    check's outcome, None or its refusal; ``edit`` has the check of the change."""
     from claudlobby import update_entry
 
     installed, candidate = _git_checkouts(package, tmp_path / "package")

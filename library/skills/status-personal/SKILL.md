@@ -7,7 +7,7 @@ argument-hint: "[full|mcp|cron|telegram]"
 
 # Status (personal-assistant variant)
 
-Full self-diagnostic for an always-on personal assistant. Extends the generic manager `status` skill with checks specific to a personal-life bot: cron jobs, briefing logs, portfolio / transaction snapshots.
+Full self-diagnostic for an always-on personal assistant. Extends the generic manager `selfcheck` skill with checks specific to a personal-life bot: cron jobs, briefing logs, portfolio / transaction snapshots.
 
 **This skill is a reference.** It assumes you've implemented a set of personal-assistant scripts under `<ASSISTANT_TOOLS_DIR>` (e.g., `~/assistant/`, `~/life-ops/`, etc.). Replace the placeholder paths with your actual tooling before installing.
 
@@ -37,7 +37,7 @@ Test each MCP server with a lightweight read-only call. Run in parallel.
 |--------|------|
 | Notion | `mcp__notion__API-get-self` |
 | Gmail | `mcp__<gmail_server_namespace>__gmail_get_profile` |
-| Calendar | `mcp__<calendar_server_namespace>__gcal_list_calendars` |
+| Calendar | `mcp__<calendar_server_namespace>__list_calendars` |
 | GitHub | `mcp__github__get_me` |
 | Home Assistant | `mcp__homeassistant__get_version` |
 | Docker | `mcp__docker__list_containers` |

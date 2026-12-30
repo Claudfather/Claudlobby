@@ -308,6 +308,7 @@ def test_checkin_quiet_sees_each_arm_alone(tmp_path):
     itself, so a read dropped from the gate fails here instead of skipping a
     change until the ceiling. The work item and workstream exist before the
     beat, so an assignment or a workstream step lands on its own."""
+    from claudlobby.plane.fleet_events import fleet_event_request
     from tests.plane_fixtures import _checkin_decision
     wi, ws = "wi_" + "a" * 32, "ws-quiet"
 
@@ -325,6 +326,11 @@ def test_checkin_quiet_sees_each_arm_alone(tmp_path):
                                "source_ref": f"workstreams:{ws}",
                                "payload": {"workstream_id": ws, "event": "progressed",
                                            "actor": f"bot:{F}/w1", "next_step": "ship"}}],
+        # `fleet resume`: a notice about the fleet, counted by its name (#2065)
+        "resumed": [fleet_event_request(
+            "fleet_resumed", fleet=F, subject_kind="fleet", subject=F, source="fleet-pause",
+            key="req-resume", data={"by": "operator", "reason": "r", "request_id": "req-resume",
+                                    "paused_since": "2026-12-25T14:00:00Z", "paused_by": "operator"})],
         # a worker on another fleet reporting to this fleet's manager: the
         # row's fleet is the sender's, so only the recipient arm sees it
         "messages-from-another-fleet": [comm("msg_" + "9" * 32, "g", "bot:g/w9", f"bot:{F}/{MGR}")],

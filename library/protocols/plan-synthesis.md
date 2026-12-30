@@ -5,7 +5,7 @@ description: Governs how findings from multiple review lenses are merged into ac
 
 # Plan Synthesis
 
-When a plan passes through multiple review lenses (e.g., `/ironclad` cost-benefit, align-to-mission, risk, feasibility), findings must be synthesized into a single actionable set of results. Raw per-lens output is noise; synthesis is the signal.
+When a plan passes through multiple review lenses (e.g., `/ironclad` cost-benefit, align-to-mission, precedent-check, first-principles), findings must be synthesized into a single actionable set of results. Raw per-lens output is noise; synthesis is the signal.
 
 ## Dedup
 
@@ -13,7 +13,7 @@ Different lenses often surface the same underlying issue from different angles. 
 
 1. After all lenses complete, scan findings for overlapping targets (same file, same phase, same requirement).
 2. When two or more lenses flag the same issue, collapse into a single PR comment (or thread) that cites **both lenses** and their reasoning.
-3. Prefer the more specific framing. If cost-benefit says "phase 3 adds 2 weeks" and feasibility says "phase 3 depends on an unproven integration," the combined finding leads with the feasibility detail and appends the cost impact.
+3. Prefer the more specific framing. If cost-benefit says "phase 3 adds 2 weeks" and precedent-check says "phase 3 depends on an unproven integration," the combined finding leads with the precedent-check detail and appends the cost impact.
 
 ## Conflict Resolution
 
@@ -54,8 +54,8 @@ Not every lens will complete successfully. Timeouts, tool failures, and context 
 
 1. **Always declare coverage.** Every synthesis output starts with a coverage block:
    ```
-   [SYNTHESIS] Lenses completed: cost-benefit, feasibility
-   [SYNTHESIS] Lenses missing: align-to-mission (timed out), risk (context limit)
+   [SYNTHESIS] Lenses completed: cost-benefit, precedent-check
+   [SYNTHESIS] Lenses missing: align-to-mission (timed out), first-principles (context limit)
    ```
 2. **Never claim full synthesis when lenses are missing.** If any lens failed, the synthesis is partial — say so explicitly.
 3. **Proceed with what you have** — partial synthesis is better than no synthesis. But flag the gap so the human knows which angles were not covered.
@@ -70,7 +70,7 @@ The final synthesis is a single structured comment or document section:
 
 ### Findings
 
-1. **<Finding title>** (severity: critical) — lenses: cost-benefit, feasibility
+1. **<Finding title>** (severity: critical) — lenses: cost-benefit, precedent-check
    <Merged description>
 
 2. **<Finding title>** (severity: minor) — lenses: align-to-mission

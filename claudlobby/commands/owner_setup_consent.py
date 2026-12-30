@@ -4,6 +4,7 @@ The caller admits the local operator before constructing this adapter. Storage
 policy and canonical transactions remain in the existing owner modules.
 """
 from contextlib import contextmanager
+from dataclasses import asdict
 import asyncio
 import hashlib
 import json
@@ -62,16 +63,18 @@ def admitted_update(installation, receipt_revision, revision, named):
     ``named`` is the computer run's ``update_record``: the request id and target
     the client read. Admitted only when that is the record on disk, the record
     is ``done`` as strictly as today's finish tuple reads one (health errors an
-    empty table, out of maintenance, configuration committed, no stage error),
+    empty table, out of maintenance, configuration committed, no stage error)
+    or a refused mission or project change that replaced such a record at the
+    same revision and changed nothing (``settled_update``),
     it ends at ``revision``, and the receipt's revision is an ancestor of
     ``revision``. Anything else refuses. Reads only.
     """
-    from ..git_update import UpdateError, _git, healthy_done, read_update
+    from ..git_update import UpdateError, _git, read_update, settled_update
     try:
         record = read_update(installation)
         if (type(named) is not list or record is None
                 or [record.get("request_id"), record.get("target")] != named
-                or not healthy_done(record)
+                or not settled_update(record)
                 or record["target"] != revision):
             raise ValueError()
         if _git(installation, "merge-base", "--is-ancestor", receipt_revision, revision, check=False).returncode:
@@ -95,8 +98,8 @@ def own_update(installation):
 class FixedOwnerProfile:
     """One account-database profile; a preparation receipt never licenses repair."""
     def __init__(self, paths, request, *, updated_source=False, computer=False):
-        """``updated_source`` admits the one-operation SSH API or connector management.
-        These carry no finish tuple, and the installed revision is compared exactly.
+        """``updated_source`` admits the one-operation SSH API.
+        It carries no finish tuple, and the installed revision is compared exactly.
 
         ``computer`` is the computer run. It carries no finish tuple. At the
         receipt's revision it is admitted as today's guide is; at a later
@@ -339,7 +342,7 @@ class FixedOwnerProfile:
         if self.runtime is not None:
             # No fixed Mac daemon/Unix Serve principal profile is admitted yet.
             raise StdioRefused("native_ingress_prerequisite_missing")
-        from ..plane.owner_ingress import ServePrincipalVerifier
+        from ..plane.owner_ingress import ServePrincipalVerifier, own_origin
         async def inspect():
             verifier = ServePrincipalVerifier(tailscale_binary=Path("/usr/bin/tailscale"))
             async def read():
@@ -348,27 +351,23 @@ class FixedOwnerProfile:
                 await verifier._realm()
                 return value
             return await asyncio.wait_for(read(), 15)
-        value = asyncio.run(inspect())
-        own = value.get("Self", {})
-        if not isinstance(own, dict):
+        origin = own_origin(asyncio.run(inspect()))
+        if origin is None:
             raise StdioRefused("native_ingress_prerequisite_missing")
-        dns = own.get("DNSName")
-        if (value.get("BackendState") != "Running" or own.get("Online") is not True
-                or own.get("Expired", False) is not False or not isinstance(dns, str)
-                or re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.ts\.net\.", dns) is None):
-            raise StdioRefused("native_ingress_prerequisite_missing")
-        return "https://" + dns[:-1]
+        return origin
 
 
 def workspace_card_scope(proposal):
-    """The card's detail rows for a workspace link: flat, plain values only.
+    """The card's detail rows for a workspace link: whose computer it is, and what it is linked to.
 
-    The page draws one row per key and shows a nested value as raw JSON, so
-    nothing nested is sent. Times are epoch seconds; the page shows them in the
-    person's own time zone.
+    `principal` and `host_uid` are the owner's, as `pair_owner` has them, and the
+    only nested value is `principal`. Times are epoch seconds; the page shows them
+    in the person's own time zone.
     """
     a = proposal.attestation
     scope = {
+        "principal": asdict(proposal.owner.principal),
+        "host_uid": proposal.owner.host_uid,
         "workspace_id": a.workspace_id,
         "app_user_id": a.subject,
         "issuer": a.issuer,
@@ -385,8 +384,8 @@ class StdioGuideConsent(TrustedWorkspacePresenter):
     def __init__(self, channel):
         self.channel = channel
 
-    def approve(self, action, scope, *, original=True, expires_at=None):
-        return self.channel.approve(action, scope, original=original, expires_at=expires_at)
+    def approve(self, action, scope, *, original=True, expires_at=None, **reading):
+        return self.channel.approve(action, scope, original=original, expires_at=expires_at, **reading)
 
     def approved_proposal(self):
         """The digest and expiry of the card the last yes approved, as the channel computed and showed
@@ -405,6 +404,9 @@ class StdioGuideConsent(TrustedWorkspacePresenter):
 
     def check_cancel(self):
         self.channel.check_cancel()
+
+    def signin_line(self, wait):
+        return self.channel.signin_line(wait)
 
     def install_provider(self, operation):
         return self.channel.install_provider(operation)

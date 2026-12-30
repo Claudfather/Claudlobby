@@ -85,8 +85,7 @@ def _root(tmp_path: Path, vaults: dict[str, str]) -> Path:
 # session silently substitutes the CALLING bot's fleet for the shape under test --
 # measured by the reviewer, whose contaminated run anchored the event on their own
 # fleet while the scrubbed run anchored it on the host. A test that inherits them
-# passes by contamination. `harness/rehearse-vault-sync.sh::run_job` scrubs the same
-# five; this is the Python half of one rule.
+# passes by contamination.
 _BOT_IDENTITY_VARS = (
     "FLEET_NAME",
     "CLAUDLOBBY_FLEET",
@@ -147,15 +146,13 @@ class TestDiscoveryIsARead:
         assert r.returncode == 0, r.stderr
         assert "no vault discovered" in (root / "state" / "vault-sync.log").read_text()
 
-    def test_no_claudron_on_PATH_is_a_noop_not_a_failure(self, tmp_path):
+    def test_no_claudron_on_PATH_is_a_noop_not_a_failure(self, tmp_path, sysbin_excluding):
         root = _root(tmp_path, {"worker": str(tmp_path / "v")})
-        empty = tmp_path / "emptybin"
-        empty.mkdir()
         e = dict(os.environ)
-        # /usr/bin:/bin so `bash` itself still resolves — emptying PATH
-        # entirely tests nothing but the harness. claudron is not in either.
+        # The system's tools without claudron, so `bash` itself still resolves —
+        # emptying PATH entirely tests nothing but the harness.
         e.update({"CLAUDLOBBY_ROOT": str(root),
-                  "PATH": f"{empty}:/usr/bin:/bin",
+                  "PATH": str(sysbin_excluding("claudron")),
                   "PLANE_EMIT_DISABLED": "1"})
         r = subprocess.run(["bash", str(SCRIPT)], capture_output=True, text=True,
                            env=e, timeout=120)
@@ -477,15 +474,19 @@ def test_vault_alerts_follow_state_changes_and_the_declared_manager(tmp_path, sc
     vault.mkdir()
     sockets = scratch_plane_env.socket_dir()
 
-    def tick(envelope, expected_events, *, manager=""):
+    def tick(envelope, expected_events, *, manager="", check_json=None):
         failed = envelope == REFUSED
         samples, before = _recorded_tick(root, scratch_plane_env, sync_json=envelope,
-                                         sync_rc=int(failed), TMUX_TMPDIR=sockets,
+                                         sync_rc=int(failed), check_json=check_json,
+                                         TMUX_TMPDIR=sockets,
                                          CLAUDLOBBY_ALERT_MANAGER=manager)
-        # Even a suppressed repeat must record a new sync. The stub predates --check.
+        # Even a suppressed repeat must record a new sync. --check reads the verdict first.
         assert samples["vault.sync_ok"] == int(not failed)
         assert samples["vault.sync_result"] == ("failed" if failed else "ok")
-        assert samples["vault.state"] == "unknown"
+        state = "unknown" if check_json is None else "clean"
+        assert samples["vault.state"] == state
+        marker, = (root / "state" / "vault-sync").glob("*.last")
+        assert marker.read_text() == (f"bad:{state}" if failed else "ok")
         events = _recorded_events(root, after=before)
         assert [e for e, _ in events if e.startswith("vault_sync")] == expected_events
         return [detail["data"] for e, detail in events if e == "alert_recipient_resolved"]
@@ -529,6 +530,15 @@ def test_vault_alerts_follow_state_changes_and_the_declared_manager(tmp_path, sc
         # order and clears the disclosure, even with older rows on this Plane.
         assert tick(REFUSED, failure, manager="target") == []
         submissions(target, [alert])
+        submissions(decoy, [alert, notice])
+
+        # A different pre-sync verdict must re-arm an ongoing failure, even
+        # without recovery or a marker reset. Repeating it stays quiet.
+        assert tick(REFUSED, failure, manager="target", check_json=_CHECK_CLEAN) == []
+        submissions(target, [alert, alert])
+        assert tick(REFUSED, [], manager="target", check_json=_CHECK_CLEAN) == []
+        assert tick(OK, ["vault_sync_recovered"], manager="target", check_json=_CHECK_CLEAN) == []
+        submissions(target, [alert, alert, notice])
         submissions(decoy, [alert, notice])
 
 

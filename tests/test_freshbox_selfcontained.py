@@ -19,11 +19,12 @@ import pytest
 from claudlobby.config import (
     BotConfig,
     FleetConfig,
-    McpEntry,
+    ConnectorEntry,
     PluginsConfig,
     TelegramConfig,
     ToolPermissionsConfig,
 )
+from claudlobby.github_login import APP, COMPUTER, Login
 from claudlobby.freshbox import (
     Finding,
     _sourced_ask_rules,
@@ -225,7 +226,7 @@ def test_sourced_ask_rules_are_the_ask_lists_of_skills_and_integrations(tmp_path
         name="w",
         expertise=["eng"],
         skills=["probe"],
-        mcp=[McpEntry(name="ledger", instances=["prod"])],
+        connectors=[ConnectorEntry(name="ledger", instances=["prod"])],
     )
 
     asked = _sourced_ask_rules(bot, _fleet({"w": bot}, manager="w"), paths)
@@ -363,7 +364,7 @@ def test_rich_multisource_bot_audits_clean(tmp_path):
         bot_id="rich",
         name="rich",
         expertise=["eng"],
-        integrations=["github"],
+        connectors=[ConnectorEntry("github", server=False)],
         guardrails=["safe"],
         telegram=TelegramConfig(handle="rich_bot"),
     )
@@ -675,6 +676,25 @@ def test_env_home_tier_scanned_only_when_home_injected(tmp_path):
         if f.kind == "env_denied_value"
     ]
     assert [f.severity for f in env] == ["warn"]
+
+
+def test_env_path_to_the_fleets_own_key_file_is_known(tmp_path):
+    """A .env line may name a key this fleet saved as a file; another fleet's folder is still an unknown path."""
+    from claudlobby.dotenv import set_key, set_key_file
+    from claudlobby.freshbox import _env_file_findings
+
+    root = tmp_path / "cl"
+    _build_library(root)
+    paths = _nested_paths(root)
+    bot = _worker()
+    fleet = _fleet({"worker": bot}, manager="worker")
+    env = paths.fleet_config_dir / ".env"
+    for owner in (None, "worker"):
+        saved = set_key_file(root, fleet.name, "GA4_SA_KEY_PATH", b"{}", bot=owner)
+        set_key(env, "GA4_SA_KEY_PATH", str(saved))
+        assert _env_file_findings(bot, fleet, paths) == []
+    set_key(env, "GA4_SA_KEY_PATH", str(set_key_file(root, f"{fleet.name}-2", "GA4_SA_KEY_PATH", b"{}")))
+    assert [f.severity for f in _env_file_findings(bot, fleet, paths)] == ["fail"]
 
 
 def test_env_declared_value_is_not_flagged(tmp_path):
@@ -1213,6 +1233,25 @@ class TestGithubAppFreshbox:
         finds = self._audit(tmp_path, bot, monkeypatch, key_mode=0o600, operator=False)
         include = [f for f in finds if "does not exist" in f.detail and "include" in f.detail]
         assert include and all(f.severity == "fail" for f in include), finds
+
+
+    @pytest.mark.parametrize("login, owners, include, key, gh", [
+        (COMPUTER, {}, None, False, False),
+        (COMPUTER, {"OneOrg": APP}, "fail", True, True),
+        (APP, {"OneOrg": COMPUTER}, "warn", True, False),
+        (Login("key", "ONE_KEY"), {}, "fail", False, False),
+    ])
+    def test_a_github_line_says_what_the_bot_leans_on(self, tmp_path, monkeypatch, login, owners, include, key, gh):
+        """The App's facts can stand in ``defaults:`` for a bot whose line doesn't name the App."""
+        import claudlobby.composer as comp
+
+        monkeypatch.setattr(comp, "_resolve_gh_executable", lambda: "/usr/bin/gh")
+        bot = self._bot(tmp_path, slug="my-app", bot_user_id=7)
+        bot.connectors = [ConnectorEntry("github", server=False, login=login, owners=owners)]
+        finds = self._audit(tmp_path, bot, monkeypatch, key_mode=0o600, operator=False)
+        assert [f.severity for f in finds if "include" in f.detail and "does not exist" in f.detail] == [include] * bool(include)
+        assert any("App private key" in f.detail for f in finds) == key
+        assert any("/usr/bin/gh" in f.detail for f in finds) == gh
 
 
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401 — private selected root

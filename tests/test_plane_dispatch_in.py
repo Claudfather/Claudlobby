@@ -307,10 +307,11 @@ def test_an_untokened_prompt_records_nothing_and_stdout_is_empty(tmp_path, codex
         "a discussion of the observable plane: design and its tradeoffs",
         # a marker-shaped tail that is NOT a minted trailer: recorded as nothing
         "do the thing\n⟦plane:not-a-real-id⟧",
+        # a long paste is an ordinary prompt too, though the prefilter lets it through
+        _pasted("x" * 900, 900),
     ):
         r = _run(_hookjson(prompt, ensure_ascii=False, codex=codex), _env(root, scratch_plane_env=scratch_plane_env))
-        assert r.returncode == 0
-        assert r.stdout == ""
+        assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
     assert not (root / "state" / "plane" / "plane.db").exists()
 
 
@@ -397,17 +398,18 @@ def _pasted(text: str, at: int) -> str:
     return f'\n\n<pasted_content id="0f3a">\n{text[:at]}\n</pasted_content id="0f3a">\n\n{text[at:]}'
 
 
-@pytest.mark.parametrize("where", ["splits-the-trailer", "before-the-trailer"])
+@pytest.mark.parametrize("where", ["splits-the-trailer", "splits-the-word-the-prefilter-looks-for", "before-the-trailer"])
 def test_a_pasted_arrival_is_received_as_the_wire_form(tmp_path, where, *, scratch_plane_env):
     """#1099: the TUI wraps a pasted run in <pasted_content> tags. Where the
     boundary split the trailer, the hook recorded NO receipt for a prompt that
     WAS submitted (9 tracked prompts, 2026-09-20..24); where it fell before the
     trailer, the tags were hashed in and a whole delivery read ALTERED (50).
+    Inside `plane:msg_` the prefilter dropped the prompt before that repair (#3137).
     The wrapper is the TUI's, not the sender's: without it, the arrival is
     the wire form again."""
     sha, safe, nbytes = _wire_proof("set +H; " + BODY)
     arrival = _arrival(safe)
-    at = len(arrival) - 10 if where == "splits-the-trailer" else len(safe)
+    at = {"splits-the-trailer": len(arrival) - 10, "before-the-trailer": len(safe)}.get(where, arrival.rindex("sg_"))
     root = _root(tmp_path)
     initialize_plane(root)
     r = _run_committed(_hookjson(_pasted(arrival, at), ensure_ascii=False), _env(root, scratch_plane_env=scratch_plane_env), root, scratch_plane_env)

@@ -30,7 +30,8 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Iterator
+import sys
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -62,6 +63,14 @@ try:
     _HAS_CLAUDRON = True
 except ImportError:
     _HAS_CLAUDRON = False
+
+
+def managed_settings_path() -> Path | None:
+    """The Claude settings an administrator sets for this whole computer, which win over every other settings
+    file, or None on a system where their place is not known here."""
+    if sys.platform == "darwin":
+        return Path("/Library/Application Support/ClaudeCode/managed-settings.json")
+    return Path("/etc/claude-code/managed-settings.json") if sys.platform.startswith("linux") else None
 
 
 def _read_claudron_config(path: Path) -> dict[str, str]:
@@ -238,6 +247,20 @@ def _iter_fleet_dirs(local_dir: Path) -> Iterator[Path]:
                     yield child
 
 
+def unnamed_team_files(root: Path, named: Iterable[Path | str] = ()) -> list[Path]:
+    """The team files in this computer's own data that ``named`` leaves out: every render refuses while one is there."""
+    files = [directory / "fleet.yaml" for directory in _iter_fleet_dirs(root / "local")] + [root / "fleet.yaml"]
+    known = {Path(path).resolve() for path in named}
+    return sorted(path for path in files if path.is_file() and path.resolve() not in known)
+
+
+def waiting_team_file(root: Path, named: Iterable[Path | str] = ()) -> str | None:
+    """One sentence for the person about the first of them, or None."""
+    files = unnamed_team_files(root, named)
+    return (f"A team file is on this computer that no start has taken in: {files[0]}. "
+            "Move it somewhere else, then try again.") if files else None
+
+
 def _find_fleet_dir(local_dir: Path, fleet: str) -> Path | None:
     """Resolve a fleet *name* to its overlay dir, flat OR nested.
 
@@ -369,14 +392,6 @@ class Paths:
     @property
     def base_skills(self) -> Path:
         return self.base_library / "skills"
-
-    @property
-    def base_mcp(self) -> Path:
-        return self.base_library / "mcp"
-
-    @property
-    def base_integrations(self) -> Path:
-        return self.base_library / "integrations"
 
     @property
     def base_guardrails(self) -> Path:
@@ -670,7 +685,7 @@ class Paths:
 
         return read_tiers(self, bot_name=bot_name)
 
-    def env_resolved(self, bot_name: str | None = None) -> dict[str, "Resolution"]:
+    def env_resolved(self, bot_name: str | None = None, timeout: float | None = None) -> dict[str, "Resolution"]:
         """Every env var the runtime would see, with the tier that decided it.
 
         The read door :attr:`env_file` was mistaken for. Values are merged the
@@ -679,7 +694,7 @@ class Paths:
         """
         from .env_tiers import resolve
 
-        return resolve(self, bot_name=bot_name)
+        return resolve(self, bot_name=bot_name, **({} if timeout is None else {"timeout": timeout}))
 
     @property
     def runtime(self) -> Path:

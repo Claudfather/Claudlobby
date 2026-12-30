@@ -1,6 +1,6 @@
 """Pending authoring edits cannot change active routing or project closeability."""
 
-from dataclasses import asdict, replace
+from dataclasses import replace
 from copy import deepcopy
 import json
 import stat
@@ -270,10 +270,6 @@ def test_git_registry_scan_commits_frozen_roster_then_binds_existing_ids(
     original = git_registry[0]["bindings"]
     observed = []
 
-    def preflight(paths, fleet):
-        observed.append(("preflight", fleet.name))
-        assert paths.package == package
-
     def scan(paths, fleet, *, require_commit):
         observed.append(("scan", fleet.name))
         assert paths.root == render.data_root and require_commit is True
@@ -287,13 +283,13 @@ def test_git_registry_scan_commits_frozen_roster_then_binds_existing_ids(
                                caller=SimpleNamespace(uid=original["manager_uid"]),
                                bots={name: SimpleNamespace(uid=uid) for name, uid in original["bots"].items()})
 
-    monkeypatch.setattr(registry_emit, "activation_scan_refusal", preflight)
+    monkeypatch.setattr(registry_emit, "process_scan_refusal", lambda: observed.append("preflight"))
     monkeypatch.setattr(registry_emit, "run_generate_scan", scan)
     monkeypatch.setattr(operation_context, "bind_task_context", bind)
     (render.data_root / "fleet.yaml").unlink()
     contexts = [active_config.context_from_plan(render, "example", package=package)]
     rows = activation_identity.scan_registry(render, package=package, contexts=contexts)
-    assert observed == [("preflight", "example"), ("scan", "example"), ("bind", "example")]
+    assert observed == ["preflight", ("scan", "example"), ("bind", "example")]
     assert rows == [{**git_registry[0], "scan": {
         "complete": True, "recording": "committed", "scan_id": "existing-scan"}}]
     identities = activation_identity.identity_bindings_from_registry(render, rows, package=package)
@@ -307,7 +303,8 @@ def test_registry_scan_preflights_all_fleets_before_first_emission(monkeypatch):
     observed = []
     reasons = {"alpha": "unavailable", "beta": "opted out", "gamma": "unavailable"}
 
-    def refusal(_paths, fleet):
+    def refusal(_paths, fleet, *, adding):
+        assert adding is None
         observed.append(fleet.name)
         return reasons[fleet.name]
 
@@ -318,11 +315,11 @@ def test_registry_scan_preflights_all_fleets_before_first_emission(monkeypatch):
     assert observed == list(reasons)
 
 
-@pytest.mark.parametrize("refusal", ["opted out", "tier resolution unavailable"])
-def test_git_registry_scan_refusal_has_no_scan_or_binding_effect(registry_render, monkeypatch, refusal):
+def test_git_registry_scan_refusal_has_no_scan_or_binding_effect(registry_render, monkeypatch):
     from claudlobby.plane import registry_emit
     render, package = registry_render
-    monkeypatch.setattr(registry_emit, "activation_scan_refusal", lambda *_: refusal)
+    refusal = "opted out"
+    monkeypatch.setattr(registry_emit, "process_scan_refusal", lambda: refusal)
     monkeypatch.setattr(registry_emit, "run_generate_scan", lambda *_args, **_kwargs: pytest.fail("scan"))
     monkeypatch.setattr(operation_context, "bind_task_context", lambda *_args, **_kwargs: pytest.fail("bind"))
     with pytest.raises(activation_state.ActivationRefusal, match=refusal):
@@ -335,7 +332,7 @@ def test_git_registry_scan_requires_complete_committed_result_before_binding(
         registry_render, monkeypatch, result):
     from claudlobby.plane import registry_emit
     render, package = registry_render
-    monkeypatch.setattr(registry_emit, "activation_scan_refusal", lambda *_: None)
+    monkeypatch.setattr(registry_emit, "process_scan_refusal", lambda: None)
     monkeypatch.setattr(registry_emit, "run_generate_scan", lambda *_args, **_kwargs: result)
     monkeypatch.setattr(operation_context, "bind_task_context", lambda *_args, **_kwargs: pytest.fail("bind"))
     with pytest.raises(activation_state.ActivationError, match="disabled, incomplete or uncommitted"):
@@ -352,7 +349,7 @@ def test_git_registry_scan_preserves_original_unknown_scan_exception(registry_re
         calls.append("scan")
         raise failure
 
-    monkeypatch.setattr(registry_emit, "activation_scan_refusal", lambda *_: None)
+    monkeypatch.setattr(registry_emit, "process_scan_refusal", lambda: None)
     monkeypatch.setattr(registry_emit, "run_generate_scan", scan)
     monkeypatch.setattr(operation_context, "bind_task_context", lambda *_args, **_kwargs: pytest.fail("bind"))
     with pytest.raises(registry_emit.RegistryScanError) as raised:
@@ -365,7 +362,7 @@ def test_git_registry_scan_rejects_foreign_frozen_context_before_preflight(regis
     from claudlobby.plane import registry_emit
     render, package = registry_render
     context = active_config.context_from_plan(render, "example", package=package)
-    monkeypatch.setattr(registry_emit, "activation_scan_refusal", lambda *_: pytest.fail("preflight"))
+    monkeypatch.setattr(registry_emit, "process_scan_refusal", lambda: pytest.fail("preflight"))
     with pytest.raises(activation_state.ActivationError, match="contexts differ"):
         activation_identity.scan_registry(render, package=package, contexts=[replace(context, bot_id="worker")])
 
@@ -382,7 +379,7 @@ def test_git_registry_scan_refuses_unavailable_binding_after_committed_scan(regi
     def bind(*_args, **_kwargs):
         raise operation_context.OperationContextUnavailableError("existing registry unavailable")
 
-    monkeypatch.setattr(registry_emit, "activation_scan_refusal", lambda *_: None)
+    monkeypatch.setattr(registry_emit, "process_scan_refusal", lambda: None)
     monkeypatch.setattr(registry_emit, "run_generate_scan", scan)
     monkeypatch.setattr(operation_context, "bind_task_context", bind)
     with pytest.raises(activation_state.ActivationError, match="registry identity binding failed") as raised:
@@ -595,7 +592,8 @@ def trial(frozen, monkeypatch):
     projection = _project_plan(plan, package, "c" * 64)
     extended = {**legacy, "settings_evidence": {
         "schema": "schedule-trial/2", "revision": plan.revision,
-        "render_fingerprint": plan.fingerprint, **asdict(projection)}}
+        "render_fingerprint": plan.fingerprint, "schedules_sha256": projection.schedules_sha256,
+        "policy_sha256": projection.policy_sha256}}
     extended["fingerprint"] = active_config._fingerprint(extended)
     expected = evidence._Generation("trial", plan.revision, extended["fingerprint"], plan.fingerprint)
     return package, legacy, extended, expected
@@ -610,7 +608,8 @@ def test_trial_requires_independent_generation_after_strip_and_rehash(trial):
     old = evidence._Generation("legacy", expected.revision, legacy["fingerprint"])
     before = _read_trial(legacy, package, old)
     after = _read_trial(extended, package, expected)
-    assert evidence._compare_evidence(before, after) == {"schedules": "unknown", "policy": "unknown"}
+    assert evidence._compare_evidence(before, after) == {
+        "schedules": "unknown", "policy": "unknown", "models": "unknown"}
     with pytest.raises(PlanError):
         active_config._validate_snapshot(extended, package.installation)
     with pytest.raises(PlanError):
@@ -630,7 +629,8 @@ def test_trial_requires_independent_generation_after_strip_and_rehash(trial):
 @pytest.mark.parametrize("patch", [
     {"schema": "schedule-trial/1"}, {"schema": "schedule-trial/3"},
     {"revision": "b" * 40}, {"render_fingerprint": "d" * 64},
-    {"schedules_sha256": None}, {"policy_sha256": "invalid"}, {"other": "private-sentinel"},
+    {"schedules_sha256": None}, {"policy_sha256": "invalid"}, {"models_sha256": "c" * 64},
+    {"other": "private-sentinel"},
     {"schema": True}, {"schedules_sha256": 1}, {"policy_sha256": False},
 ])
 def test_trial_refuses_invalid_evidence_even_when_rehashed(trial, patch):
@@ -702,7 +702,8 @@ def test_trial_compares_renderer_schedules_from_identical_frozen_bytes(
     monkeypatch.setattr(config, "_load_system_defaults", lambda: candidate)
     before = _read_trial(extended, package, expected)
     after = _project_plan(plan, package, before.policy_sha256)
-    assert evidence._compare_evidence(before, after) == {"schedules": schedules, "policy": "same"}
+    assert evidence._compare_evidence(before, after) == {
+        "schedules": schedules, "policy": "same", "models": "unknown"}
     assert (root / "fleet.yaml").read_text() == legacy["fleets"]["example"]["fleet"]
     assert active_config.read_current_config(root, installation=package.installation) == legacy
 
@@ -713,13 +714,15 @@ def test_trial_distinguishes_missing_and_changed_policy(trial):
     plan = read_rendered(package.installation.data_root, expected.render_fingerprint)
     for digest, result in ((None, "unknown"), ("d" * 64, "changed"), ("c" * 64, "same")):
         after = _project_plan(plan, package, digest)
-        assert evidence._compare_evidence(before, after) == {"schedules": "same", "policy": result}
+        assert evidence._compare_evidence(before, after) == {
+            "schedules": "same", "policy": result, "models": "unknown"}
 
 
 def test_trial_never_equates_invalid_digest_types():
-    before = evidence._Projection(True, 0)
-    after = evidence._Projection(1, False)
-    assert evidence._compare_evidence(before, after) == {"schedules": "unknown", "policy": "unknown"}
+    before = evidence._Projection(True, 0, 1)
+    after = evidence._Projection(1, False, True)
+    assert evidence._compare_evidence(before, after) == {
+        "schedules": "unknown", "policy": "unknown", "models": "unknown"}
 
 
 def test_trial_requires_every_fleet_even_when_no_contexts_are_returned(trial):
@@ -786,11 +789,34 @@ def test_trial_detects_changes_outside_the_merged_job_table(trial, change, resul
     after = evidence._settings_projection(
         {"example": context}, fleets=("example",), source_revision=expected.revision,
         policy_sha256=before.policy_sha256)
-    assert evidence._compare_evidence(before, after) == {"schedules": result, "policy": "same"}
+    assert evidence._compare_evidence(before, after) == {
+        "schedules": result, "policy": "same", "models": "unknown"}
+
+
+@pytest.mark.parametrize("override", [
+    {"model": None}, {"model": True}, {"model": "default"}, {"model": "private-sentinel"},
+    {"model": "sonnet[1m]"},
+    {"agent_cli": "codex"}, {"extra_flags": ["--model=opus"]}, {"env": {"CLAUDE_FLAGS": "private-sentinel"}},
+    {"secret_files": {"CLAUDE_FLAGS": "private-sentinel"}},
+    {"channels": ["plugin:sample --model=opus"]}, {"channels": ["plugin:sample'"]},
+    {"channels": ["=sample"]},
+])
+def test_trial_requires_a_known_model_selector_for_every_bot(trial, override):
+    package, legacy, _, expected = trial
+    item = legacy["fleets"]["example"]
+    doc = json.loads(item["fleet"])
+    doc["fleet"]["defaults"] = {"model": "sonnet"}
+    doc["fleet"]["bots"]["worker"].update(override)
+    context = active_config.snapshot_context(
+        package.installation.data_root, "example", dict(item, fleet=json.dumps(doc)), bot=None, package=package)
+    projection = evidence._settings_projection(
+        {"example": context}, fleets=("example",), source_revision=expected.revision, policy_sha256=None)
+    assert projection.models_sha256 is None
+    assert projection.schedules_sha256 is not None
 
 
 def test_trial_compares_overridden_and_inherited_defaults_across_installed_revisions(frozen):
-    """Each revision reads the same declaration with its own uncached package parser."""
+    """Each revision uses its own uncached package parser. Models inherit from fleet defaults."""
     import yaml
     from claudlobby.canary_fixture import install_fixture
     from tests.no_team_start import _commit as commit_source
@@ -801,8 +827,8 @@ def test_trial_compares_overridden_and_inherited_defaults_across_installed_revis
     install_fixture(installation, package, package.system_yaml.parent, package.seeds / "requirements-runtime.lock")
     doc = json.loads(manifest.read_text())
     del doc["fleet"]["system_defaults"]
-    doc["fleet"]["defaults"] = {"jobs": {"keepalive": {"interval": 120}}}
-    item = json.dumps({"fleet": json.dumps(doc), "manifest": str(manifest), "projects": None})
+    doc["fleet"]["defaults"] = {"model": "sonnet", "jobs": {"keepalive": {"interval": 120}}}
+    doc["fleet"]["bots"]["manager"]["model"] = "opus"
     read = """
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -820,6 +846,7 @@ print(json.dumps(asdict(_settings_projection(
 """
 
     def project(revision):
+        item = json.dumps({"fleet": json.dumps(doc), "manifest": str(manifest), "projects": None})
         out = _run([installation.environment / "bin/python", "-I", "-B", "-c", read,
                     installation.source, installation.directory, item, revision], root)
         return evidence._Projection(**json.loads(out))
@@ -835,11 +862,34 @@ print(json.dumps(asdict(_settings_projection(
     system.write_text(yaml.safe_dump(candidate))
     current = commit_source(installation, "The inherited interval changed")
     inherited = project(current)
+    assert evidence._compare_evidence(first, overridden) == {
+        "schedules": "same", "policy": "unknown", "models": "same"}
+    assert evidence._compare_evidence(first, inherited) == {
+        "schedules": "changed", "policy": "unknown", "models": "same"}
+
+    # Only the worker inherits the model. Pinning its old selector preserves the original choices.
+    doc["fleet"]["defaults"]["model"] = "haiku"
+    assert evidence._compare_evidence(first, project(current))["models"] == "changed"
+    doc["fleet"]["bots"]["worker"]["model"] = "sonnet"
+    assert evidence._compare_evidence(first, project(current))["models"] == "same"
+    # Same declarations and parser, but this candidate emits a different selector.
+    renderer = installation.source / "claudlobby/composer.py"
+    source = renderer.read_text()
+    renderer.write_text(source.replace('flags.append(f"--model {bot.model}")', 'flags.append("--model haiku")'))
+    current = commit_source(installation, "Only the renderer changed")
+    assert evidence._compare_evidence(first, project(current))["models"] == "changed"
+
+    # Keep the original selector and add a competing one or unsupported shell syntax.
+    for extra in ("--model=haiku", "--model haiku", "'--model' haiku", "--effort\tmax",
+                  "--remote-control --model=haiku", "--remote-control --model haiku"):
+        renderer.write_text(source.replace("flags.extend(bot.extra_flags)", f"flags.append({extra!r})"))
+        current = commit_source(installation, "Renderer emits ambiguous flags")
+        assert evidence._compare_evidence(inherited, project(current)) == {
+            "schedules": "same", "policy": "unknown", "models": "unknown"}
+
     # A retained snapshot describes the old revision at the same install path.
     # Its label must not let the new parser vouch for the old defaults.
     assert project(original) == evidence._Projection(None, None)
     system.write_text(system.read_text() + "\n# uncommitted change\n")
     assert project(current) == evidence._Projection(None, None)
-    assert evidence._compare_evidence(first, overridden) == {"schedules": "same", "policy": "unknown"}
-    assert evidence._compare_evidence(first, inherited) == {"schedules": "changed", "policy": "unknown"}
     assert not (root / "state/config.json").exists()

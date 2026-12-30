@@ -10,11 +10,9 @@ belt-and-braces on a control with no track record, not a dependency chain.
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import subprocess
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -205,57 +203,6 @@ class TestProductionCallShape:
         assert json.loads(current.read_text())["projects"]["/bots/alpha"]["hasTrustDialogAccepted"]
         assert legacy.read_bytes() == b""
 
-    @pytest.mark.parametrize("existing_lock", [False, True])
-    def test_concurrent_trust_seeds_share_a_regular_lock(self, tmp_path, existing_lock):
-        lock = tmp_path / ".claude.json.lock"
-        if existing_lock:
-            lock.write_bytes(b"existing lock contents")
-        projects = [f"/bots/project-{i}" for i in range(4)]
-
-        with ThreadPoolExecutor(max_workers=len(projects)) as pool:
-            results = list(pool.map(lambda path: _run_seed(path, home=str(tmp_path)), projects))
-
-        assert all(result.returncode == 0 for result in results)
-        saved = json.loads((tmp_path / ".claude.json").read_text())["projects"]
-        assert {path for path in saved if saved[path]["hasTrustDialogAccepted"]} == set(projects)
-        assert lock.read_bytes() == (b"existing lock contents" if existing_lock else b"")
-
-    def test_trust_respects_a_held_kernel_lock_and_the_native_wait_budget(self, tmp_path):
-        lock = tmp_path / ".claude.json.lock"
-        lock.write_bytes(b"reserved")
-        env = dict(os.environ, HOME=str(tmp_path))
-        env.pop("CLAUDE_CONFIG_DIR", None)
-        script = f'. "{LIB}/lib-common.sh"; _FLOCK_BIN=; WITH_LOCK_WAIT_S=0; seed_workspace_trust "/bots/alpha"'
-
-        with lock.open("r+b") as held:
-            fcntl.flock(held, fcntl.LOCK_EX)
-            result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, timeout=5)
-
-        assert result.returncode == 0, result.stderr
-        assert b"could not acquire" in result.stderr
-        assert not (tmp_path / ".claude.json").exists()
-        assert lock.read_bytes() == b"reserved"
-
-    @pytest.mark.parametrize("kind", ["directory", "symlink", "hardlink"])
-    def test_default_trust_skips_an_unusable_lock(self, tmp_path, kind):
-        config = tmp_path / ".claude.json"
-        config.write_bytes(b'{"theme":"dark"}')
-        lock = tmp_path / ".claude.json.lock"
-        if kind == "directory":
-            lock.mkdir()
-        else:
-            other = tmp_path / "other-lock"
-            other.touch()
-            if kind == "symlink":
-                lock.symlink_to(other)
-            else:
-                lock.hardlink_to(other)
-
-        result = _run_seed("/bots/alpha", home=str(tmp_path))
-
-        assert result.returncode == 0, result.stderr
-        assert config.read_bytes() == b'{"theme":"dark"}'
-
     @pytest.mark.parametrize("suffix", ["", "/", "///"])
     def test_explicit_linked_profile_is_left_alone(self, tmp_path, suffix):
         home = tmp_path / "home"
@@ -312,20 +259,23 @@ class TestProductionCallShape:
         assert target.read_text() == '{"theme":"dark"}'
         assert not (home / ".claude").exists()
 
-    def test_start_bot_calls_it_with_exactly_one_argument(self):
+    def test_the_call_site_passes_exactly_one_argument(self):
         """Pin the call site itself.
 
         Without this the resolution can be correct and the caller still wrong —
         which is precisely what happened. Reading the shipped script rather than
         trusting that it matches the tests.
         """
-        text = (LIB / "start-bot.sh").read_text()
-        calls = [l.strip() for l in text.splitlines() if "seed_workspace_trust" in l
-                 and not l.strip().startswith("#")]
-        assert calls, "start-bot.sh no longer seeds workspace trust"
-        for call in calls:
-            body = call.split("seed_workspace_trust", 1)[1].split("||")[0].strip()
-            assert body.count('"') == 2, f"expected one quoted arg, got: {call}"
+        assert _call_sites() == ['seed_workspace_trust "$1"']
+        start = (LIB / "start-bot.sh").read_text()
+        assert start.count('\nseed_claude_profile "$BOT_DIR" ') == 2
+
+
+def _call_sites() -> list[str]:
+    """Every line of the shipped scripts that seeds trust, but its definition."""
+    return [line.strip() for name in ("lib-common.sh", "start-bot.sh")
+            for line in (LIB / name).read_text().splitlines()
+            if line.strip().startswith("seed_workspace_trust ")]
 
 
 class TestWorkspaceTrustSeed:
@@ -455,8 +405,5 @@ class TestTheHarnessItselfTakesProductionShape:
 
     def test_the_call_site_and_the_harness_agree(self):
         """Both must be one-arg. Either alone can be right while the pair is not."""
-        call = [l for l in (LIB / "start-bot.sh").read_text().splitlines()
-                if "seed_workspace_trust" in l and not l.strip().startswith("#")]
-        assert len(call) == 1, call
-        body = call[0].split("seed_workspace_trust", 1)[1].split("||")[0].strip()
-        assert body.count('"') == 2 and body == '"$BOT_DIR"', body
+        (call,) = _call_sites()
+        assert call.count('"') == 2

@@ -211,9 +211,11 @@ def test_concurrent_workstream_opens_share_cap_and_slug_snapshot(estate, monkeyp
 
     @contextmanager
     def observed_lock(path):
-        arrivals.append(path)
-        if len(arrivals) == 2:
-            contender.set()
+        # The team's lock only: an open takes the computer's ID lock after it.
+        if path.name == "workstreams.lock":
+            arrivals.append(path)
+            if len(arrivals) == 2:
+                contender.set()
         with lock(path):
             yield
 

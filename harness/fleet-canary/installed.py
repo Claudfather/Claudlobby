@@ -126,7 +126,15 @@ def inventory(runtime, expected, install, *, rendered_runtime=None):
         tool_dir = directory / "tools"
         if check(bot, "directories", "tools", stat.S_ISDIR(top.get("tools", 0))):
             tools = nodes(tool_dir)
-            names(bot, "tools", set(tools), set(profile["tools"]))
+            # Beside the declared tools, every bot has the composer's own: its gh
+            # wrapper and the name it signs GitHub posts with.
+            composed = profile["composed_tools"]
+            names(bot, "tools", set(tools), set(profile["tools"]) | set(composed))
+            for name, row in composed.items():
+                mode = tools.get(name, 0)
+                content = (tool_dir / name).read_bytes() if stat.S_ISREG(mode) else None
+                check(bot, "composed-tools", name, content is not None and stat.S_IMODE(mode) == int(row["mode"], 8)
+                      and hashlib.sha256(content).hexdigest() == row["sha256"])
             for name, row in profile["tools"].items():
                 mode = tools.get(name, 0)
                 content = (tool_dir / name).read_bytes() if stat.S_ISREG(mode) else None

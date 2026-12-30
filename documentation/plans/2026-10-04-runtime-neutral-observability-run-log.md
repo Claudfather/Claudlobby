@@ -11,6 +11,8 @@ pr: Claudfather/Claudlobby#2144
 
 # Runtime-neutral observability run log
 
+> **Status, audited 2026-12-22: IN PROGRESS.** A record that stops at 2026-10-19. [#2360](https://github.com/Claudfather/Claudlobby/pull/2360) and [#2364](https://github.com/Claudfather/Claudlobby/pull/2364), described below as drafts, have since been closed.
+
 Epic §6 P0 and §10 order 1. Instrument: `harness/runtime-neutral-canary.py` (stdlib; `receiver` is a raw
 OTLP/HTTP-JSON receiver on `127.0.0.1` that answers 200 first, the shape the `plane-otel` intake takes; `hook`
 logs hook payloads; `c10` probes tmux env inheritance; `report` prints the verdicts). It records metric names,

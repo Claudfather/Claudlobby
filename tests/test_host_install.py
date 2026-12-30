@@ -1,11 +1,14 @@
 """Bounded preinstall protocol and real disposable Git/child fixtures."""
 import ast
+import base64
 import builtins
+import gzip
 import hashlib
 import json
 import os
 import re
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 import symtable
@@ -211,7 +214,7 @@ def test_actual_owned_child_timeout_drains_and_keeps_canonical_lock_until_exit(t
     module = payload(); lockpath = tmp_path / "preparation.lock"
     lock = module.lock_open(lockpath, True, True)
     ready = tmp_path / "ready"
-    runner = module.Runner(time.monotonic() + 4.4, (lock,))
+    runner = module.Runner(time.monotonic() + 64, (lock,))
     outcomes = []
     def work():
         try:
@@ -219,12 +222,13 @@ def test_actual_owned_child_timeout_drains_and_keeps_canonical_lock_until_exit(t
         except module.Refusal:
             outcomes.append("timed-out")
     thread = threading.Thread(target=work); thread.start()
-    until = time.monotonic() + 2
-    while not ready.exists() and time.monotonic() < until: time.sleep(0.01)
+    while not ready.exists() and thread.is_alive(): time.sleep(0.01)
     assert ready.exists()
     os.close(lock)
     with pytest.raises(module.Refusal) as error: module.lock_open(lockpath, False, True)
     assert error.value.state == "busy"
+    # The time runs out only now: counted from the start, a slow computer spent it before the child was ready.
+    runner.deadline = time.monotonic() + 4  # the runner keeps these four seconds for its own clean-up
     thread.join(5)
     assert not thread.is_alive() and outcomes == ["timed-out"] and runner.drained and not runner.active
     descriptor = module.lock_open(lockpath, False, True); os.close(descriptor)
@@ -301,7 +305,6 @@ def test_existing_preflight_policy_runs_through_injected_runner(tmp_path):
 @pytest.fixture(scope="module")
 def local_install_source(tmp_path_factory):
     """Share the read-only fetch source and wheel; each test owns its install."""
-    import shutil
     from tests.test_git_update import _tiny_wheel
     root = tmp_path_factory.mktemp("host-install-source")
     remote = root / "public-source-fixture"; remote.mkdir()
@@ -532,10 +535,7 @@ def test_fixed_git_environment_disables_replacement_refs_for_exact_pin(tmp_path,
 @pytest.mark.parametrize("action", ["status", "prepare"])
 def test_completed_preparation_missing_inactive_skeleton_refuses_without_repair(
         tmp_path, local_install_source, missing, action):
-    home = tmp_path / "account"; home.mkdir(mode=0o700)
-    prepared = invoke_fixture(tmp_path, home, local_install_source, "prepare")
-    assert prepared.returncode == 0, (prepared.stdout, prepared.stderr)
-    family = home / ".local/share/claudlobby-browser"
+    home, family = _prepared(tmp_path, local_install_source)
     data = family / "data"
     record = family / "install/preparation.json"
     receipt_bytes = record.read_bytes()
@@ -568,10 +568,7 @@ def add_setup_state(family):
 
 def test_status_reports_its_own_completed_preparation_in_use_once_setup_has_started(tmp_path, local_install_source):
     import fcntl
-    home = tmp_path / "account"; home.mkdir(mode=0o700)
-    prepared = invoke_fixture(tmp_path, home, local_install_source, "prepare")
-    assert prepared.returncode == 0, (prepared.stdout, prepared.stderr)
-    family = home / ".local/share/claudlobby-browser"
+    home, family = _prepared(tmp_path, local_install_source)
     add_setup_state(family)
     before = snapshot(home)
     status = invoke_fixture(tmp_path, home, local_install_source, "status")
@@ -610,7 +607,6 @@ def _incomplete_record(family):
 
 
 def _replace(path, make):
-    import shutil
     shutil.rmtree(path) if path.is_dir() and not path.is_symlink() else path.unlink()
     make(path)
 
@@ -638,10 +634,7 @@ UNKNOWN_BESIDE_STARTED_SETUP = {
 
 @pytest.mark.parametrize("unknown", sorted(UNKNOWN_BESIDE_STARTED_SETUP))
 def test_status_refuses_unknown_state_beside_a_started_setup(tmp_path, local_install_source, unknown):
-    home = tmp_path / "account"; home.mkdir(mode=0o700)
-    prepared = invoke_fixture(tmp_path, home, local_install_source, "prepare")
-    assert prepared.returncode == 0, (prepared.stdout, prepared.stderr)
-    family = home / ".local/share/claudlobby-browser"
+    home, family = _prepared(tmp_path, local_install_source)
     add_setup_state(family)
     change, code = UNKNOWN_BESIDE_STARTED_SETUP[unknown]
     change(family)
@@ -657,10 +650,7 @@ def test_status_refuses_unknown_state_beside_a_started_setup(tmp_path, local_ins
 def test_any_later_state_under_the_private_roots_means_in_use(tmp_path, local_install_source, later):
     # The guide runs with its temporary files in staging, so it can leave one
     # there before it has created any folder of its own.
-    home = tmp_path / "account"; home.mkdir(mode=0o700)
-    prepared = invoke_fixture(tmp_path, home, local_install_source, "prepare")
-    assert prepared.returncode == 0, (prepared.stdout, prepared.stderr)
-    family = home / ".local/share/claudlobby-browser"
+    home, family = _prepared(tmp_path, local_install_source)
     (family / later).write_text("FIXTURE-LATER-STATE")
     before = snapshot(home)
     status = invoke_fixture(tmp_path, home, local_install_source, "status")
@@ -683,10 +673,7 @@ def add_update_job(family, name=None):
 
 
 def test_status_after_a_launch_reads_the_updater_job_definition_as_in_use(tmp_path, local_install_source):
-    home = tmp_path / "account"; home.mkdir(mode=0o700)
-    prepared = invoke_fixture(tmp_path, home, local_install_source, "prepare")
-    assert prepared.returncode == 0, (prepared.stdout, prepared.stderr)
-    family = home / ".local/share/claudlobby-browser"
+    home, family = _prepared(tmp_path, local_install_source)
     add_setup_state(family)
     add_update_job(family)
     before = snapshot(home)
@@ -702,13 +689,26 @@ def test_status_after_a_launch_reads_the_updater_job_definition_as_in_use(tmp_pa
     assert snapshot(home) == before
 
 
+def test_status_after_an_update_that_put_in_the_notice_of_a_restart_is_still_in_use(tmp_path, local_install_source):
+    """Published copies of this script know one job beside the two programs, so the update keeps its other job's file
+    in the service manager's folder alone."""
+    from tests.test_restart_notice_setting import Computer
+    home, family = _prepared(tmp_path, local_install_source)
+    add_setup_state(family)
+    add_update_job(family)
+    computer = Computer(tmp_path, _installation(home))
+    assert computer.set(True) == "in place" and computer.job.installed.is_file()
+    before = snapshot(home)
+    status = invoke_fixture(tmp_path, home, local_install_source, "status")
+    assert status.returncode == 0, (status.stdout, status.stderr)
+    assert json.loads(status.stdout)["state"] == "recorded_in_use" and snapshot(home) == before
+
+
 def test_the_updater_job_definition_alone_is_not_in_use(tmp_path, local_install_source):
     # Only an update writes it, and an update needs setup. Beside an untouched
     # preparation it is unknown to both actions.
-    home = tmp_path / "account"; home.mkdir(mode=0o700)
-    prepared = invoke_fixture(tmp_path, home, local_install_source, "prepare")
-    assert prepared.returncode == 0, (prepared.stdout, prepared.stderr)
-    add_update_job(home / ".local/share/claudlobby-browser")
+    home, family = _prepared(tmp_path, local_install_source)
+    add_update_job(family)
     before = snapshot(home)
     for action in ("status", "prepare"):
         result = invoke_fixture(tmp_path, home, local_install_source, action)
@@ -717,10 +717,7 @@ def test_the_updater_job_definition_alone_is_not_in_use(tmp_path, local_install_
 
 
 def test_a_job_definition_at_the_size_limit_is_admitted(tmp_path, local_install_source):
-    home = tmp_path / "account"; home.mkdir(mode=0o700)
-    prepared = invoke_fixture(tmp_path, home, local_install_source, "prepare")
-    assert prepared.returncode == 0, (prepared.stdout, prepared.stderr)
-    family = home / ".local/share/claudlobby-browser"
+    home, family = _prepared(tmp_path, local_install_source)
     add_setup_state(family)
     add_update_job(family).write_bytes(b"#" * 8192)
     status = invoke_fixture(tmp_path, home, local_install_source, "status")
@@ -731,10 +728,7 @@ def test_a_job_definition_at_the_size_limit_is_admitted(tmp_path, local_install_
 def test_status_on_a_mac_admits_the_launchd_job_definition(tmp_path, local_install_source, monkeypatch):
     # The status action with the platform set to Darwin. The runtime profile is
     # the fixture's and Git runs as on Linux, so what differs is the job name.
-    home = tmp_path / "account"; home.mkdir(mode=0o700)
-    prepared = invoke_fixture(tmp_path, home, local_install_source, "prepare")
-    assert prepared.returncode == 0, (prepared.stdout, prepared.stderr)
-    family = home / ".local/share/claudlobby-browser"
+    home, family = _prepared(tmp_path, local_install_source)
     add_setup_state(family)
     (family / "runtime").mkdir(mode=0o700)
     add_update_job(family, _update_job_name(family, ".plist"))
@@ -784,10 +778,7 @@ UNKNOWN_UPDATE_JOB = {
 
 @pytest.mark.parametrize("unknown", sorted(UNKNOWN_UPDATE_JOB))
 def test_status_refuses_anything_but_the_exact_updater_job_definition(tmp_path, local_install_source, unknown):
-    home = tmp_path / "account"; home.mkdir(mode=0o700)
-    prepared = invoke_fixture(tmp_path, home, local_install_source, "prepare")
-    assert prepared.returncode == 0, (prepared.stdout, prepared.stderr)
-    family = home / ".local/share/claudlobby-browser"
+    home, family = _prepared(tmp_path, local_install_source)
     add_setup_state(family)
     UNKNOWN_UPDATE_JOB[unknown](family)
     before = snapshot(home)
@@ -800,9 +791,7 @@ def test_status_refuses_anything_but_the_exact_updater_job_definition(tmp_path, 
 
 def test_untouched_completed_preparation_keeps_its_strict_status(tmp_path, local_install_source):
     import fcntl
-    home = tmp_path / "account"; home.mkdir(mode=0o700)
-    prepared = invoke_fixture(tmp_path, home, local_install_source, "prepare")
-    assert prepared.returncode == 0, (prepared.stdout, prepared.stderr)
+    home, _family = _prepared(tmp_path, local_install_source)
     state = home / ".local/share/claudlobby-browser/data/state"
     # With nothing added since, a held runtime lock still means busy.
     held = os.open(state / "runtime-use.lock", os.O_RDWR)
@@ -834,16 +823,14 @@ def test_status_never_reports_absent_beside_setup_state(tmp_path, monkeypatch):
 
 
 def test_the_installer_sent_as_one_argument_stays_within_the_websites_margin():
-    # The website's carrier sends the installer as one exec argument:
-    # [/bin/]sh -c '<installer, each single quote escaped>' host-install <verb>.
-    # Linux refuses one argument over 131072 bytes (MAX_ARG_STRLEN, counting the
-    # terminating NUL). The website's own test keeps a 4096-byte margin; the same
+    # The website's carrier sends the installer as one exec argument, compressed (packedCommand
+    # in its tsconnect patch). Linux refuses one argument over 131072 bytes (MAX_ARG_STRLEN,
+    # counting the terminating NUL). The website's own test keeps a 4096-byte margin; the same
     # bound here makes a change that would fail there fail in this repository first.
-    escaped = SCRIPT.read_bytes().replace(b"'", b"'\\''")
-    longest = max(len(prefix + b"sh -c '" + escaped + b"' host-install " + verb) + 1
-                  for verb in (b"prepare", b"status", b"update-status", b"update", b"update-continue")
-                  for prefix in (b"", b"/bin/"))
-    assert longest <= 131072 - 4096, f"installer command is {longest} bytes; the bound is {131072 - 4096}"
+    packed = base64.b64encode(gzip.compress(SCRIPT.read_bytes(), 9))
+    command = (b"sh -c 'claudlobby_script=$(PATH=/usr/bin:/bin; printf %s " + packed
+               + b" | base64 -d | gzip -dc) || exit 6; eval \"$claudlobby_script\"' host-install start-again-status")
+    assert len(command) + 1 <= 131072 - 4096, f"installer command is {len(command)} bytes; the bound is {131072 - 4096}"
 
 
 def test_darwin_policy_embeddings_and_existing_python_selector_are_exact():
@@ -1162,10 +1149,7 @@ def _record_older_python(family):
 
 
 def test_actual_status_in_use_after_a_system_python_update(tmp_path, local_install_source):
-    home = tmp_path / "account"; home.mkdir(mode=0o700)
-    prepared = invoke_fixture(tmp_path, home, local_install_source, "prepare")
-    assert prepared.returncode == 0, (prepared.stdout, prepared.stderr)
-    family = home / ".local/share/claudlobby-browser"
+    home, family = _prepared(tmp_path, local_install_source)
     value = _record_older_python(family)
     add_setup_state(family)
     record = (family / "install/preparation.json").read_bytes()
@@ -1290,11 +1274,11 @@ class LocalRunner(original):
   key=" ".join(args[9:]) if launcher and " ".join(args[9:]) in updater else args[9] if launcher else None
   if key in updater:
    # The stand-in for host update apply|continue, or for one exact status read: an
-   # exit, its output and optionally the record the updater left.
+   # exit, its output and optionally the files the updater left, such as its record.
    code,out,*left=updater[key]
    if key.startswith("status ") and left:
     return m.subprocess.CompletedProcess(args,code,out.encode(),left[0].encode())
-   if left: Path(left[0][0]).write_text(left[0][1])
+   for path,text in left: Path(path).write_text(text)
    return m.subprocess.CompletedProcess(args,code,out.encode(),b"")
   if launcher and args[9:11]==["status","--browser-status-v2"]:
    return super().__call__(args,env=env,timeout=timeout,stdout_limit=stdout_limit)
@@ -1341,9 +1325,21 @@ def _installation(home):
 
 
 def _prepared(tmp_path, local_install_source, *, setup="untouched"):
-    home = tmp_path / "account"; home.mkdir(mode=0o700)
-    prepared = invoke_fixture(tmp_path, home, local_install_source, "prepare")
-    assert prepared.returncode == 0, (prepared.stdout, prepared.stderr)
+    """A home of the test's own, as one real preparation left it.
+
+    The preparation runs once for each `local_install_source`. Its records hold absolute paths, so every test gets
+    the copy back at the path it was prepared at, which is not in `tmp_path`. A test about preparing itself runs its
+    own instead."""
+    root = local_install_source[0].parent
+    home, copy = root / "account", root / "account-as-prepared"
+    if home.exists():
+        shutil.rmtree(home)
+    if not copy.exists():
+        home.mkdir(mode=0o700)
+        prepared = invoke_fixture(root, home, local_install_source, "prepare")
+        assert prepared.returncode == 0, (prepared.stdout, prepared.stderr)
+        home.rename(copy)
+    shutil.copytree(copy, home, symlinks=True)
     family = home / ".local/share/claudlobby-browser"
     if setup != "untouched":
         add_setup_state(family)
@@ -1454,7 +1450,6 @@ def test_each_update_action_reads_exactly_its_own_request(action, request_value)
 
 
 def _bashes():
-    import shutil
     found = {Path("/bin/bash").resolve()}
     other = shutil.which("bash")
     if other:
@@ -1464,7 +1459,9 @@ def _bashes():
 
 @pytest.mark.parametrize("action, operation", [("update-status", "host-update-status-v1"),
                                                ("update", "host-update-v1"),
-                                               ("update-continue", "host-update-continue-v1")])
+                                               ("update-continue", "host-update-continue-v1"),
+                                               ("start-again-status", "host-start-again-status-v1"),
+                                               ("start-again", "host-start-again-v1")])
 def test_the_shell_answers_each_update_action_in_its_own_names(tmp_path, action, operation):
     text = SCRIPT.read_text()
     # The portable head: the operation is named, then a refusal in the action's own keys.
@@ -2080,7 +2077,7 @@ def _rewrite(home, record, **changes):
 
 @pytest.mark.parametrize("case", ["stale", "current", "not_started", "untouched", "other_target", "health_errors",
                                   "undispatched_other", "preview_same_target", "addition", "not_forward",
-                                  "raced_preview", "refused"])
+                                  "raced_preview", "edits_pending", "refused"])
 def test_update_refuses_by_name(tmp_path, local_install_source, case):
     _remote, _wheels, revision = local_install_source
     setup = {"not_started": "in_use", "untouched": "untouched"}.get(case, "started")
@@ -2112,17 +2109,20 @@ def test_update_refuses_by_name(tmp_path, local_install_source, case):
         # Nothing on disk when the script read; under its lock the updater found a
         # Preview for this target and refused it (exit 7) before any dispatch.
         expected = "update_in_progress"
+    elif case == "edits_pending":
+        expected = "edits_pending"
     else:
         later, expected, exit_code = "c" * 40, "unavailable", 6
     path = family / "data/state/update.json"
     before = path.read_bytes() if path.exists() else None
     result, answer, children = invoke_update(tmp_path, home, "update", update_frame(
         expected_installed_revision=shown, target_revision=later),
-        {"apply": [7 if case == "raced_preview" else 6, ""]})
+        {"apply": [{"raced_preview": 7, "edits_pending": 10}.get(case, 6), ""]})
     assert (result.returncode, answer) == (exit_code, {"schema_version": 1, "operation": "host-update-v1",
                                                        "state": "refused" if exit_code == 4 else "unavailable",
                                                        "code": expected}), answer
-    assert len(_launched(children, "apply")) == (1 if case in {"not_forward", "raced_preview", "refused"} else 0)
+    assert len(_launched(children, "apply")) == (
+        1 if case in {"not_forward", "raced_preview", "edits_pending", "refused"} else 0)
     assert (path.read_bytes() if path.exists() else None) == before
     assert git("rev-parse", "HEAD") == revision
 
@@ -2150,7 +2150,7 @@ def test_update_continue_serves_what_is_unfinished(tmp_path, local_install_sourc
 
 
 @pytest.mark.parametrize("case", ["done", "other_id", "none", "preview", "prepared_team", "addition",
-                                  "raced_team", "raced_record", "updater_failed", "old_updater"])
+                                  "raced_team", "raced_record", "updater_failed", "edits_status", "old_updater"])
 def test_update_continue_refuses_by_name(tmp_path, local_install_source, case):
     _remote, _wheels, revision = local_install_source
     home, family = _prepared(tmp_path, local_install_source, setup="started")
@@ -2178,6 +2178,9 @@ def test_update_continue_refuses_by_name(tmp_path, local_install_source, case):
         updater, expected = {"continue": [6, "", [str(path), replaced]]}, "no_such_request"
     elif case == "updater_failed":
         _record(home, revision, "start"); expected, exit_code = "unavailable", 6
+    elif case == "edits_status":
+        # Only apply counts edits: its status says nothing about an update that goes on.
+        _record(home, revision, "start"); updater, expected, exit_code = {"continue": [10, ""]}, "unavailable", 6
     else:
         # An updater that does not know the flag stops at its parser.
         _record(home, revision, "start"); updater, expected, exit_code = {"continue": [2, ""]}, "unavailable", 6
@@ -2188,16 +2191,17 @@ def test_update_continue_refuses_by_name(tmp_path, local_install_source, case):
                                                        "state": "refused" if exit_code == 4 else "unavailable",
                                                        "code": expected}), answer
     continued = _launched(children, "continue")
-    assert len(continued) == (1 if case in {"raced_team", "raced_record", "updater_failed", "old_updater"} else 0)
+    assert len(continued) == (
+        1 if case in {"raced_team", "raced_record", "updater_failed", "edits_status", "old_updater"} else 0)
     if case != "raced_record":
         assert (path.read_bytes() if path.exists() else None) == before
 
 
 CONTRACT = {"update-status": {"existing_installation"},
             "update": {"existing_installation", "not_prepared", "installed_changed", "already_current",
-                       "update_in_progress", "not_forward", "needs_reset"},
+                       "update_in_progress", "not_forward", "needs_reset", "edits_pending", "closed"},
             "update-continue": {"existing_installation", "not_prepared", "no_such_request", "nothing_to_continue",
-                                "not_continuable"}}
+                                "not_continuable", "closed"}}
 
 
 def _every_refusal_code():

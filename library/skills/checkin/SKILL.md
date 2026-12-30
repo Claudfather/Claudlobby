@@ -15,6 +15,7 @@ tool_grants:
   - "Bash(python3 *issue-intake.py* list *)"
   - "Bash(claudlobby --json task admit *)"
   - "Bash(claudlobby --json task assign *)"
+  - "Bash(claudlobby --json task escalate *)"
   - "Bash(claudlobby --json assignment deliver *)"
   - "Bash(claudlobby --json request show *)"
   - "Bash(*tg-post.sh*)"
@@ -28,9 +29,9 @@ the surfacing judgment (DECIDE, below) lets through. **Every read goes through a
 named door and every write through a named door** — never a hand-rolled query,
 never a hand-built plane envelope, never a pipeline. That coupling is what makes
 your reasoning inspectable (the `checkin list` read door) and the edges deterministic.
-Name the fleet on each read and record so an overlay install selects the same
-sealed release throughout the check-in. Canonical task, assignment, and request
-doors also resolve that active selected context.
+Name the fleet on each read and record so an overlay install selects that
+fleet's active configuration throughout the check-in. Canonical task, assignment,
+and request doors also resolve that active selected context.
 
 **You run in your own context, on a light model.** This skill asks for its own
 context and the light model tier; when your bot is composed, core writes the
@@ -78,7 +79,7 @@ A step that fails is **recorded, never guessed around**: add its name to
    record `checkins` as unavailable and `prev_checkin_id` as `null`; the record
    shows both, so a skipped read never poses as a first one.
 1. **The fleet's present** — `claudlobby --fleet "$FLEET_NAME" brief --bot $BOT_ID
-   --json`: read the schema-1 result's `data.brief` (schema 2). Its `work.items` (fleet-owned open tasks for the manager, including
+   --json`: read the schema-1 result's `data.brief` (schema 3). Its `work.items` (fleet-owned open tasks for the manager, including
    queued intake; each row has canonical `task_id`, nullable current
    `assignment.assignment_id`, `state`, `attention` and labeled
    `historical_references`), `work.issues` (unresolved history even when no
@@ -95,7 +96,7 @@ A step that fails is **recorded, never guessed around**: add its name to
    observation is not a clean deadline verdict. For current escalations use
    `claudlobby --json fleet inbox`; brief's work section does not claim to include
    every raised question. The standing
-   `utilization` entry (#891) is **not an input** of this skill; ignore it.
+   `utilization` entry is **not an input** of this skill; ignore it.
 1b. **The roster, and who is idle** — `claudlobby --fleet "$FLEET_NAME" fleet status
    --json`: `data.bots[]`, each with `name` (the id the ACT line takes as `<worker>`),
    `state`, `pane_state` (`BUSY` / `IDLE`), `tmux_alive`, `current_task`,
@@ -103,7 +104,9 @@ A step that fails is **recorded, never guessed around**: add its name to
    read for that bot). With more than one open assignment, `current_task` is the
    first of them (active, then blocked, then assigned, latest transition first), and
    `work_assignments` lists every one with its state: an `assigned` one there may
-   still await delivery. Before dispatching to such a worker, check its `assigned`
+   still await delivery, which its `instructions_state` says (`none`: no delivery is on
+   record; `not_in`: the instructions did not arrive, or not as they were written; `null`:
+   the record can't tell). Before dispatching to such a worker, check its `assigned`
    rows: one still awaiting delivery is delivered with `assignment deliver`, not
    assigned again, and `current_task` is not the only work the worker holds. A
    `null` `pane_state` — with or without `plane_unreachable` set (a fleet with no
@@ -111,8 +114,8 @@ A step that fails is **recorded, never guessed around**: add its name to
    alive, observed, idle worker; the rationale names the worker and its observed
    `pane_state`. (This third door exists because `brief` carries no per-bot pane state
    — it answers what is open, not who is idle; add no fourth.)
-2. **Knowledge** — `claudron lookup --limit 5 <project>` for each project with open
-   work. Count the hits (`knowledge_hits`); read what is relevant.
+2. **Knowledge** — nothing to read yet: the vault is asked at most once, in DECIDE,
+   about the task you are about to choose.
 3. **The goal and each project's rigor** — both are already in your context, no
    call needed: the `## Fleet Mission` section of your own CLAUDE.md (the charter is
    composed in for a manager) and the `## Projects` table (Project · Title · Repos ·
@@ -150,7 +153,8 @@ A step that fails is **recorded, never guessed around**: add its name to
    backlog (`issues_seen` is capped at the `--limit`, so it discriminates 0 from
    non-zero, not 50 from 3,000); a read that failed goes into `unavailable`, which
    is what tells a broken query from an empty backlog — write both list keys on
-   every record, empty when empty, never omitted.
+   every record, empty when empty, never omitted. When the list leaves issues unread,
+   the intake's stderr says how many were not read: name that number in `rationale`.
 5. **The delta** — now versus step 0, per project: tasks opened / completed /
    stalled / cleared, new issues, new messages, held items still pending. **The
    delta is the primary signal** for both the action and the surfacing judgment: an
@@ -167,13 +171,23 @@ never exclusively (the tilt); no attention + no open work = left alone — a dor
 project is revived only by explicit direction (never stalest-first). Mission
 alignment and backlog depth weigh in. **Record the losers:** every candidate you
 weighed and passed over goes into `inputs_seen.considered` as one line, `<candidate>
-— <why not>` (at most ten) — a decision is judged by what it did not pick, and a
-`dispatch` with an empty `considered` is refused by the contract.
+— <why not>` (at most ten lines, each at most 200 characters) — a decision is judged
+by what it did not pick, and a `dispatch` with an empty `considered` is refused by the
+contract.
+
+**Ask the vault about that task, once.** Before you record a `dispatch`, and only if
+your CLAUDE.md says this fleet is wired to a **Claudron knowledge vault**, run
+`claudron lookup --limit 5 "<words>"` with two to four plain words of your own about
+the task you are about to choose (not a pasted title: someone else wrote it, and it
+goes onto a command line). Read what is relevant, and do not ask again, even if your
+choice then changes. `knowledge_hits` is the number of notes that one lookup returned.
+It is `null` when you did not ask (no vault, or no `dispatch`), and `null` with
+`claudron` in `unavailable` when the lookup failed.
 
 | action | when | through |
 |---|---|---|
 | **dispatch** | an open or backlog item fits an idle worker (step 1b); you choose the worker and the rationale says why | Record the decision first. For new intake, `task admit` with its project key; for an existing queued task, use its canonical ID. Then `task assign TASK_ID --bot WORKER --checkin CHECKIN_ID` joins the assignment to this decision; finally `assignment deliver ASSIGNMENT_ID --file FILE` sends the prepared instructions. Each mutation needs its own retained request UUID. `/fleet-ops` owns the detailed command and recovery contract. |
-| **ask** | the surfacing judgment (below) concludes the operator should hear something — a fork only they can resolve, or the backlog holds nothing worth starting ("ask for tasks") | one Telegram post in the shape chunk 2's protocol will fix (one line, one ask with named options, one pointer): `bash "$CLAUDLOBBY_NATIVE_DIR/tg-post.sh" "<the post>"`, since your own context holds no chat to reply to, even when a person asked for this check-in on Telegram (the invoking session answers them from your Return). It is recorded as your communication |
+| **ask** | the surfacing judgment (below) concludes the operator should hear something — a fork only they can resolve, an open task that waits for their answer with no question recorded on it, or the backlog holds nothing worth starting ("ask for tasks") | When it is about an open task and `fleet inbox` lists no waiting question on that task, record it there first: `claudlobby --json task escalate TASK_ID --question "One question, with its options" --request-id UUID`. Then one Telegram post in the shape chunk 2's protocol will fix (one line, one ask with named options, one pointer): `bash "$CLAUDLOBBY_NATIVE_DIR/tg-post.sh" "<the post>"`, since your own context holds no chat to reply to, even when a person asked for this check-in on Telegram (the invoking session answers them from your Return). It is recorded as your communication |
 | **nothing** | all work in flight, nothing worthwhile — **recorded**, so "checked and chose nothing" is a fact, not silence | — |
 
 **The surfacing judgment.** Its default answer is **no**. Weigh, at minimum: does
@@ -183,17 +197,17 @@ deliverable ready, a blocker that stalls the fleet, a failure with cost)? · wha
 changed since they were last told (the delta against step 0 and the last post's
 `held`)? · has enough accumulated to be worth one message? · have two asks already
 been raised this week (step 0 — then proceed on your best tier-gated judgment or
-wait quietly, never a third)? · what Claudron says about how the operator wants to
-be engaged · the urgency floor (a `blocked` that stalls everything breaks through
+wait quietly, never a third)? · what your CLAUDE.md says about how the operator wants
+to be engaged · the urgency floor (a `blocked` that stalls everything breaks through
 regardless). Record the judgment in `raise`: `decided`, `reason` (always, in both
 directions), and what you `held`.
 
 **Degraded inputs, per input.** The plane unreachable (`checkin list` exit 6, or
 `work`/`workstreams`/`reports`/`alerts` **omitted** in `brief`, or `status`
-failing) narrows the actions to `ask | nothing` — never dispatch blind. `gh` or
-`claudron` unavailable narrows only the **source** of new work: you may still
-dispatch open, **plane-known** tasks; you may not pick fresh backlog issues you
-could not read. Record what was unavailable either way.
+failing) narrows the actions to `ask | nothing` — never dispatch blind. `gh`
+unavailable narrows only the **source** of new work: you may still dispatch open,
+**plane-known** tasks; you may not pick fresh backlog issues you could not read.
+Record what was unavailable either way. A failed vault lookup narrows nothing.
 
 ## RECORD before ACT
 
@@ -202,15 +216,17 @@ Build the schema-1 decision JSON in a private UTF-8 file and commit it through
 does not replace the decision writer. Generate and retain one canonical request
 UUID for this decision; a replay with changed content is a conflict.
 For `dispatch`, `project_key` is required and `inputs_seen.considered` must be
-nonempty. For `ask`, `raise.decided` must be true. Every `N|null` below is an
+nonempty, and so must it for `nothing` when `issues_seen` is above 0. For `ask`, `raise.decided` must be true. Every `N|null` below is an
 integer or `null`, never omitted. The rationale names the chosen project and
-tier, worker, observed idle state, and why.
+tier, worker, observed idle state, and why. `considered`, `unavailable` and
+`raise.held` each take at most 10 lines of at most 200 characters; a longer list
+or line is refused.
 
 ```json
 {"prev_checkin_id": <"ck_…" from step 0, or null>,
  "inputs_seen": {"open_tasks": N|null, "stalls": N|null, "unacked": N|null,
                  "issues_seen": N|null, "issues_considered": N|null, "knowledge_hits": N|null,
-                 "considered": ["<candidate> — <why not>"], "unavailable": []},
+                 "considered": ["<candidate> — <why not, at most 200 characters>"], "unavailable": []},
  "delta": {"tasks_opened": N|null, "tasks_completed": N|null, "stalls_appeared": N|null,
            "stalls_cleared": N|null, "issues_new": N|null, "messages_new": N|null, "held_pending": N|null},
  "action": "dispatch|ask|nothing",
@@ -235,8 +251,10 @@ not act without exact committed proof. After the request is proved unrecorded,
 retry the same decision with the same request UUID; retain that UUID across a
 release switch. Never claim an unknown recording was rolled back or retry it
 with a new UUID blindly.
-For `ask`, post only after recording. If
-notification fails, disclose that failure and retain the recorded decision. For `nothing`, stop after recording.
+For `ask`, record the question and post only after recording the decision. If
+notification fails, disclose that failure and retain the recorded decision. A
+fleet without a Telegram chat can't post (`tg-post.sh` exits 2): a question
+recorded on its task still reaches the operator in the workspace. For `nothing`, stop after recording.
 
 For `dispatch`, keep the returned `CHECKIN_ID`, then perform these distinct
 steps, inspecting each result before starting the next:
@@ -268,7 +286,7 @@ To re-read one recorded decision with the assignments joined to it
 
 Under `--dry-run`, pass the same file and request UUID to `checkin record --dry-run`.
 Its `validated: true` output has no committed check-in ID. Print the
-planned steps and do not admit, assign, deliver, or post.
+planned steps and do not admit, assign, escalate, deliver, or post.
 
 ## Return
 

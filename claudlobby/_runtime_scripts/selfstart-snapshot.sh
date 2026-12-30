@@ -712,6 +712,8 @@ done < "$TMP/declared"
 # than applied silently, and it is overridable. On a 21-bot host the two gates
 # together land at boot+120s, matching the operating rule.
 FIRST_TURN_ALLOWANCE_S="${SELFSTART_FIRST_TURN_ALLOWANCE_S:-60}"
+case "$FIRST_TURN_ALLOWANCE_S" in ''|*[!0-9]*) FIRST_TURN_ALLOWANCE_S=60 ;; esac
+FIRST_TURN_ALLOWANCE_S=$((10#$FIRST_TURN_ALLOWANCE_S))
 MAX_RUNG=0
 if [ -s "$TMP/rungs" ]; then
     MAX_RUNG="$(sort -n "$TMP/rungs" | tail -1)"
@@ -815,7 +817,8 @@ EOF
     # WHOLE injection landed rather than merely something startup-shaped. A bot
     # with no composed prompt cannot have that asserted, so it is disclosed
     # below rather than silently credited with a clean boot.
-    startup_prompt="$(bot_conf_get "$botdir" STARTUP_PROMPT "")"
+    # Undo the composer's escaping: the session holds the plain text.
+    startup_prompt="$(bot_conf_get "$botdir" STARTUP_PROMPT "" | sed 's/\\\([\\"$`]\)/\1/g')"
     [ -n "$startup_prompt" ] || printf '%s\n' "$bot" >> "$TMP/noprompt"
     start_line="$(boot_start_class "$tdir" "$BOOT_CMP" "$startup_prompt")"
     start_cls="$(printf '%s' "$start_line" | cut -f1)"

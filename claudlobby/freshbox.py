@@ -41,8 +41,10 @@ from .composer import (
     compose_settings_local,
     resolve_effective_skills,
 )
+from . import github_login
 from .config import BotConfig, FleetConfig
 from .paths import Paths
+from .reference_hints import APPLY_SETTINGS
 
 # Severities mirror doctor.Check: fail blocks the gate, warn is an advisory
 # report line (drift signal, not a fresh-box breakage). info is visibility only
@@ -223,7 +225,7 @@ def _isolation_findings(
         composed = set(json.loads(target.read_text())["permissions"]["deny"])
     except (OSError, ValueError, KeyError, TypeError):
         composed = None
-    remedy = "run `claudlobby --root <data-root> host update apply FULL_COMMIT_SHA`"
+    remedy = f"run `{APPLY_SETTINGS}`"
     if composed is None:
         findings.append(Finding(
             bot.bot_id, "isolation_not_composed", WARN,
@@ -285,7 +287,7 @@ def _value_findings(bot: BotConfig, fleet: FleetConfig, paths: Paths) -> list[Fi
 
     return [
         Finding(
-            bot.bot_id, "denied_value", FAIL, f"{sf.source}: {sf.path} — {sf.reason}"
+            bot.bot_id, "denied_value", FAIL, f"{sf.source}: {sf.shown} — {sf.reason}"
         )
         for sf in audit_bot_sources(bot, fleet, paths, _load_bot_fragments(bot, paths))
     ]
@@ -344,11 +346,13 @@ def _env_file_findings(
     """The F5 rung: a path-classified value in a ``.env`` file — the runtime-sourced
     surface generate physically cannot see — is denied unless anchored or declared.
     Fleet-owned tiers FAIL, host tiers WARN. The value is masked (R4): the finding
-    names the key and file but never prints the value, which may be a secret."""
+    names the key and file but never prints the value, which may be a secret.
+    A path under this fleet's own key files (``dotenv.set_key_file``) is known."""
     from . import dotenv
-    from .path_audit import denied_source_paths
+    from .path_audit import ExternalDecl, denied_source_paths
 
-    decls = list(bot.external_paths)
+    decls = [*bot.external_paths,
+             ExternalDecl(path=f"{paths.root / dotenv.KEY_FILES / fleet.name}/**", purpose="this fleet's key files")]
     findings: list[Finding] = []
     for path, severity in _env_tier_files(bot, fleet, paths, home=home):
         for key, value in dotenv.read(path).items():
@@ -579,7 +583,8 @@ def _externals_report(
     # correctly while user.name/user.email vanish, surfacing only as
     # 'Author identity unknown' at the first commit with nothing pointing back at
     # the composed file. An absent host prerequisite belongs in the fresh-box gate.
-    if bot.git_credentials or bot.github_app:
+    git = github_login.of_git(bot)
+    if not git.plain:
         from .composer import _operator_gitconfig, _resolve_gh_executable
 
         # An App bot with a COMPOSED identity ([user] after the include) does
@@ -593,7 +598,7 @@ def _externals_report(
         # identity (#1300) covers only the App's org repos; non-App repos still
         # rely on the operator include for user.email, so a missing include
         # there is a real 'Author identity unknown' FAIL, not a WARN.
-        app_identity = bool(app and app.composes_identity and not app.orgs)
+        app_identity = bool(app and app.composes_identity and git.usual == github_login.APP)
         operator = _operator_gitconfig()
         if operator.is_file():
             findings.append(
@@ -629,13 +634,13 @@ def _externals_report(
                     "it (git config --global user.email …) or drop the declaration",
                 )
             )
-        if app:
+        if github_login.uses_app(bot):
             findings.extend(_app_key_findings(bot, paths))
         # gh fallback: emitted for git_credentials bots and org-scoped App
         # bots; a host-generic App suppresses it in the composed file, so
         # reporting it as an external would claim a dependency that is not
         # wired (coverage honesty).
-        if (gh_bin := _resolve_gh_executable()) and not (app and app.host_generic):
+        if (gh_bin := _resolve_gh_executable()) and git.usual == github_login.COMPUTER:
             findings.append(
                 Finding(
                     bot.bot_id,

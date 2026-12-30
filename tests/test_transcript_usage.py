@@ -304,24 +304,72 @@ class TestSelectedCoverage:
         from types import SimpleNamespace
         import pytest
         from claudlobby.command_result import CommandFailure
-        from claudlobby.commands import checkin, usage_read
-        from claudlobby import active_config
+        from claudlobby.commands import usage_read
 
         fleet, paths = self._fleet(tmp_path, "gone")
-        from claudlobby.active_config import RuntimeReadStamp
-        from tests.package_fixtures import git_package
-        paths.package = git_package(tmp_path)
-        stamp = RuntimeReadStamp("git", source_revision=paths.package.source_revision,
-                                 config_fingerprint="c" * 64)
-        monkeypatch.setattr(checkin, "_scope", lambda _args: (
-            SimpleNamespace(paths=paths, fleet=fleet), None, stamp, None))
-        monkeypatch.setattr(active_config, "runtime_read_stamp", lambda *_args, **_kw: stamp)
+        _selected(monkeypatch, tmp_path, fleet, paths)
         for command, extra in (("fleet.usage", {}), ("bot.usage", {"bot_id": "gone"})):
             with pytest.raises(CommandFailure) as caught:
                 usage_read.dispatch(SimpleNamespace(since="24h", public_command=command, **extra))
             assert caught.value.error.code == "unavailable"
             assert caught.value.data["usage"] is None
             assert caught.value.data["coverage"]["status"] == "unavailable"
+
+    def _lines(self, tmp_path, monkeypatch):
+        """What both commands print for a read, an idle, a partly read and an unread bot."""
+        from types import SimpleNamespace
+        from claudlobby.commands import usage_read
+        from claudlobby.isolation import transcript_slug
+
+        fleet, paths = self._fleet(tmp_path, "idle", "lead", "tester", "writer")
+        rows = {"idle": [], "lead": [_named("m1", 120, 30, 4000, 50), _named("m2", 7, 0, 900, 5)],
+                "writer": [_named("m3", 40, 8, 600, 11, model="model-a\nposer: 9 input"), "{assistant, not JSON"]}
+        for bot, lines in rows.items():
+            directory = tmp_path / "acct" / bot / "projects" / transcript_slug(paths.bot_runtime(bot))
+            directory.mkdir(parents=True)
+            if lines:
+                (directory / "s1.jsonl").write_text("".join(
+                    (line if isinstance(line, str) else json.dumps(line)) + "\n" for line in lines))
+        _selected(monkeypatch, tmp_path, fleet, paths)
+
+        def run(command, **extra):
+            return usage_read.dispatch(SimpleNamespace(since="24h", public_command=command, **extra))
+
+        return run("fleet.usage"), {bot: run("bot.usage", bot_id=bot).lines[0] for bot in rows}
+
+    def test_a_bots_line_begins_with_its_counts_as_bot_usage_words_them(self, tmp_path, monkeypatch):
+        out, alone = self._lines(tmp_path, monkeypatch)
+        total, *lines = out.lines
+        line = dict(zip(("idle", "lead", "tester", "writer"), lines, strict=True))
+        assert ": 167 input, 66 output, 38 cache-write, 5500 cache-read tokens; turns=3, models=" in total
+        assert total.endswith("; coverage=partial (3/4 bots); quota=unavailable.")
+        assert line["lead"].startswith(
+            "lead: 127 input, 55 output, 30 cache-write, 4900 cache-read tokens; turns=2, models=model-a; "
+            "coverage=observed; files=1, skipped>=0; issues=-; scan limits={")
+        assert line["writer"].startswith("writer: 40 input, 11 output, 8 cache-write, 600 cache-read tokens; turns=1, ")
+        assert ("; coverage=partial; files=1, skipped>=0; issues=transcript_rows_not_fully_attributable; "
+                in line["writer"])
+        # Read and idle: its zeros are what was seen.
+        assert line["idle"].startswith("idle: 0 input, 0 output, 0 cache-write, 0 cache-read tokens; "
+                                       "turns=0, models=-; coverage=observed; files=0, ")
+        for bot, own in alone.items():
+            assert own.split("): ", 1)[1] == line[bot].split(": ", 1)[1] + "; quota=unavailable."
+
+    def test_a_bot_that_was_not_read_shows_no_zeros(self, tmp_path, monkeypatch):
+        out, _alone = self._lines(tmp_path, monkeypatch)
+        assert out.lines[3].startswith("tester: not read, so no counts; coverage=unavailable; files=0, skipped>=0; "
+                                       "issues=transcript_directory_missing_or_untrusted; scan limits={")
+        assert " input" not in out.lines[3] and "turns=" not in out.lines[3]
+        # The object keeps the row it had.
+        assert out.data["bots"][2]["usage"] == {
+            "input_tokens": 0, "output_tokens": 0, "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0, "turns": 0, "models": []}
+
+    def test_a_models_name_stays_on_its_line(self, tmp_path, monkeypatch):
+        out, alone = self._lines(tmp_path, monkeypatch)
+        for printed in (out.lines[0], out.lines[4], alone["writer"]):
+            assert "\n" not in printed and "model-a\\nposer: 9 input; coverage=" in printed
+        assert out.data["bots"][3]["usage"]["models"] == ["model-a\nposer: 9 input"]
 
 
 class TestCli:
@@ -475,6 +523,22 @@ def _one_bot(tmp_path, bot="b"):
     paths = SimpleNamespace(root=tmp_path, bot_runtime=lambda b: tmp_path / "runtime" / b)
     directory = tmp_path / "acct" / bot / "projects" / transcript_slug(paths.bot_runtime(bot))
     return fleet, paths, directory
+
+
+def _selected(monkeypatch, tmp_path, fleet, paths):
+    """Let the usage commands read ``fleet`` as the active one."""
+    from types import SimpleNamespace
+    from claudlobby import active_config
+    from claudlobby.active_config import RuntimeReadStamp
+    from claudlobby.commands import checkin
+    from tests.package_fixtures import git_package
+
+    paths.package = git_package(tmp_path)
+    stamp = RuntimeReadStamp("git", source_revision=paths.package.source_revision,
+                             config_fingerprint="c" * 64)
+    monkeypatch.setattr(checkin, "_scope", lambda _args: (
+        SimpleNamespace(paths=paths, fleet=fleet), None, stamp, None))
+    monkeypatch.setattr(active_config, "runtime_read_stamp", lambda *_args, **_kw: stamp)
 
 
 def _session(directory, name, rows, *, mtime=None):
@@ -850,6 +914,13 @@ def _call(ts, mid, inp, cr, out=9, *, text="ok", sidechain=False):
     row = _usage(ts, inp, 0, cr, out, sidechain=sidechain)
     row["message"]["id"] = mid
     row["message"]["content"] = [{"type": "text", "text": text}]
+    return row
+
+
+def _named(mid, inp, cc, cr, out, *, model="model-a"):
+    """One identified call an hour ago, with every kind of token."""
+    row = _usage(_at(-1), inp, cc, cr, out, model=model)
+    row["message"]["id"] = mid
     return row
 
 
@@ -1247,19 +1318,11 @@ class TestCallView:
         from types import SimpleNamespace
         import pytest
         from claudlobby.command_result import CommandFailure
-        from claudlobby.commands import checkin, usage_read
-        from claudlobby import active_config
-        from claudlobby.active_config import RuntimeReadStamp
-        from tests.package_fixtures import git_package
+        from claudlobby.commands import usage_read
 
         fleet, paths, d = _one_bot(tmp_path)
         _session(d, "s1.jsonl", _view_session())
-        paths.package = git_package(tmp_path)
-        stamp = RuntimeReadStamp("git", source_revision=paths.package.source_revision,
-                                 config_fingerprint="c" * 64)
-        monkeypatch.setattr(checkin, "_scope", lambda _args: (
-            SimpleNamespace(paths=paths, fleet=fleet), None, stamp, None))
-        monkeypatch.setattr(active_config, "runtime_read_stamp", lambda *_args, **_kw: stamp)
+        _selected(monkeypatch, tmp_path, fleet, paths)
         args = SimpleNamespace(since="24h", public_command="bot.usage", bot_id="b", calls=2)
         out = usage_read.dispatch(args)
         assert [call["message"] for call in out.data["calls"]["calls"]] == ["m4", "m5"]
@@ -1422,3 +1485,34 @@ class TestMainCall:
     def test_a_row_that_is_not_an_assistant_row_is_not_a_call(self):
         assert tu.main_call(_said("2026-10-06T20:31:02Z")) is None
         assert tu.main_call(None) is None
+
+
+# --- compaction_since: what ends its backward read (#1053) -----------------
+
+
+class TestCompactionSince:
+    SINCE = datetime(2026, 10, 6, 20, 0, tzinfo=timezone.utc).timestamp()
+
+    def test_an_older_row_that_is_no_call_does_not_hide_the_compaction(self, tmp_path):
+        """What Claude Code writes back after a boundary can carry a time from before it."""
+        _session(tmp_path, "s1.jsonl", [
+            _usage("2026-10-06T19:50:00Z", 7, 300, 503079),
+            _boundary("2026-10-06T20:00:20Z", 503386, 17666),
+            _attached("2026-10-06T19:30:00Z", {"type": "task_status"})])
+        found = tu.compaction_since(tmp_path, self.SINCE)
+        assert found["compaction"]["at"] == "2026-10-06T20:00:20+00:00"
+
+    def test_an_older_call_ends_the_read(self, tmp_path):
+        """So a session larger than the cap still answers."""
+        _session(tmp_path, "s1.jsonl", [_said("2026-10-06T18:00:00Z", "y" * 5000),
+                                        _usage("2026-10-06T19:50:00Z", 7, 300, 503079),
+                                        _said("2026-10-06T19:59:00Z")])
+        found = tu.compaction_since(tmp_path, self.SINCE, cap=1024)
+        assert (found["compaction"], found["session_after"], found["reason"]) == (None, False, None)
+
+    def test_only_a_session_with_no_older_row_is_a_new_one(self, tmp_path):
+        rows = [_said("2026-10-06T19:59:00Z"), _said("2026-10-06T20:01:00Z")]
+        _session(tmp_path, "s1.jsonl", rows)
+        assert tu.compaction_since(tmp_path, self.SINCE)["session_after"] is False
+        _session(tmp_path, "s1.jsonl", rows[1:])
+        assert tu.compaction_since(tmp_path, self.SINCE)["session_after"] is True

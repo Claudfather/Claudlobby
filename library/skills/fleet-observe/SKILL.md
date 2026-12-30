@@ -21,7 +21,7 @@ size.
 
 ## Step 1 — Get the input
 
-Run `/fleet-digest $1 $2`. Reason over its output and nothing else.
+Run `/fleet-digest <days, default 7> <your fleet name from claudlobby --json context show>`. Reason over its output and nothing else.
 
 If it reports an empty window or all rows skipped, **that is your result**:
 carry its coverage explanation and stop. In particular, print its
@@ -116,9 +116,10 @@ rather than grading it yourself.
 `autonomous-runner` parses this to apply its `on_outcome` policy:
 
 ```json
-{"outcome": "completed",
- "findings": 3, "high": 0, "coverage_days": 7, "fleets": 5,
- "summary": "3 findings (0 high); 2 fleets had summaries off"}
+{"skill": "fleet-observe", "outcome": "completed",
+ "artifacts": {"findings": 3, "high": 0, "coverage_days": 7, "fleets": 5},
+ "summary": "3 findings (0 high); 2 fleets had summaries off",
+ "next": null, "errors": [], "blocker_description": null}
 ```
 
 | `outcome` | When |
@@ -126,7 +127,7 @@ rather than grading it yourself.
 | `completed` | The pass ran — **including with zero findings** |
 | `partial` | Ran, but coverage was materially incomplete (say so in `summary`) |
 | `blocked` | Could not run: log unreadable, rollups failing, fleet unresolvable |
-| `needs_input` | A finding needs a human decision before the next pass is useful |
+| `needs-input` | A finding needs a human decision before the next pass is useful |
 
 ## Do not
 

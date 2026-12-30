@@ -8,6 +8,8 @@ created: 2026-10-16
 
 # Launch and supervise a scoped Codex worker in a mixed fleet
 
+> **Status, audited 2026-12-22: PENDING.** No Codex execution adapter exists; `config validate` still refuses `agent_cli: codex` ([#2149](https://github.com/Claudfather/Claudlobby/issues/2149)). The prerequisite this plan calls draft, Half B [#2360](https://github.com/Claudfather/Claudlobby/pull/2360), was closed unmerged on 2026-11-27. Its redo, [#3466](https://github.com/Claudfather/Claudlobby/pull/3466) and [#3468](https://github.com/Claudfather/Claudlobby/pull/3468), is still draft.
+
 ## Summary
 
 Implement [Claudlobby#2149](https://github.com/Claudfather/Claudlobby/issues/2149) as a bounded execution adapter: one Codex worker receives canonical assignments from a Claude coordinator, accepts and reports through the existing CLI, survives its own restart, and appears with correct session joins in the Plane and clauDNA store. The first Codex worker has **no native channel, Remote Control, coordinator role or unmeasured MCP equipment**. The Claude coordinator retains its declared human channel and relays the worker's recorded results. This is an explicit supported topology, not a claim that Codex implements Claude's channels.

@@ -82,7 +82,7 @@ class Resolution(NamedTuple):
     name: str
     value: str
     tier: str  #: winning tier — the most specific one that ASSIGNED the key
-    path: Path | None  #: the file that won
+    path: Path | None  #: the `.env` file that won; None for what fleet.yaml gives a bot itself
     #: EVERY assignment, in cascade order, as (tier, has_a_value). The boolean
     #: rather than the value: this record is printed by the register and passed
     #: around, and a secret that never enters the structure cannot leak out of
@@ -137,7 +137,7 @@ def resolver_path(paths: Paths) -> Path:
 
 
 def read_tiers(
-    paths: Paths, bot_name: str | None = None, fleet_name: str | None = None
+    paths: Paths, bot_name: str | None = None, fleet_name: str | None = None, timeout: float | None = None
 ) -> list[EnvTier]:
     """The four tiers in runtime sourcing order, least specific first.
 
@@ -185,7 +185,7 @@ def read_tiers(
             capture_output=True,
             text=True,
             env=env,
-            timeout=_RESOLVER_TIMEOUT_S,
+            timeout=_RESOLVER_TIMEOUT_S if timeout is None else timeout,
             check=False,
         )
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
@@ -220,15 +220,26 @@ def _fleet_name_for(paths: Paths) -> str:
     return paths.fleet_name or ""
 
 
+class Cascade(dict):
+    """What `cascade` returns: each name's `Resolution`, and ``files``, every
+    level file there is, one that sets no name or cannot be read included.
+    ``levels`` is what the four levels alone give, where fleet.yaml's own
+    values are on top of them (`with_fleet_yaml`)."""
+
+    files: tuple[Path, ...] = ()
+    levels: dict | None = None
+
+
 def cascade(tiers: list[EnvTier]) -> dict[str, Resolution]:
     """Merge the tiers the way the shell does: later assignment wins.
 
     Empty values are assignments and they win. See the module docstring.
     """
-    winner: dict[str, Resolution] = {}
+    winner = Cascade()
     for tier in tiers:
         if not tier.exists or tier.path is None:
             continue
+        winner.files += (tier.path,)
         try:
             parsed = dotenv.read(tier.path)
         except (OSError, UnicodeDecodeError):
@@ -250,10 +261,53 @@ def cascade(tiers: list[EnvTier]) -> dict[str, Resolution]:
 
 
 def resolve(
-    paths: Paths, bot_name: str | None = None, fleet_name: str | None = None
+    paths: Paths, bot_name: str | None = None, fleet_name: str | None = None, timeout: float | None = None
 ) -> dict[str, Resolution]:
-    """Every var the runtime would see for *bot_name*, and where it came from."""
-    return cascade(read_tiers(paths, bot_name=bot_name, fleet_name=fleet_name))
+    """Every var the runtime would see for *bot_name*, and where it came from. *timeout* is the resolver's limit
+    in seconds, for a reader that cannot wait the usual one."""
+    limit = {} if timeout is None else {"timeout": timeout}
+    return cascade(read_tiers(paths, bot_name=bot_name, fleet_name=fleet_name, **limit))
+
+
+#: The two parts of a bot in fleet.yaml that give it a value. They stand where
+#: a level's name does in a `Resolution`, and are no level.
+YAML_ENV, YAML_FILE = "env", "secret_files"
+IN_FLEET_YAML = (YAML_ENV, YAML_FILE)
+
+
+def with_fleet_yaml(levels: dict, bot_name: str, bot, paths: Paths) -> Cascade:
+    """``levels`` with what fleet.yaml gives the bot itself on top.
+
+    The composer writes `env:` and then `secret_files:` into `bot.conf`, which
+    the session reads after every level, so they win in that order, an empty
+    value too. `secret_files:` gives the path of a file in the fleet's folder,
+    and one in `env:` can begin with a folder of this installation.
+    """
+    from .path_audit import _anchor_values, _resolve_anchor_tokens, is_safe_anchored_path
+
+    found = Cascade(levels)
+    found.files, found.levels = getattr(levels, "files", ()), levels
+
+    def given(value: object) -> str:
+        # As written, but for the one form bot.conf leaves for the shell to read. Nothing written is no text.
+        text = "" if value is None else str(value)
+        return _resolve_anchor_tokens(text, _anchor_values(bot, paths)) if is_safe_anchored_path(text) else text
+
+    own = [(name, YAML_ENV, given(value)) for name, value in (getattr(bot, "env", None) or {}).items()]
+    own += [(name, YAML_FILE, str(paths.fleet_config_dir / value) if value else "")  # no path is no file
+            for name, value in (getattr(bot, "secret_files", None) or {}).items()]
+    for name, part, value in own:
+        before = getattr(found.get(name), "assignments", ())
+        found[name] = Resolution(name, value, part, None, (*before, (part, bool(value))))
+    return found
+
+
+def place(tier: str, bot_name: str, manifest: object = "fleet.yaml") -> str:
+    """Where a value of the bot's comes from, in words, by its `Resolution.tier`. ``manifest`` is how to call the
+    fleet's file, whose `defaults:` can give a bot its `secret_files:` and never its `env:`."""
+    if tier in IN_FLEET_YAML:
+        return f"{tier}: of {bot_name}{', or of defaults:,' if tier == YAML_FILE else ''} in {manifest}"
+    return f"bot {bot_name}" if tier == "bot" else tier
 
 
 def resolves_to(cascade: dict[str, "Resolution"], flag: str, value: str) -> bool:

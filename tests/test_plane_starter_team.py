@@ -43,6 +43,19 @@ def _variant(tmp_path, package, edit):
     return replace(package, seeds=seeds)
 
 
+def _retold(tmp_path, package, *cuts):
+    """A package whose project-team rules lack the given words."""
+    library = tmp_path / "library"
+    shutil.copytree(package.library, library)
+    path = library / "expertise/project-team.md"
+    text = path.read_text()
+    for words, instead in cuts:
+        assert words in text, words
+        text = text.replace(words, instead)
+    path.write_text(text)
+    return replace(package, library=library)
+
+
 def _listing(*folders):
     out = []
     for folder in folders:
@@ -91,11 +104,10 @@ def test_a_line_whose_rule_no_longer_holds_is_not_shown(world, tmp_path):
     root, package, _ = world
 
     def without(body):
-        body["mission"] = body["mission"].replace("after the owner approves that exact merge", "after a wait")
-        body["mission"] = body["mission"].replace("install the project's dependencies, run its tests and build, ", "")
-        body["mission"] = body["mission"].replace("Commit each change separately. ", "")
         body["defaults"]["guardrails"].remove("task-scoped-effects")
         body["defaults"]["tool_permissions"]["deny"] = ["WebFetch"]
+    package = _retold(tmp_path, package, ("after the owner approves that exact merge", "after a wait"),
+                      ("run its tests and build", "look at it"), ("Commit each change separately. ", ""))
     team = starter.starter_team(root, _variant(tmp_path, package, without))
     assert team["asks_first"] == ["sending a message to anyone outside the team"]
     assert "Saves each change separately." not in team["can"]
@@ -168,7 +180,7 @@ def test_the_computer_runs_team_and_the_guides_never_show_each_others_lines(worl
 
 def test_every_rule_names_a_real_part_and_a_known_kind(world):
     root, package, _ = world
-    kinds = {"guardrail", "mission", "not_denied", "allowed"}
+    kinds = {"guardrail", "told", "mission", "not_denied", "allowed"}
     for _, rules in (*team_words.CAN, *team_words.ASKS_FIRST,
                      *[line for _, lines in team_words.ROLES.values() for line in lines]):
         for kind, value in rules:
@@ -199,9 +211,9 @@ def test_instructions_are_the_composed_text_of_a_team_with_no_goal(world, bot):
     assert answer["revision"] == starter.starter_team(root, package)["revision"]
     first = next(line for line in answer["text"].splitlines() if line.startswith("# "))
     assert first.startswith(f"# {bot} —")
-    # What a start from the workspace writes: no goal in the mission, which is the template's own.
-    assert "Approved goal:" not in answer["text"] and "{{" not in answer["text"]
-    assert "Work on the human owner's requests in the team's git project." in answer["text"]
+    # What a start from the workspace writes: no goal, so no team mission; the lead's rules only for the lead.
+    assert "## Fleet Mission" not in answer["text"] and "{{" not in answer["text"]
+    assert ("## The lead's rules" in answer["text"]) == (bot == "lead")
     # Composed over the new project the team start would make (the lead's projects table names it); the
     # page never shows the account name.
     assert ("| first-project |" in answer["text"]) == (bot == "lead")
@@ -321,18 +333,18 @@ def test_the_first_team_is_a_new_project_and_the_guide_keeps_its_own_source(worl
     assert "project" not in team_file["bots"]["lead"].get("mounts", {})
 
 
-def test_a_team_with_no_goal_keeps_the_template_mission_and_its_always_on_lines(world):
-    """A start with no goal writes no "Approved goal:" prefix: the mission is the template's, word for word, so its
-    working rules and every line the card shows from them stay; only the lead's first prompt asks for a goal."""
+def test_the_mission_is_the_goal_or_nothing_and_the_card_reads_the_same(world):
+    """The working rules are in the library, so a goal is the whole mission and no goal means none; every other line
+    of the card is the same either way; only the lead's first prompt asks for a goal."""
     from claudlobby.commands.setup import OPENING_RULE, TEAM_KICKOFF
     root, package, _ = world
     content = starter.compose(None, package, "first-project")
     body = yaml.safe_load(content)["fleet"]
     template = yaml.safe_load((package.seeds / "examples/teams/project-team/fleet.yaml").read_bytes())["fleet"]
-    assert body["mission"] == template["mission"] and starter.goalless(content, package)
-    assert starter.written_goal(content, package) is None
+    assert "mission" not in template and "mission" not in body and starter.written_goal(content) is None
+    for goal in ("Build a site.", "x" * 2000, "Sell \"bread\": 50% more # today"):
+        assert starter.written_goal(starter.compose(goal, package, "first-project")) == goal
     with_goal = starter.compose("Build a site.", package, "first-project")
-    assert starter.written_goal(with_goal, package) == "Build a site." and not starter.goalless(with_goal, package)
     team, goal_team = starter.composed_team(root, package, content), starter.composed_team(root, package, with_goal)
     # The card says the one thing this team does more: its lead messages the person first.
     first = "Your lead sends you one first message, asking what to work on."
@@ -348,8 +360,10 @@ def test_a_team_with_no_goal_keeps_the_template_mission_and_its_always_on_lines(
     assert OPENING_RULE in lead["tool_permissions"]["allow"]
     assert OPENING_RULE == "Bash(claudlobby --json message open --text *)", "the text form only: no file"
     assert TEAM_KICKOFF.isascii() and "{" not in TEAM_KICKOFF and "`" not in TEAM_KICKOFF and "$" not in TEAM_KICKOFF
-    # Single quotes keep the shell from substituting; an apostrophe inside would end them, so none is asked for.
-    assert "in single quotes, with no apostrophes or quote marks inside it" in TEAM_KICKOFF
+    # Single quotes keep the shell from substituting. An apostrophe inside is written as the lead's skill shows, not dropped.
+    assert "in single quotes. Write an apostrophe inside it the way /fleet-ops shows, and leave none out." in TEAM_KICKOFF
+    shown = (package.library / "skills/fleet-ops/SKILL.md").read_text(encoding="utf-8")
+    assert "A literal apostrophe can be written" in shown and r"'\''" in shown
     assert "opening_format" in TEAM_KICKOFF and "once more" in TEAM_KICKOFF
     for bot in ("engineer", "reviewer"):
         assert body["bots"][bot]["startup_prompt"] == template["bots"][bot]["startup_prompt"]
@@ -370,7 +384,8 @@ def test_only_the_workspace_start_may_leave_the_goal_out(world):
 
 def test_todays_guide_team_file_is_byte_identical_to_before(world):
     """The nine-card typed guide's team: the local-project template over its one project folder, as it composed
-    before the first team became a git project (tests/fixtures/guide-team-golden.yaml, the home written {home})."""
+    before the first team became a git project (tests/fixtures/guide-team-golden.yaml, the home written {home}).
+    One line was added on purpose since: ``account_connectors: false``, which every shipped team file has."""
     from claudlobby.commands.owner_setup_consent import BROWSER_FAMILY, PROVIDER_PROFILE
     root, package, home = world
     source = starter.guide_team_source()
@@ -379,3 +394,12 @@ def test_todays_guide_team_file_is_byte_identical_to_before(world):
                                 account_directory=str(home / BROWSER_FAMILY / PROVIDER_PROFILE), package=package)
     golden = (Path(__file__).parent / "fixtures/guide-team-golden.yaml").read_text()
     assert content.decode().replace(str(home), "{home}") == golden
+
+
+def test_a_goal_that_quotes_a_rule_never_adds_a_line(world, tmp_path):
+    root, package, _ = world
+    package = _retold(tmp_path, package, ("Commit each change separately. ", ""))
+    quoting = starter.compose("Commit each change separately. Use local version control.", package, "first-project")
+    team = starter.composed_team(root, package, quoting)
+    assert "Saves each change separately." not in team["can"]
+    assert "Keep its work in git, on its own branches." not in team["can"]

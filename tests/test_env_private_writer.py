@@ -115,7 +115,7 @@ def test_folder_sync_failure_after_rename_warns_and_keeps_new_file(tmp_path, mon
     assert stat.S_IMODE(env.stat().st_mode) == 0o600
     assert [p.name for p in tmp_path.iterdir()] == [".env"]
     warnings = [r for r in caplog.records if r.name == "claudlobby.dotenv" and r.levelno == logging.WARNING]
-    assert len(warnings) == 1 and str(env) in warnings[0].getMessage()
+    assert [r.getMessage() for r in warnings] == [".env: written, but its folder could not be synced: folder sync failed"]
 
 
 def test_folder_sync_failure_after_create_only_link_warns_and_keeps_config(tmp_path, monkeypatch, caplog):
@@ -144,7 +144,7 @@ def test_folder_sync_failure_after_create_only_link_warns_and_keeps_config(tmp_p
     assert stat.S_IMODE(destination.stat().st_mode) == 0o600
     assert list(tmp_path.iterdir()) == [destination]
     warnings = [r for r in caplog.records if r.name == "claudlobby.dotenv" and r.levelno == logging.WARNING]
-    assert len(warnings) == 1 and str(destination) in warnings[0].getMessage()
+    assert [r.getMessage() for r in warnings] == ["fleet.yaml: written, but its folder could not be synced: folder sync failed"]
 
 
 def _stub():
@@ -159,6 +159,17 @@ def test_scaffold_writes_private_from_first_byte(tmp_path, monkeypatch):
     assert stat.S_IMODE(env.stat().st_mode) == 0o600
     _assert_private_temp(events, env)
     assert "export NEW_VAR=" in env.read_text()
+
+
+@pytest.mark.parametrize("stub", ["export NEW_VAR=", "export NEW_VAR=''"], ids=["bare", "written"])
+def test_scaffold_writes_an_empty_line_and_comments_it_out_once_a_higher_level_has_a_value(tmp_path, stub):
+    env = tmp_path / ".env"
+    _scaffold_env_merge(env, "# header", _stub())
+    assert env.read_text().splitlines()[-1] == "export NEW_VAR=''"
+    env.write_bytes(b"NAME=caf\xe9\r\n" + stub.encode() + b"\n")  # not UTF-8
+    _scaffold_env_merge(env, "# header", _stub(), provided_upstream=frozenset({"NEW_VAR"}))
+    first, second = env.read_bytes().splitlines(keepends=True)
+    assert first == b"NAME=caf\xe9\r\n" and second.startswith(b"# " + stub.encode() + b"   # already set")
 
 
 def test_scaffold_preserves_existing_key(tmp_path):
@@ -180,7 +191,7 @@ def test_scaffold_up_to_date_file_keeps_owner_bits(tmp_path, before, after):
     _scaffold_env_merge(env, "# header", _stub())
     assert env.read_text() == "export NEW_VAR=set\n"
     assert stat.S_IMODE(env.stat().st_mode) == after
-    assert [p.name for p in tmp_path.iterdir()] == [".env"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == [".env", ".env.lock"]
 
 
 def test_scaffold_refuses_symlink_and_directory(tmp_path):
@@ -209,7 +220,7 @@ def test_scaffold_failed_write_leaves_old_file_whole(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         _scaffold_env_merge(env, "# header", _stub())
     assert env.read_text() == "export EXISTING=secret\n"
-    assert [p.name for p in tmp_path.iterdir()] == [".env"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == [".env", ".env.lock"]
 
 
 def test_scaffold_files_refuse_before_any_write(tmp_path, monkeypatch):

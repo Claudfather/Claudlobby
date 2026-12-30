@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import datetime, timezone
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import re
 import sqlite3
+import time
 
-from .plane.ids import mint_msg_id
+from .paths import load_lib_module
+from .plane.ids import ID_PATTERNS, mint_msg_id
+from .plane.queries import DELIVERY_STATUS_SQL, ESCALATION_IGNORED
 from .request_facts import reconcile_facts
 from .request_queries import RequestQueryError, read_request
 from .request_receipts import MessageRouteBinding, ReceiptConflict, locked_request, semantic_digest
@@ -14,16 +19,33 @@ from .task_defaults import DEFAULT_MAX_AGE_H, DEFAULT_REPEAT_H
 from .task_operations import (TaskConflictError, TaskOperationContext, TaskOperationUnavailableError,
                               TaskRecordingError, _existing, _identities, _prepare, _provenance,
                               _provenance_alias, _raw, _reader, _replayed, _worker, _own_fleet)
-from .task_queries import task_escalations_from_snapshot
-from .task_state import Task, TaskIssue, read_tasks
+from .task_questions import waiting_questions
+from .task_state import TASK_EMITTER, Task, TaskIssue, read_tasks
 
 
 MAX_ROWS = 8
+#: A digest prints the IDs of this many reports and counts the others.
+REPORTS_SHOWN = 5
+#: The receipt of a report's notice may still be on its way for this long, so a younger report waits for a later round.
+REPORT_SETTLES_S = 15 * 60
+#: One round looks through the queues for receipts for this long at most. A report it did not get to is named.
+_QUEUE_BUDGET_S = 5.0
 REF_PREFIX = "task-recheck:"
-# The openings of a recheck's recorded bodies. The Plane reads them to show a recheck as an
-# event line, never as a message from a person (plane/ui/workspace-display.js recheckLine).
+# The openings of a recheck's recorded bodies. A screen knows a recheck by them and shows it as
+# an event line, never as a message from a person, so changing one means changing the website too.
 DIGEST_OPENING = "[Claudlobby task recheck] "
 BOOKKEEPING_OPENING = "Bookkeeping ask in digest "
+
+
+def digest_message_id(msg_id: str, body: str) -> str | None:
+    """The one message of a recheck that is sent: the digest itself, or the one a bookkeeping ask names (`recheck`
+    writes both bodies). None for any other body."""
+    if body.startswith(DIGEST_OPENING):
+        return msg_id
+    if not body.startswith(BOOKKEEPING_OPENING):
+        return None
+    named = body.removeprefix(BOOKKEEPING_OPENING).partition(": ")[0]
+    return named if re.fullmatch(ID_PATTERNS["msg"], named) else None
 
 
 class RecheckUnresolved(TaskOperationUnavailableError):
@@ -43,6 +65,14 @@ class RecheckSelection:
     issues: tuple[TaskIssue, ...]
     uncertain_request_ids: tuple[str, ...] = ()
     standing_task_ids: tuple[str, ...] = ()
+    #: By task ID, the questions still open on a task that went on after the last of them was asked, oldest first.
+    open_questions: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    #: The reports to the manager whose notice has no receipt, oldest first, and how many of them only wait for the
+    #: repeat window of a digest that named them and has no receipt either.
+    reports: tuple[str, ...] = ()
+    reports_held: int = 0
+    #: The moment the reports were chosen at. The digest is recorded with it, and the next round starts from there.
+    chosen_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -82,7 +112,11 @@ def _ref(task: Task, request_id: str) -> str:
 
 def _latest_asks(conn: sqlite3.Connection, fleet_uid: str,
                  tasks: list[Task]) -> dict[tuple[str, str | None], tuple[str, str]]:
-    """One bounded Plane lookup per task-ID chunk, never one query per task."""
+    """One bounded Plane lookup per task-ID chunk, never one query per task.
+
+    It names the index of the tasks' own messages. Left to choose, SQLite went through
+    all messages of the fleet: what it knows of the record's size can be missing, or be
+    the size of its first few rows."""
     latest = {}
     ids = [task.task_id for task in tasks]
     for start in range(0, len(ids), 300):
@@ -92,7 +126,7 @@ def _latest_asks(conn: sqlite3.Connection, fleet_uid: str,
             "SELECT work_item_id, assignment_id, source_ref, occurred_at FROM ("
             "SELECT work_item_id, assignment_id, source_ref, occurred_at,"
             " ROW_NUMBER() OVER (PARTITION BY work_item_id, assignment_id"
-            " ORDER BY ingest_seq DESC) AS rank FROM communications"
+            " ORDER BY ingest_seq DESC) AS rank FROM communications INDEXED BY idx_intents_work_item"
             " WHERE fleet_uid=? AND emitter=? AND source_ref LIKE 'task-recheck:%'"
             f" AND work_item_id IN ({slots})) WHERE rank=1",
             (fleet_uid, "claudlobby.tasks.v1", *chunk),
@@ -144,19 +178,58 @@ def _person_assigners(conn: sqlite3.Connection, fleet_uid: str, tasks: list[Task
     return people
 
 
+def _digest_end(conn: sqlite3.Connection, root, fleet_uid: str, request_id: str) -> str:
+    """How the send of this request's digest ended: submitted, failed or unknown."""
+    try:
+        prior = read_request(root, fleet_uid, request_id)
+    except RequestQueryError:
+        return "unknown"
+    if (prior.operation != "task.recheck" or not prior.transmissions
+            or not prior.stages or prior.stages[0].proof is None
+            or prior.stages[0].proof.status != "committed"):
+        return "unknown"
+    observation = prior.transmissions[-1].transport
+    status = observation.status if observation else "unknown"
+    if status == "unknown" and prior.message_id is not None and _arrived(conn, prior.message_id):
+        # Nobody saw this digest go in: its receipt tells, where there is one.
+        return "submitted"
+    return status
+
+
+def _arrived(conn: sqlite3.Connection, message_id: str) -> bool:
+    told = conn.execute(DELIVERY_STATUS_SQL.format(ph="?"), (message_id,)).fetchone()
+    return told is not None and told[3] == "delivered"
+
+
+def _went_on(task: Task, question_id: str) -> bool:
+    """Whether anything was recorded on the task after this question, other than a question."""
+    asked = next(event.ingest_seq for event in task.history if event.event_id == question_id)
+    return any(event.ingest_seq > asked and event.event not in (*ESCALATION_IGNORED, "escalated")
+               for event in task.history)
+
+
 def select(conn: sqlite3.Connection, *, root, fleet_uid: str, now: datetime,
            max_age_h: float = DEFAULT_MAX_AGE_H,
            repeat_h: float = DEFAULT_REPEAT_H,
            bot_uids: frozenset[str] | None = None) -> RecheckSelection:
     """One reducer snapshot; committed asks debounce by task and current link.
     With the fleet's bound `bot_uids`, a person's deadline-less assignment is a
-    disclosed standing goal rather than a due row (#2011)."""
+    disclosed standing goal rather than a due row (#2011). A task that waits for a
+    person's answer is left alone, unless something was recorded on it since: the
+    answer may have come another way, so the row names its open questions.
+    A digest has room for `MAX_ROWS`, so the tasks take turns (#4143): first those not
+    asked about yet for their current assignment, then the one whose last ask is the
+    longest ago, and by admission where that says nothing."""
     if max_age_h < 0 or repeat_h < 0:
         raise ValueError("recheck windows must be nonnegative")
     snapshot = read_tasks(conn, fleet_uid=fleet_uid)
     if any(issue.blocking for issue in snapshot.issues):
         raise RecheckUnresolved(snapshot.issues)
-    escalated = {row.task_id for row in task_escalations_from_snapshot(snapshot).items}
+    asked: dict[str, tuple[str, ...]] = {}
+    for row in waiting_questions(conn, snapshot, root=root)[0]:
+        asked[row.task_id] = (*asked.get(row.task_id, ()), row.event_id)
+    went_on = {task_id: ids for task_id, ids in asked.items() if _went_on(snapshot.get(task_id), ids[-1])}
+    escalated = asked.keys() - went_on.keys()
     ordered = [task for task in sorted(snapshot.tasks, key=lambda item: (item.ingest_seq, item.task_id))
                if task.open]
     people = (_person_assigners(conn, fleet_uid, ordered, bot_uids)
@@ -182,26 +255,19 @@ def select(conn: sqlite3.Connection, *, root, fleet_uid: str, now: datetime,
         ask = asks.get((task.task_id, task.current_assignment.assignment_id
                         if task.current_assignment else None))
         request_id = ask[0][len(prefix):] if ask and ask[0].startswith(prefix) else None
+        at = None
         if request_id is not None:
             if request_id not in receipts:
-                try:
-                    prior = read_request(root, fleet_uid, request_id)
-                    if (prior.operation != "task.recheck" or not prior.transmissions
-                            or not prior.stages or prior.stages[0].proof is None
-                            or prior.stages[0].proof.status != "committed"):
-                        receipts[request_id] = "unknown"
-                    else:
-                        observation = prior.transmissions[-1].transport
-                        receipts[request_id] = observation.status if observation else "unknown"
-                except RequestQueryError:
-                    receipts[request_id] = "unknown"
+                receipts[request_id] = _digest_end(conn, root, fleet_uid, request_id)
             status = receipts[request_id]
             if status == "unknown":
                 uncertain += 1
                 uncertain_requests.add(request_id)
                 continue
+            # A failed ask may be repeated at once, but it counts for the turn: at the front again,
+            # eight tasks whose send always fails would hold up all the others.
+            at = _instant(ask[1])
             if status != "failed":
-                at = _instant(ask[1])
                 if at is None:
                     uncertain += 1
                     uncertain_requests.add(request_id)
@@ -209,10 +275,80 @@ def select(conn: sqlite3.Connection, *, root, fleet_uid: str, now: datetime,
                 if (now - at).total_seconds() < repeat_h * 3600:
                     held += 1
                     continue
-        eligible.append(task)
-    return RecheckSelection(tuple(eligible[:MAX_ROWS]), held, uncertain, waiting,
+        eligible.append((at, task))
+    eligible.sort(key=lambda row: (row[0] is not None, row[0]))
+    return RecheckSelection(tuple(task for _, task in eligible[:MAX_ROWS]), held, uncertain, waiting,
                             max(0, len(eligible) - MAX_ROWS), snapshot.issues,
-                            tuple(sorted(uncertain_requests)), standing)
+                            tuple(sorted(uncertain_requests)), standing, went_on)
+
+
+def _reports(conn: sqlite3.Connection, readers, *, root, fleet_uid: str, fleet: str, manager: str,
+             manager_uid: str, now: datetime, repeat_h: float) -> tuple[tuple[str, ...], bool]:
+    """The reports to the manager that nothing shows it has seen (#2842), oldest first, and whether one of them is a
+    reason to send a digest now. Which reports count is the check-in beat's own rule (`reports_without_receipt`).
+
+    Each is named, or past the fifth only counted, until a digest that did so has arrived, by that digest's own
+    receipt; after that it is neither, so nothing else has to be recorded. A digest takes the reports from before its
+    settling line, its time less `REPORT_SETTLES_S`; the next one starts at that line, so a report that was too young
+    for the one is in the other. A digest that was refused changes nothing. One that may have gone in, and has no
+    receipt, holds its reports back for the repeat window; a digest that goes out anyway takes them too, or its own
+    receipt would end their wait."""
+    settles = timedelta(seconds=REPORT_SETTLES_S)
+    arrived = maybe = None
+    ends = {}
+    # Newest first, and no further than the first that arrived. Each digest's asks are rows of their own here, and none
+    # but the digest itself can have a receipt.
+    for message_id, source_ref, occurred_at in conn.execute(
+            "SELECT msg_id, source_ref, occurred_at FROM communications INDEXED BY idx_intents_fleet_seq"
+            " WHERE fleet_uid=? AND emitter=? AND recipient_uid=? AND source_ref LIKE 'task-recheck:%'"
+            " ORDER BY ingest_seq DESC", (fleet_uid, TASK_EMITTER, manager_uid)):
+        at = _instant(occurred_at)
+        if at is None:
+            continue
+        if _arrived(conn, message_id):
+            arrived = at
+            break
+        if maybe is None and (now - at).total_seconds() < repeat_h * 3600:
+            request_id = source_ref.rpartition(":")[2]
+            if request_id not in ends:
+                ends[request_id] = _digest_end(conn, root, fleet_uid, request_id)
+            if ends[request_id] != "failed":
+                maybe = at
+    since = (arrived - settles).isoformat() if arrived else None
+    found, _ = readers.reports_without_receipt(conn, fleet, manager, since=since, before=(now - settles).isoformat())
+    if not found:
+        return (), False
+    from .message_queries import queued_transmission_proof
+
+    deadline = time.monotonic() + _QUEUE_BUDGET_S
+    found = [(message_id, _instant(at)) for message_id, at in found
+             if queued_transmission_proof(root, message_id, deadline=deadline,
+                                          states=frozenset({"received"})).state != "pending"]
+    return (tuple(message_id for message_id, _ in found),
+            any(maybe is None or at >= maybe - settles for _, at in found))
+
+
+def sweep(conn: sqlite3.Connection, *, root, fleet_uid: str, fleet: str, manager: str, manager_uid: str, now: datetime,
+          max_age_h: float, repeat_h: float, bot_uids: frozenset[str]) -> RecheckSelection:
+    """What one round has to say to the manager: the tasks to ask about, and the reports it may not know of. The
+    reports are a reason for a digest of their own, except those that only wait for the repeat window."""
+    selection = select(conn, root=root, fleet_uid=fleet_uid, now=now, max_age_h=max_age_h, repeat_h=repeat_h,
+                       bot_uids=bot_uids)
+    # A look of its own, after the tasks: as the time of their asks it leaves each its whole repeat window.
+    chosen_at = datetime.now(timezone.utc)
+    # The reader beside this very code: it decodes reports with the package it sits in, and refuses any other.
+    readers = load_lib_module(Path(__file__).resolve().with_name("_runtime_scripts"), "plane-readers.py")
+    if readers is None:
+        raise TaskOperationUnavailableError("the Plane report reader is unavailable")
+    try:
+        reports, due = _reports(conn, readers, root=root, fleet_uid=fleet_uid, fleet=fleet, manager=manager,
+                                manager_uid=manager_uid, now=chosen_at, repeat_h=repeat_h)
+    except readers.PlaneUnreachable as exc:
+        # No digest goes out then: one that arrived without its reports would end their wait.
+        raise TaskOperationUnavailableError("the Plane's reports cannot be read") from exc
+    if selection.rows or due:
+        return replace(selection, reports=reports, chosen_at=chosen_at)
+    return replace(selection, reports_held=len(reports), chosen_at=chosen_at)
 
 
 def _clip(value: str, length: int = 80) -> str:
@@ -227,14 +363,32 @@ def digest(selection: RecheckSelection, *, fleet: str, manager: str,
         assignment = task.current_assignment
         detail = f"assignment {assignment.assignment_id}, worker {assignment.assignee_uid}" if assignment else "queued, unassigned"
         deadline = f", deadline {assignment.expected_by}" if assignment and assignment.expected_by else ""
-        lines.append(f"task {task.task_id} ({_clip(task.title)}; {detail}{deadline})")
+        questions = selection.open_questions.get(task.task_id, ())
+        still = (f"; question {questions[0]} and {len(questions) - 1} more are still open:"
+                 " take back those you have the answer to" if len(questions) > 1 else
+                 f"; question {questions[0]} is still open: take it back if you have the answer" if questions else "")
+        lines.append(f"task {task.task_id} ({_clip(task.title)}; {detail}{deadline}{still})")
     note = f"; {selection.overflow} more due" if selection.overflow else ""
     waiting = f"; {selection.waiting} escalated and waiting on the human" if selection.waiting else ""
+    if selection.reports and not lines:
+        return (f"{DIGEST_OPENING}{fleet}: no task to ask about this time for current manager {manager};"
+                f" requested by {by}{waiting}." + _reports_sentence(selection.reports))
     return (f"{DIGEST_OPENING}{fleet}: {len(lines)} open task(s) past deadline or "
             f"older than {max_age_h:g}h for current manager {manager}; requested by {by}. "
             + "; ".join(lines) + note + waiting + ". For each, use its canonical task ID "
             "with claudlobby task show TASK_ID, then record a decision or progress. "
-            "An untouched task returns on a later sweep.")
+            "An untouched task returns on a later sweep." + _reports_sentence(selection.reports))
+
+
+def _reports_sentence(reports: tuple[str, ...]) -> str:
+    """The end of a digest: how many reports, the oldest IDs, and the one command that lists them. Never their words."""
+    if not reports:
+        return ""
+    from .brief import REPORTS_LIST_COMMAND
+
+    more = f" and {len(reports) - REPORTS_SHOWN} more" if len(reports) > REPORTS_SHOWN else ""
+    return (f" {len(reports)} report(s) to this manager have no proof that their notice arrived:"
+            f" {', '.join(reports[:REPORTS_SHOWN])}{more}. List them with {REPORTS_LIST_COMMAND}.")
 
 
 def _frozen_task_ids(conn: sqlite3.Connection, receipt) -> tuple[str, ...]:
@@ -248,7 +402,8 @@ def _frozen_task_ids(conn: sqlite3.Connection, receipt) -> tuple[str, ...]:
                         (receipt.intent.fleet_uid, "claudlobby.tasks.v1", *ids)).fetchall()
     if len(rows) != len(ids):
         raise ReceiptConflict("frozen recheck rows differ from recorded asks")
-    return tuple(row[0] for row in rows)
+    # A digest for reports alone is recorded without a task.
+    return tuple(row[0] for row in rows if row[0] is not None)
 
 
 def recheck(ctx: TaskOperationContext, request_id: str, *, route, max_age_h: float,
@@ -291,12 +446,13 @@ def recheck(ctx: TaskOperationContext, request_id: str, *, route, max_age_h: flo
                                              _frozen_task_ids(conn, previous), previous.intent.message_id,
                                              previous.intent.recipient_uid, None, True)
                     conn.execute("BEGIN")
-                    selection = select(conn, root=ctx.root, fleet_uid=ctx.fleet_uid,
-                                       now=datetime.now(timezone.utc), max_age_h=max_age_h,
-                                       repeat_h=repeat_h,
-                                       bot_uids=frozenset(bot.uid for bot in ctx.bots.values()))
+                    selection = sweep(conn, root=ctx.root, fleet_uid=ctx.fleet_uid,
+                                      fleet=ctx.context.fleet.name, manager=ctx.context.fleet.manager,
+                                      manager_uid=manager.uid, now=datetime.now(timezone.utc),
+                                      max_age_h=max_age_h, repeat_h=repeat_h,
+                                      bot_uids=frozenset(bot.uid for bot in ctx.bots.values()))
                     conn.rollback()  # Proof reads after emit must see the newly committed facts.
-                    if not selection.rows:
+                    if not selection.rows and not selection.reports:
                         provenance = _provenance(ctx, conn, by)
                         _identities(ctx, conn, (ctx.caller, provenance))
                         raw = _raw(ctx, request_id, "system", {
@@ -339,6 +495,18 @@ def recheck(ctx: TaskOperationContext, request_id: str, *, route, max_age_h: flo
                             fact_index=index)
                         raw["source_ref"] = _ref(task, request_id)
                         raws.append(raw)
+                    if not raws:
+                        raw = _raw(ctx, request_id, "communication", dict(
+                            msg_id=primary_id, sender=ctx.caller.alias, recipient=manager.alias,
+                            recipient_raw=ctx.context.fleet.manager, message_class="task_request",
+                            command_type="query", body=body), None)
+                        raw["source_ref"] = f"{REF_PREFIX}reports:{request_id}"
+                        raws.append(raw)
+                    # The next round starts at this digest's settling line, so the digest carries the moment its reports
+                    # were chosen at, not a later look at the clock. Tasks take their turns by their asks' times, so
+                    # each ask is a microsecond after the one before it.
+                    for place, raw in enumerate(raws):
+                        raw["occurred_at"] = (selection.chosen_at + timedelta(microseconds=place)).isoformat()
                     raws.append(_raw(ctx, request_id, "system", {
                         "event": "task_recheck", "subject_kind": "actor",
                         "subject_uid": provenance.uid, "subject_alias": provenance.alias},

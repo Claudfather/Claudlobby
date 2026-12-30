@@ -51,6 +51,13 @@ def register_subparsers(sub, argv=()) -> None:
 
     from . import lazy
 
+    update = sub.add_parser(
+        "update", allow_abbrev=False, help="Update local software and keep published settings",
+        description="Run the installed launcher on this computer to update software. "
+                    "Pending settings stay on disk. Use claudlobby config apply to review them.")
+    update.add_argument("--json", action="store_true", help="Print one result object")
+    update.set_defaults(func=lazy(".releases"), public_command="update")
+
     canary = sub.add_parser("canary", help="Run isolated offline runtime fixtures")
     actions = canary.add_subparsers(dest="canary_action", required=True)
     for action, help_text in (("up", "Create a new two-bot fixture with its own recorder"),
@@ -121,18 +128,23 @@ def register_subparsers(sub, argv=()) -> None:
     register_orientation_subparsers(sub)
     from ._library_parsers import register_library_subparsers
     register_library_subparsers(sub)
+    from ._connector_parsers import register_connector_subparsers
+    register_connector_subparsers(sub)
 
     pb = sub.add_parser(
         "brief",
         help="Read a bot's active fleet mission, canonical work, workstreams, reports and alerts",
     )
     pb.add_argument("--bot", help="Read this active-fleet bot's view (defaults to caller or fleet manager)")
-    pb.add_argument("--json", action="store_true", help="One schema-1 result containing a schema-2 brief")
+    pb.add_argument("--json", action="store_true", help="One schema-1 result containing a schema-3 brief")
     pb.add_argument("--usage-since", metavar="DURATION",
                     help="Include bounded viewer transcript usage for up to 7d (for example 24h)")
     pb.add_argument("--startup-wait", type=int, metavar="SECONDS",
                     help="Wait 1–300 seconds for this selected late startup to become active; "
                          "read the brief once afterward (not available with --boot)")
+    pb.add_argument("--start", action="store_true",
+                    help="An answer of limited size for a fresh session: whole counts, the most urgent rows, and "
+                         "the command for each list that is cut (not with --boot or --usage-since)")
     pb.add_argument(
         "--boot",
         action="store_true",
@@ -166,9 +178,24 @@ def register_subparsers(sub, argv=()) -> None:
     tick.add_argument("tick_fleet", metavar="FLEET")
     tick.set_defaults(func=_command("task_recheck", "tick"))
 
+    answers_tick = sub.add_parser("_answers-tick")
+    answers_tick.add_argument("tick_fleet", metavar="FLEET")
+    answers_tick.set_defaults(func=_command("task_questions", "tick"))
+
+    waiting_tick = sub.add_parser("_waiting-messages-tick")
+    waiting_tick.add_argument("tick_fleet", metavar="FLEET")
+    waiting_tick.set_defaults(func=_command("waiting_messages", "tick"))
+
+    boot_tick = sub.add_parser("_host-boot-tick")
+    boot_tick.set_defaults(func=_command("host_boots", "tick"))
+
     creds_tick = sub.add_parser("_creds-check-tick")
     creds_tick.add_argument("tick_fleet", metavar="FLEET")
     creds_tick.set_defaults(func=_command("host_credentials", "tick"))
+
+    copies_tick = sub.add_parser("_connector-copies-tick")
+    copies_tick.add_argument("tick_fleet", metavar="FLEET")
+    copies_tick.set_defaults(func=_command("host_env_cache", "tick"))
 
     summary_tick = sub.add_parser("_session-export-tick")
     summary_tick.add_argument("tick_fleet", metavar="FLEET")
@@ -224,25 +251,21 @@ def register_subparsers(sub, argv=()) -> None:
     pv.add_argument("--drain-interval", default="600",
                     help="Seconds between spool drains (default 600)")
     pv.set_defaults(func=_command("plane", "cmd_plane_serve"))
-    pvw = psub.add_parser("view", help="Run the operator-plane view daemon (read-only UI)")
+    pvw = psub.add_parser("view", help="Serve this computer's local reads (read-only JSON on localhost)")
     pvw.add_argument("--host", default="127.0.0.1",
-                     help="Bind address (default 127.0.0.1 — Tailscale Serve fronts it; a raw address is the dev fallback)")
+                     help="Bind address (default 127.0.0.1; any other address is for development)")
     pvw.add_argument("--port", type=int, default=8899, help="Bind port (default 8899)")
     pvw.set_defaults(func=_command("plane", "cmd_plane_view"))
-    po = psub.add_parser("open", help="Print/launch the operator plane URL")
-    po.add_argument("--port", type=int, default=8899, help="View daemon port (default 8899)")
-    po.add_argument("--no-browser", action="store_true", help="Print the URL only")
-    po.set_defaults(func=_command("plane", "cmd_plane_open"))
     psc = psub.add_parser("schema", help="Export JSON Schemas (envelope + families)")
     psc.set_defaults(func=_command("plane", "cmd_plane_schema"))
     ppr = psub.add_parser(
         "prune",
-        help="Age out raw metric_samples past the retention window (30d;"
-        " family-scoped, never the ledger)")
+        help="Age out raw metric_samples, and tool_call and wip_uncommitted"
+        " events, past the retention window (30d; never the ledger)")
     ppr.add_argument("--days", type=int, default=None,
                      help="Retention window in days (default 30)")
     ppr.add_argument("--dry-run", action="store_true",
-                     help="Report the count without deleting")
+                     help="Say what the clean-up would do, without doing it")
     ppr.add_argument("--json", action="store_true", help="Schema-1 result")
 
     def _prune_dispatch(args):
@@ -254,7 +277,7 @@ def register_subparsers(sub, argv=()) -> None:
     pex = psub.add_parser(
         "expire",
         help="Attention expiry sweep: emit `expired` for assignments overdue"
-        " past the horizon (7d; a Lane-B fact through ingest, idempotent)")
+        " past the horizon (7d) with no task event in it (a Lane-B fact through ingest, idempotent)")
     pex.add_argument("--after-days", type=int, default=None,
                      help="Days an overdue assignment must be QUIET (no task"
                      " event) before it expires (default 7; 0 = anything overdue"

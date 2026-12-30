@@ -2,7 +2,7 @@
 # customize. See documentation/projects-yaml-schema.md for the full reference.
 #
 # The third config tier:
-#   system.yaml   — HOW the platform runs   (package-owned; see system.yaml.example)
+#   system.yaml   — HOW the platform runs   (package-owned; see claudlobby/system.yaml)
 #   fleet.yaml    — WHO the bots are        (see fleet.yaml.example)
 #   projects.yaml — WHAT the work is, and what "done" requires per project
 #

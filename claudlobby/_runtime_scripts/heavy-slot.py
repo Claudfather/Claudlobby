@@ -20,7 +20,9 @@ runs a headless render through its render profile:
 ``run -- ARGV``
     The wrapper. It takes a slot with a non-blocking flock on
     ``state/heavy-slot/slot-N.lock``, writes the holder into that file, runs
-    the job, and writes the release. The kernel drops a flock the moment its
+    the job, and writes the release. It takes what the hook sends and, when
+    asked, a type check or a lint, which the hook leaves alone (#2043). The
+    kernel drops a flock the moment its
     holder dies (kill, tool timeout, OOM, host reset), so a dead holder can
     never wedge the slot. Its record stays, marked unreleased, and the next
     holder reports it: a different boot id means the job was running when the
@@ -33,21 +35,24 @@ runs a headless render through its render profile:
     ``debounce_reads`` readings in a row are under
     ``stop_mib`` it sends SIGTERM to the job's process group and to every process
     it found to have left that group (by parent link), SIGKILL after ``grace_s``,
-    then releases the slot and exits 79 with a ``heavy_slot_stopped`` event. A
+    then releases the slot and exits 79 with a ``heavy_slot_stopped`` event. It
+    stops a job the same way that is still running ``max_minutes`` after its own
+    start, 150 by default (#2043); the wait in the queue does not count. A
     reading that fails never stops the job. Every plain run is read, and the
     stop acts unless the host turns it off: the line is on by default at 3800 MiB
     (RUN_LINES names the lines and holds this host's numbers, which stand in
     where no file is). ``state/heavy-slot/run-lines`` sets the host's own values
     and the bounds they keep: ``stop_mib`` at or over ``stop_mib_floor``,
-    ``debounce_reads`` x ``poll_s`` at most ``notice_within_s``, and that plus
-    ``grace_s`` at most ``stopped_within_s``. Its one off is the line
+    ``debounce_reads`` x ``poll_s`` at most ``notice_within_s``, that plus
+    ``grace_s`` at most ``stopped_within_s``, and ``max_minutes`` at most 1440.
+    Its one off, for the memory and for the time, is the line
     ``stop = off``, and then nothing stops the run, which is still read. A file
     it cannot read, or whose values break its bounds, refuses every plain run at
     exit 80 (#2221, #2790).
 
     Exit codes of `run`: the job's own code when the job ran; 75 (EX_TEMPFAIL)
     when nothing started and a later try can run it; 79 (EX_STOPPED) when the
-    wrapper stopped its job at a stop line, or a render at its time limit; 80
+    wrapper stopped its job, at a stop line or at its time limit; 80
     (EX_REFUSED) when the wrapper refused the run, or a render could not start
     its job (#3280); once a plain run has taken the slot, 127 when its command
     is not found and 126 when it cannot be executed for any other reason, its
@@ -142,9 +147,15 @@ every caller decide on the slots alone, as before the queue;
 value``; RENDER_LINES names them and holds this host's numbers), and a file it
 cannot read, or whose ``stop_mib`` or ``poll_s`` breaks its bounds, refuses every
 render. ``state/heavy-slot/run-lines`` sets the values and bounds of the stop line
-every plain ``run`` is watched by, on by default at 3800 MiB and off only by the
-line ``stop = off`` (``name = value``; RUN_LINES), and a file it cannot read, or
+every plain ``run`` is watched by, 3800 MiB by default, and of its time limit, 150
+minutes by default, both off only by the line ``stop = off`` (``name = value``;
+RUN_LINES), and a file it cannot read, or
 whose values break its bounds, refuses every plain run.
+``state/heavy-slot/hold`` is a host hold (#2160), which the operator sets with
+``claudlobby host hold set`` and which ends by itself: while it stands, the hook
+refuses every run of a heavy tool, a targeted one too, and ``run`` refuses at 75,
+both with one sentence that names only when it ends. A file that does not read
+holds until 60 minutes after its own time. A run under way is left alone.
 ``state/heavy-slot/render-record`` is the render
 profile's record of kills and hold lifts, one JSON object per line; a file it
 cannot read refuses every render too. The environment's HEAVY_SLOT_TICKET_IDLE_S overrides
@@ -174,15 +185,17 @@ import shlex
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.parse
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, NamedTuple, Optional, Tuple
 
 EX_TEMPFAIL = 75  # every slot is taken, or a render's start line does not hold: retry later
-EX_STOPPED = 79  # the wrapper stopped its job at a stop line (or a render at its time limit)
+EX_STOPPED = 79  # the wrapper stopped its job, at a stop line or at its time limit
 EX_REFUSED = 80  # the run was refused, or a render could not start its job (#3280)
 COMMAND_CAP = 200  # characters of a command kept in a record or event
 
@@ -645,7 +658,14 @@ _PNPM_INSTALL = {"install", "i", "add", "update", "up", "upgrade", "rebuild", "r
 _PNPM_VALUE = {"--filter", "-F", "-C", "--dir", "--workspace-dir"}
 _YARN_INSTALL = {"install", "add", "upgrade", "up"}
 _YARN_NOT_A_JOB = {"why", "info", "list", "ls", "config", "cache", "remove", "dev", "start",
-                   "serve", "lint", "outdated", "audit", "init"}
+                   "serve", "outdated", "audit", "init"}
+#: A type check or a lint (#2043): tools, and package scripts, each also with ``:`` and more after it.
+_CHECKS = {"tsc", "vue-tsc", "eslint"}
+_CHECK_SCRIPTS = ("lint", "typecheck", "type-check", "check-types")
+#: The options with which one of them checks nothing: a watcher or a server never ends, the others
+#: answer a question or set a project up. Without their dashes and in small letters, as tsc reads its own.
+_NO_CHECK = {"watch", "w", "inspect-config", "mcp", "lsp", "api", "version", "v", "help", "h", "?",
+             "env-info", "showconfig", "print-config", "init"}
 _PIP_VALUE = {"--log", "--proxy", "--timeout", "--retries", "--cache-dir", "--python"}
 _UV_VALUE = {"--project", "--directory", "--python", "-p", "--config-file",
              "--cache-dir", "--color", "--index", "--default-index", "--index-url"}
@@ -778,8 +798,30 @@ def _vitest(args: List[Tok], lenient: bool) -> Optional[str]:
     return None if pos else "vitest"  # a positional is a filter: a targeted run
 
 
+def _check(label: str, args: List[Tok], lenient: bool) -> Optional[str]:
+    """The label of a type check or a lint for somebody who asks for the slot
+    (``lenient``), and none for the hook, which leaves these alone (#2043)."""
+    if not lenient:
+        return None
+    names = {a.value.split("=", 1)[0].lstrip("-").lower()
+             for a in args if a.value and a.value.startswith("-")}
+    return None if names & _NO_CHECK else label
+
+
+def _is_check_script(name: str) -> bool:
+    """Only a plain name counts: with a space or a slash in it, the word can name another job."""
+    return (name.split(":", 1)[0] in _CHECK_SCRIPTS and "watch" not in name
+            and re.fullmatch(r"[A-Za-z0-9:._-]+", name) is not None)
+
+
 def _script(pm: str, name: Optional[str], rest: List[Tok], lenient: bool) -> Optional[str]:
-    """A package script: heavy when it is a test or build script."""
+    """A package script: heavy when it is a test or build script, or when it is
+    a type check or a lint that somebody asks for."""
+    if name is not None and _is_check_script(name):
+        if pm == "npm":  # before `--`, `-w` names npm's workspace and never reaches the script
+            own = next((i for i, a in enumerate(rest) if a.value == "--"), len(rest))
+            rest = [a for a in rest[:own] if not (a.value or "").startswith("-w")] + rest[own:]
+        return _check(f"{pm} {name}", rest, lenient)
     if name is None or not (name in ("test", "build") or name.startswith(("test:", "build:"))):
         return None
     if lenient:
@@ -853,7 +895,7 @@ def _pnpm(args: List[Tok], lenient: bool) -> Optional[str]:
         return _classify(rest[_skip_opts(rest, 0, set()):], lenient, allow_pm=False)
     if sub == "dlx":
         return _npx(rest, lenient)
-    if sub.startswith(("test", "build")):
+    if sub.startswith(("test", "build")) or _is_check_script(sub):
         return _script("pnpm", sub, rest, lenient)
     return _classify(args[i:], lenient, allow_pm=False)  # `pnpm vitest` runs a bin
 
@@ -877,7 +919,7 @@ def _yarn(args: List[Tok], lenient: bool) -> Optional[str]:
         return _classify(rest, lenient, allow_pm=False)
     if sub == "dlx":
         return _npx(rest, lenient)
-    if sub.startswith(("test", "build")):
+    if sub.startswith(("test", "build")) or _is_check_script(sub):
         return _script("yarn", sub, rest, lenient)
     return _classify(args[i:], lenient, allow_pm=False)  # `yarn vitest` runs a bin
 
@@ -966,7 +1008,11 @@ def _classify(args: List[Tok], lenient: bool, allow_pm: bool = True) -> Optional
     if b == "vitest":
         return _vitest(rest, lenient)
     if b == "next":
+        if rest and rest[0].value == "lint":
+            return _check("next lint", rest[1:], lenient)
         return "next build" if rest and rest[0].value == "build" else None
+    if b in _CHECKS:
+        return _check(b, rest, lenient)
     if b == "playwright":
         return _playwright(rest, lenient)
     if b in _CHROMIUM:
@@ -1003,9 +1049,33 @@ def heavy_family(argv: List[str]) -> bool:
     """Whether the wrapper may run argv. It checks the TOOL, never whether a
     run is targeted: the hook decided with the command as written, and after
     the shell expands it the two must never disagree in the direction of
-    refusing a job the hook sent. A shell is never a heavy tool, so the
-    wrapper's path cannot become a way to run anything else."""
+    refusing a job the hook sent. The wrapper knows a tool by its file name,
+    and a shell's name is never on the list. What that tool loads, its
+    configuration or the package's script, is the project's, as in a run
+    without the slot."""
     return _classify(_toks(argv), lenient=True) is not None
+
+
+def _held_label(args: List[Tok]) -> Optional[str]:
+    """What a host hold refuses of one command (#2160): what the slot gates, and the
+    test and build runs it lets through, which name their files or watch. A question
+    about a tool (its version, its help, a list of its tests) is no run."""
+    label = _classify(args, lenient=False)
+    if label:
+        return label
+    label = _classify(args, lenient=True)
+    if label is None or not (label in ("pytest", "vitest")
+                             or label.split()[-1].startswith(("test", "build"))):
+        return None
+    job = _strip_runners(args)
+    words = {a.value for a in job}
+    if words & {"--version", "--help", "-h"}:
+        return None
+    if label == "vitest":
+        names = [(_base(a) or "").split("@")[0] for a in job]
+        if "-v" in words or any(a == "vitest" and b in ("list", "init") for a, b in zip(names, names[1:])):
+            return None
+    return label
 
 
 # --- the rewrite ---------------------------------------------------------------
@@ -1042,7 +1112,8 @@ def _flock_c_string(words: List[Word]) -> Optional[Word]:
 
 
 def _insertions(command: str, base: int = 0, ctx: Tuple[str, ...] = (),
-                labels: Optional[List[str]] = None) -> List[Tuple[int, Tuple[str, ...]]]:
+                labels: Optional[List[str]] = None,
+                held: bool = False) -> List[Tuple[int, Tuple[str, ...]]]:
     """Where the wrapper goes: (offset of each heavy command's first word, the
     tuple of enclosing `bash -c` quote characters from outermost to innermost).
     `labels`, when given, gets each heavy command's label, in command order.
@@ -1086,7 +1157,7 @@ def _insertions(command: str, base: int = 0, ctx: Tuple[str, ...] = (),
                 (raw[0] == raw[-1] == "'" and "'" not in inner)
                 or (raw[0] == raw[-1] == '"' and not any(ch in inner for ch in '\\$`"')))
             if maps:  # the string's value is its text, so offsets carry over
-                out += _insertions(inner, base + string.start + 1, ctx + (raw[0],), labels)
+                out += _insertions(inner, base + string.start + 1, ctx + (raw[0],), labels, held)
             elif _HEAVY_WORD.search(raw):
                 raise Unsure("a shell -c string the matcher cannot map")
             continue
@@ -1098,11 +1169,12 @@ def _insertions(command: str, base: int = 0, ctx: Tuple[str, ...] = (),
                     (raw[0] == raw[-1] == "'" and "'" not in inner)
                     or (raw[0] == raw[-1] == '"' and not any(ch in inner for ch in '\\$`"')))
                 if maps:
-                    out += _insertions(inner, base + fstr.start + 1, ctx + (raw[0],), labels)
+                    out += _insertions(inner, base + fstr.start + 1, ctx + (raw[0],), labels, held)
                 elif _HEAVY_WORD.search(raw):
                     raise Unsure("a flock -c string the matcher cannot map")
                 continue
-        label = _classify([Tok(w.value, w.raw) for w in words], lenient=False)
+        tokens = [Tok(w.value, w.raw) for w in words]
+        label = _held_label(tokens) if held else _classify(tokens, lenient=False)
         if label:
             out.append((base + first.start, ctx))
             if labels is not None:
@@ -1130,11 +1202,13 @@ def _escape_for_ctx(wrapper: str, ctx: Tuple[str, ...]) -> str:
     return w
 
 
-def gate(command: str, wrapper: str, labels: Optional[List[str]] = None) -> Optional[str]:
+def gate(command: str, wrapper: str, labels: Optional[List[str]] = None,
+         held: bool = False) -> Optional[str]:
     """The command with `wrapper` in front of each heavy command in it, or
     None when there is none; `labels`, when given, gets each one's label, as the
-    wrapper's record names it. Raises Unsure for a construct it does not parse."""
-    points = sorted(set(_insertions(command, labels=labels)), reverse=True)
+    wrapper's record names it. `held`: a host hold stands, so a run the slot lets
+    through counts too. Raises Unsure for a construct it does not parse."""
+    points = sorted(set(_insertions(command, labels=labels, held=held)), reverse=True)
     if not points:
         return None
     for p, ctx in points:
@@ -1163,9 +1237,15 @@ def _root() -> Path:
     return Path(env)
 
 
-def slot_dir() -> Path:
-    d = os.environ.get("HEAVY_SLOT_DIR")
-    return Path(d) if d else _root() / "state" / "heavy-slot"
+def slot_dir(root: Optional[Path] = None) -> Path:
+    """The host's slot directory: under `root` where a command was given one, else
+    as the environment names it."""
+    if root is None:
+        d = os.environ.get("HEAVY_SLOT_DIR")
+        if d:
+            return Path(d)
+        root = _root()
+    return root / "state" / "heavy-slot"
 
 
 def slot_count(d: Path):
@@ -1184,6 +1264,136 @@ def slot_count(d: Path):
     if not 1 <= n <= 8:
         return 1, f"default: {f} holds {n}, outside 1-8"
     return n, str(f)
+
+
+# --- the host hold (#2160) -----------------------------------------------------
+# One file the operator sets (`claudlobby host hold set`): while it stands, no new
+# heavy run starts that asks this host's slot. It ends by itself. The reader and the
+# writer of the file are both here, and the two commands load them.
+
+HOLD_FILE = "hold"
+HOLD_TIME = "%Y-%m-%dT%H:%M:%SZ"
+HOLD_DEFAULT_MIN = 60  # a hold's length where none is named, and an odd file's
+HOLD_MAX_MIN = 1440
+HOLD_AHEAD_S = 300  # a clock may be set back this far; a time further ahead has not come yet
+HOLD_MAX_BYTES = 8192
+
+
+class Hold(NamedTuple):
+    standing: bool  # the clock is inside it
+    until: float  # when it ends
+    entry: Optional[dict]  # reason, set_by, set_at, until; None for a file that does not read
+
+
+def _read_hold(f: Path) -> Optional[dict]:
+    """The file's four fields, or None for anything else. It is opened only as a
+    regular file, and read no further than HOLD_MAX_BYTES."""
+    try:
+        fd = os.open(f, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        raw = os.read(fd, HOLD_MAX_BYTES + 1)
+        if len(raw) > HOLD_MAX_BYTES:
+            return None
+        rec = json.loads(raw.decode("utf-8"))
+        entry = {"reason": rec["reason"], "set_by": rec["set_by"]}
+        for key in ("set_at", "until"):
+            entry[key] = float(calendar.timegm(time.strptime(rec[key], HOLD_TIME)))
+    except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError):
+        return None
+    finally:
+        os.close(fd)
+    if not (isinstance(entry["reason"], str) and isinstance(entry["set_by"], str) and entry["set_by"]
+            and 0 < entry["until"] - entry["set_at"] <= HOLD_MAX_MIN * 60):
+        return None
+    return entry
+
+
+def host_hold(d: Path, now: Optional[float] = None) -> Optional[Hold]:
+    """The hold in `d` as every door reads it, or None where there is no file. A file
+    that does not read (empty, not this JSON, a folder, a link, a pipe) holds until
+    HOLD_DEFAULT_MIN after its own time: someone meant a hold, and a mistake does not
+    last. A time further ahead of the clock than HOLD_AHEAD_S has not come yet."""
+    f = d / HOLD_FILE
+    try:
+        found = os.lstat(f)
+    except OSError:
+        return None  # no file, or a folder that cannot be looked into: no time to end a hold by
+    now = time.time() if now is None else now
+    entry = _read_hold(f) if stat.S_ISREG(found.st_mode) else None
+    since, until = ((found.st_mtime, found.st_mtime + HOLD_DEFAULT_MIN * 60) if entry is None
+                    else (entry["set_at"], entry["until"]))
+    return Hold(since - HOLD_AHEAD_S <= now < until, until, entry)
+
+
+def write_host_hold(d: Path, reason: str, by: str, minutes: int, now: float) -> float:
+    """Put a hold in place, whole or not at all: a reader finds the old file or the
+    new one. Returns when it ends."""
+    since = int(now)
+    until = since + minutes * 60
+    rec = {"reason": reason, "set_by": by, "set_at": _now_iso(since), "until": _now_iso(until)}
+    d.mkdir(parents=True, exist_ok=True)
+    fd, scrap = tempfile.mkstemp(prefix=HOLD_FILE + ".", dir=d)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, sort_keys=True) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(scrap, d / HOLD_FILE)
+    except BaseException:
+        os.unlink(scrap)
+        raise
+    return until
+
+
+def hold_when(epoch: float, now: float) -> str:
+    """A hold's time as a person reads it: the clock, with the date on another day."""
+    try:
+        at, today = time.localtime(epoch), time.localtime(now)
+    except (OverflowError, ValueError, OSError):
+        return "?"
+    return time.strftime("%H:%M" if at[:3] == today[:3] else "%Y-%m-%d %H:%M", at)
+
+
+def _refuse_held(hold: Hold, shape: str, profile: Optional[str] = None) -> str:
+    """Record a run a host hold refused and give its text: our words and a time made
+    here. Nothing from the file goes into either."""
+    data = {"where": "host_hold", "shape": shape, "until": _now_iso(hold.until)}
+    if profile:
+        data["profile"] = profile
+    _emit("heavy_slot_refused", data)
+    return (f"heavy-slot: NOT RUN: a host hold on heavy jobs stands until "
+            f"{hold_when(hold.until, time.time())}, so nothing was started.")
+
+
+def _plain(text: str) -> str:
+    """Free text from the hold file as one line a terminal can take."""
+    return "".join(c if c.isprintable() else " " for c in text)[:COMMAND_CAP]
+
+
+def _hold_status(hold: Optional[Hold], operator: bool, disabled: bool,
+                 now: float) -> Tuple[Optional[dict], str]:
+    """(what `status --json` holds of the host hold, its line). The reason, who set it
+    and since when are for the operator only."""
+    if hold is None:
+        return None, ""
+    entry = hold.entry
+    info = {"standing": hold.standing, "readable": entry is not None, "until": _now_iso(hold.until)}
+    told = ""
+    if operator and entry is not None:
+        info.update(reason=entry["reason"], set_by=entry["set_by"], set_at=_now_iso(entry["set_at"]))
+        told = (f", set by {_plain(entry['set_by'])} at {hold_when(entry['set_at'], now)}: "
+                f"{_plain(entry['reason'])}")
+    if not hold.standing:
+        if hold.until <= now:
+            return info, f"host hold: ended at {hold_when(hold.until, now)}{told}"
+        return info, f"host hold: dated ahead of this clock, so it does not stand yet{told}"
+    odd = "" if entry is not None else " (the hold file does not read)"
+    off = "; the hook is off, so only an explicit run is held" if disabled else ""
+    return info, f"HOST HOLD: no new heavy run starts until {hold_when(hold.until, now)}{odd}{told}{off}"
 
 
 def boot_id() -> str:
@@ -1309,9 +1519,12 @@ def _read(fd: int) -> dict:
 
 
 def _write(fd: int, rec: dict, sync: bool = True) -> None:
+    """Write over the old record, with spaces over what is longer of it, then cut
+    those. The file is never empty in between: the keeper of a runner killed there
+    still finds the record it must close (#2845)."""
     data = (json.dumps(rec, sort_keys=True) + "\n").encode()
-    os.ftruncate(fd, 0)
-    os.pwrite(fd, data, 0)
+    os.pwrite(fd, data.ljust(os.fstat(fd).st_size), 0)
+    os.ftruncate(fd, len(data))
     if sync:
         os.fsync(fd)
 
@@ -1391,12 +1604,27 @@ def _epoch(rec: dict, key: str) -> Optional[float]:
     return None
 
 
+def _latest(rec: dict) -> str:
+    """When a plain run under way is stopped at the latest, by the lines it started
+    with: its limit and the time its end may take, up to the full minute. Nothing for
+    a run without a limit: a render's lines hold no `stop` (it keeps its own words),
+    the lines of a run started by an older version no `max_minutes`."""
+    try:
+        lines = rec["lines"]
+        if lines["stop"] == "off":
+            return ""
+        end = _epoch(rec, "started") + lines["max_minutes"] * 60 + lines["stopped_within_s"]
+        return f", stopped at {_clock(-(-end // 60) * 60)} at the latest"
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        return ""
+
+
 def _holding(rec: dict, now: float) -> str:
     if rec.get("state") != "held":
         return "a holder that has not written its record yet"
     start = _epoch(rec, "started")
     mins = f" ({_mins(start, now)})" if start else ""
-    return f"{_who(rec)} running {_tool_of(rec)} since {_clock(start)}{mins}"
+    return f"{_who(rec)} running {_tool_of(rec)} since {_clock(start)}{mins}{_latest(rec)}"
 
 
 def refusal(holders: List[dict], n: int, now: float, ticket: Optional[dict] = None,
@@ -1700,11 +1928,16 @@ def _queue_line(place: int, t: dict, now: float, idle: int, next_places: int) ->
 
 # --- the record on the plane ---------------------------------------------------
 
-def _emit(event: str, data: dict, wait: bool = False) -> None:
+# The events that end a run: _emit waits for them, whoever sends them.
+END_EVENTS = ("heavy_slot_stopped", "heavy_slot_released")
+
+
+def _emit(event: str, data: dict) -> None:
     """Best-effort: a fleet event through the one door, in a detached shell the
-    job never waits on. With wait, the shell runs in the foreground, bounded by
-    EMIT_WAIT_S: for a caller about to kill the cgroup that shell runs in (the
-    render keeper), where a detached shell would die before it sent anything."""
+    job never waits on. For END_EVENTS the shell runs in the foreground, bounded
+    by EMIT_WAIT_S, where a detached one could die before it sent anything: at the
+    end of a run, whose caller may end every process the run left behind, and in
+    the render keeper, about to kill the cgroup that shell runs in."""
     seam = os.environ.get("HEAVY_SLOT_EVENTS_FILE")
     if seam:
         with open(seam, "a") as fh:
@@ -1715,6 +1948,7 @@ def _emit(event: str, data: dict, wait: bool = False) -> None:
     # The lib-common of this file's own release. The mutable data root never
     # selects installed code; a copy with no lib-common beside it emits nothing.
     lib = str(Path(__file__).resolve().parent)
+    wait = event in END_EVENTS
     script = ('( . "$1/lib-common.sh" >/dev/null 2>&1 || exit 0; '
               'emit_fleet_event "$2" heavy-slot "$3" ) </dev/null >/dev/null 2>&1'
               + ("" if wait else " &"))
@@ -1771,28 +2005,36 @@ class LinesError(Exception):
 # MiB; on by default at the host's ruled stop line, the render profile's stop_mib.
 # debounce_reads: how many readings in a row must be under it (a whole number).
 # poll_s: seconds between two readings (at most 60). grace_s: seconds between
-# SIGTERM and SIGKILL. A stop line is crossed only UNDER its number, as the
-# render's is: a reading equal to it does not stop the job. The bounds are host
+# SIGTERM and SIGKILL. max_minutes: stop the job, the same way, once it has run this
+# long from its own start; any positive number up to RUN_MAX_MINUTES, a day, so that
+# the clock time its waiters read names one moment. Each reading looks at the time
+# too, so the job is stopped within stopped_within_s of its limit as of a crossing.
+# A stop line is crossed only UNDER its number, as the render's is: a reading equal
+# to it does not stop the job. The bounds are host
 # config too: stop_mib may not go under stop_mib_floor, the stop must notice a
 # crossing within notice_within_s (debounce_reads x poll_s), and the job must have
 # had SIGTERM and, if still running, SIGKILL within stopped_within_s (that notice
 # plus grace_s). RUN_LINES holds this host's numbers and stands in for a host
 # with no file until a design sizes them from each host's own spec. The one off
-# is the line `stop = off`: no number turns the stop off.
+# is the line `stop = off`, for the memory and for the time: no number turns the
+# stop off.
 RUN_LINES = {"stop_mib": 3800.0, "debounce_reads": 2.0, "poll_s": 2.0, "grace_s": 10.0,
-             "stop_mib_floor": 3000.0, "notice_within_s": 6.0, "stopped_within_s": 21.0,
-             "stop": "on"}
+             "max_minutes": 150.0, "stop_mib_floor": 3000.0, "notice_within_s": 6.0,
+             "stopped_within_s": 21.0, "stop": "on"}
 RUN_LINES_FILE = "run-lines"
+RUN_MAX_MINUTES = 1440.0  # a plain run's max_minutes at most: a day
 
 
 def _read_lines(f: Path, defaults: dict, kind: str) -> Optional[dict]:
     """The lines in file f over a copy of defaults, or None when f does not exist.
     The file holds `name = value` lines, and `#` starts a comment. A name it does
-    not know, a value that is not a positive number, a file it cannot read, or
-    values that break the bounds they keep (_bounds_broken) raise LinesError: a
+    not know, a value that is not a positive number (or is over the most its name
+    takes), a file it cannot read, or values that break the bounds they keep
+    (_bounds_broken) raise LinesError: a
     typo must never stand in for a line someone set. A `stop` line, where the
     defaults name one (the plain run's), takes the one value `off`."""
     lines = dict(defaults)
+    most = {"poll_s": 60.0, **({"max_minutes": RUN_MAX_MINUTES} if kind == "run" else {})}
     try:
         text = f.read_text()
     except FileNotFoundError:
@@ -1817,9 +2059,9 @@ def _read_lines(f: Path, defaults: dict, kind: str) -> Optional[dict]:
             number_value = float(value)
         except ValueError:
             number_value = -1.0
-        if not 0 < number_value < float("inf") or (name == "poll_s" and number_value > 60):
+        if not 0 < number_value < float("inf") or number_value > most.get(name, number_value):
             raise LinesError(f"{f} line {number}: {name} needs a positive number"
-                             + (" of at most 60" if name == "poll_s" else ""))
+                             + (f" of at most {most[name]:g}" if name in most else ""))
         lines[name] = number_value
     broken = _bounds_broken(lines)
     if broken:
@@ -4331,7 +4573,7 @@ def cmd_keep(args: List[str]) -> int:
                   "unit": unit, "started_at": rec.get("started_at"),
                   "duration_s": rec.get("duration_s"), "by": "keeper"}
         _emit("heavy_slot_stopped", dict(common, line="runner", reading=stop["reading"],
-                                         hold=hold is not None), wait=True)
+                                         hold=hold is not None))
         released = dict(common, exit=EX_STOPPED, ended="killed", stop=stop)
         if rec.get("proxy"):  # the proxy died with the runner, and its counts with it
             released["refused"] = "unknown"
@@ -4341,7 +4583,7 @@ def cmd_keep(args: List[str]) -> int:
             released["peak"] = {"mem_available_mib_start": start["mem_available_mib"]}
         if isinstance(rec.get("waited_s"), int):
             released["waited_s"] = rec["waited_s"]
-        _emit("heavy_slot_released", released, wait=True)
+        _emit("heavy_slot_released", released)
 
     def on_signal(signum, _frame):
         name = signal.Signals(signum).name
@@ -4411,6 +4653,13 @@ def _syntax_ok(command: str) -> bool:
         return False
 
 
+def _deny(reason: str) -> str:
+    """The hook's answer that stops a tool call before it runs."""
+    return json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                              "permissionDecision": "deny",
+                                              "permissionDecisionReason": reason}})
+
+
 def cmd_hook() -> int:
     try:
         payload = json.loads(sys.stdin.read())
@@ -4426,23 +4675,24 @@ def cmd_hook() -> int:
     d = slot_dir()
     if (d / "disabled").exists():
         return 0
+    hold = host_hold(d)
+    held = hold is not None and hold.standing
     wrapper = shlex.quote(str(Path(__file__).resolve())) + " run --"
     labels: List[str] = []
     try:
-        rewritten = gate(command, wrapper, labels)
+        rewritten = gate(command, wrapper, labels, held=held)
     except Unsure as why:
         _emit("heavy_slot_unparsed", {"reason": str(why), "shape": _shape_text(command)})
         return 0
     if rewritten is None:
         return 0
+    if held:  # nothing is rewritten and the slot is not asked
+        print(_deny(_refuse_held(hold, _shape_text(command))))
+        return 0
     n, _ = slot_count(d)
     got, slots, mine, order, why, _ = _decide(d, n, labels[0], take=False)
     if got is None:
-        print(json.dumps({"hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": _refuse(d, "hook", _shape_text(command), n, slots,
-                                                mine, order, why)}}))
+        print(_deny(_refuse(d, "hook", _shape_text(command), n, slots, mine, order, why)))
         return 0
     if not _syntax_ok(rewritten) and _syntax_ok(command):
         _emit("heavy_slot_unparsed", {"reason": "the rewrite does not parse",
@@ -4511,9 +4761,10 @@ def _watch(child, group: _Group, watch: _StopWatch, lines: dict,
     the browser's own command line. (its exit status, None) when it ended on its
     own; (its exit status, or -1 if it never reaped, and (the stop's line, its
     reading, whether SIGKILL was needed, the pids still alive)) when something
-    stopped it: the memory stop (stop_mib), the proxy's end (proxy), or the
+    stopped it: the memory stop (stop_mib), its time limit (max_minutes), counted
+    from here, where its job has just started, the proxy's end (proxy), or the
     browser's command line (reach)."""
-    next_read = time.monotonic()
+    began = next_read = time.monotonic()
     if trip is not None:
         trip.start(next_read)
     while True:
@@ -4553,6 +4804,9 @@ def _watch(child, group: _Group, watch: _StopWatch, lines: dict,
         next_read = time.monotonic() + lines["poll_s"]
         if watch.take(mib):
             return _stopped(child, group, lines, "stop_mib", watch.reading())
+        if not watch.off and now - began > lines["max_minutes"] * 60:
+            return _stopped(child, group, lines, "max_minutes",
+                            f"still running after {lines['max_minutes']:g} min")
         _note_pss(watch.peak, _pss_mib(members + live))  # after the decision (#1645)
 
 
@@ -4621,6 +4875,14 @@ def cmd_run(args: List[str]) -> int:
               f"on Linux only, as a render runs on Linux only (this host: {sys.platform})",
               file=sys.stderr)
         return EX_REFUSED
+    if profile == "render" or heavy_family(argv):
+        try:
+            hold = host_hold(slot_dir())
+        except NoDataRoot:
+            hold = None  # no host state to read; the run is refused for that further on
+        if hold is not None and hold.standing:  # before anything starts, the render's proxy too
+            print(_refuse_held(hold, shape, profile), file=sys.stderr)
+            return EX_TEMPFAIL
     if profile == "render" or browser:
         # A render, or a browser the hook sent through plain run: held to its page.
         try:
@@ -4693,10 +4955,10 @@ def cmd_run(args: List[str]) -> int:
             return admitted
         lines, start = admitted
     elif not heavy_family(argv):
-        print(f"heavy-slot: NOT RUN: `{shape}` is not a heavy job, so the slot does not run it; "
-              "run it directly (#1686)", file=sys.stderr)
+        print(f"heavy-slot: NOT RUN: `{shape}` is not on the slot's list of heavy jobs, "
+              "so the slot does not run it; run it directly (#1686)", file=sys.stderr)
         _emit("heavy_slot_refused", {"where": "family", "shape": shape,
-                                     "why": "not a heavy job (#1686)"})
+                                     "why": "not on the slot's list of heavy jobs (#1686)"})
         return EX_REFUSED
     d = slot_dir()
     stop_lines = lines_from = None
@@ -4769,8 +5031,9 @@ def cmd_run(args: List[str]) -> int:
     off = stop_lines["stop"] == "off"
     if off:  # said on every run: nothing stops this one, which is still read (#1645)
         acquired["stop"] = "off"
-        print(f"heavy-slot: the memory stop is OFF ({lines_from} says stop = off): nothing "
-              "stops this run if the host runs short of memory (#2790)", file=sys.stderr)
+        print(f"heavy-slot: the memory stop is OFF ({lines_from} says stop = off), and so is "
+              "the time limit: nothing stops this run if the host runs short of memory or the "
+              "run hangs (#2790)", file=sys.stderr)
     _emit("heavy_slot_acquired", acquired)
     watch = group = outcome = None  # outcome: how the stop line ended the job, if it did
     try:
@@ -4836,6 +5099,8 @@ def cmd_run(args: List[str]) -> int:
               + (f"; SIGKILL followed after {stop_lines['grace_s']:g} s" if sigkill
                  else "; none needed SIGKILL")
               + (f"; STILL RUNNING: {', '.join(str(x) for x in still)}" if still else "")
+              + (". Something in it may hang: find it before you start this again"
+                 if line == "max_minutes" else "")
               + ". Exit 79 (#2221).", file=sys.stderr)
         return EX_STOPPED
     if rc < 0:  # killed by a signal: end the same way, as a shell would report it
@@ -4915,7 +5180,8 @@ def _status_line(slot: int, held: bool, rec: dict, boot: str, now: float) -> str
         start = _epoch(rec, "started")
         mins = _mins(start, now) if start else "? min"
         return (f"slot {slot}: HELD by {_who(rec)} since {_clock(start)} ({mins}, pid "
-                f"{rec.get('pid', '?')}) — {_public(rec)['shape'] or '?'}{_render_note(rec)}")
+                f"{rec.get('pid', '?')}){_latest(rec)} — {_public(rec)['shape'] or '?'}"
+                f"{_render_note(rec)}")
     if not rec:
         return f"slot {slot}: free — never used"
     start, end = _epoch(rec, "started"), _epoch(rec, "released")
@@ -4959,19 +5225,22 @@ def cmd_status(args: List[str]) -> int:
         run_info = dict(armed, file=armed_from)
         if armed["stop"] == "off":
             run_line = (f"run line: OFF ({armed_from} says stop = off), so nothing stops a "
-                        "plain heavy run when the host runs short of memory")
+                        "plain heavy run when the host runs short of memory or the run hangs")
         else:
             run_line = (
                 f"run line: stop under {armed['stop_mib']:g} MiB for {armed['debounce_reads']} "
-                f"readings, {armed['poll_s']:g} s apart, KILL {armed['grace_s']:g} s after "
+                f"readings, {armed['poll_s']:g} s apart, or once it has run "
+                f"{armed['max_minutes']:g} min, KILL {armed['grace_s']:g} s after "
                 f"TERM; bounds: floor {armed['stop_mib_floor']:g} MiB, notice within "
                 f"{armed['notice_within_s']:g} s, stopped within "
                 f"{armed['stopped_within_s']:g} s ({armed_from})")
     except LinesError as e:
         run_info = {"error": str(e)}
         run_line = f"run line: NOT ARMED: {e}, so every plain heavy run refuses"
+    # A bot session is told apart as lift-hold tells it: by the bot's name in its environment.
+    host, host_line = _hold_status(host_hold(d, now), not _identity()[1], disabled, now)
     if "--json" in args:
-        print(json.dumps({"dir": str(d), "slots_configured": n, "source": source,
+        print(json.dumps({"dir": str(d), "slots_configured": n, "source": source, "host_hold": host,
                           "disabled": disabled, "queue_off": queue_off,
                           "queue_lock_held": lock_held, "ticket_idle_s": idle,
                           "slots": [{"slot": s, "held": h, "record": _public(r)} for s, h, r in slots],
@@ -4984,6 +5253,8 @@ def cmd_status(args: List[str]) -> int:
     if disabled:
         print(f"DISABLED: {d / 'disabled'} exists, so the hook passes every call through; "
               "remove it to gate again")
+    if host_line:
+        print(host_line)
     if queue_off:
         print(f"QUEUE OFF: {d / 'no-queue'} exists, so every caller decides on the slots "
               "alone; remove it to queue again")

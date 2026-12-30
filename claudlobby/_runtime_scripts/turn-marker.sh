@@ -12,10 +12,14 @@
 #                                                on an error (a usage limit,
 #                                                an API error)
 #                      removes data/.turn-open   no turn is open
+#   Stop               writes data/.turn-tasks   a command or a monitor still
+#                                                runs in the background
 #
 # The fact is the file's modification time. Its one line names the event that
-# last wrote it, and each write replaces it. They outlive a session restart:
-# nothing removes them, and data-sweep.sh does not match their names.
+# last wrote it, and after a StopFailure the error too ("StopFailure
+# server_error", #3126; last_turn in claudlobby/turn_marks.py reads it). Each
+# write replaces it. They outlive a session restart: nothing removes them, and
+# data-sweep.sh does not match their names.
 #
 # data/.turn-open is the one answer to "is a turn open": its presence, never
 # its time. bot-vitals.sh creates it too, on every PreToolUse: a Stop that
@@ -32,20 +36,31 @@
 # attached pane leaves it, so a later resumed start sends a recovery prompt
 # for that turn.
 #
+# data/.turn-tasks names that work by its kind and the bot's own description
+# (background_note in claudlobby/turn_marks.py), never by its command, which can
+# hold a key; its owner alone can read it. A restart ends the work without a word
+# to the bot, so start-bot.sh turns the note into data/.interrupted at a resumed
+# start. Every end of a turn replaces it: work that ends by itself starts a turn.
+# A StopFailure's input has no such list, so it only takes the note away, and so
+# does a list in a form this cannot read.
+#
 # stdout stays empty and every path exits 0: a UserPromptSubmit hook's stdout
 # is added to the model's context, a Stop hook's can be read as a decision, and
 # exit 2 from either would block the prompt or the stop. No -e for that reason.
 # Refuses without an absolute BOT_DIR (never a cwd write: a bot's working
 # directory is its project, #874), and writes nothing when data/ is missing.
-# Nothing here starts a process but cat, and rm at a turn's end: the payload is
-# read whole, as a pipe must be, and each marker is written by a shell builtin.
+# Nothing here starts a process but cat, rm at a turn's end, and one Python when
+# work still runs in the background: the payload is read whole, as a pipe must
+# be, and each marker is written by a shell builtin.
 
 set -uo pipefail
 # Read first, on every path: the writer must not meet a closed pipe. A closed
 # stdin would hand fd 0 to the pipe the payload is read through, and cat would
-# wait on it until the hook's timeout: give it /dev/null instead (bash checks a
-# /dev/fd/N path against the descriptor itself).
-[ -e /dev/fd/0 ] || exec </dev/null
+# wait on it until the hook's timeout: give it /dev/null instead. Copying fd 0
+# tells whether it is open. A test of the path /dev/fd/0 does not: on macOS it
+# can fail on an open one while another process makes it too, and the payload
+# was lost.
+{ : 3<&0; } 2>/dev/null || exec </dev/null
 PAYLOAD="$(cat 2>/dev/null || true)"
 case "${BOT_DIR:-}" in /*) ;; *) exit 0 ;; esac
 [ -d "$BOT_DIR/data" ] || exit 0
@@ -60,12 +75,26 @@ case "$event" in
     Stop | StopFailure) marker=.turn-ended ;;
     *) exit 0 ;;
 esac
+line=$event
+if [ "$event" = StopFailure ]; then
+    # From the payload's own key too. An error this cannot read is still one.
+    re='"error"[[:space:]]*:[[:space:]]*"([A-Za-z0-9_]+)"'
+    line="$event unknown"
+    ! [[ $PAYLOAD =~ $re ]] || line="$event ${BASH_REMATCH[1]}"
+fi
 # A read-only data/ (or marker) fails the write; the hook still exits 0.
-{ printf '%s\n' "$event" >"$BOT_DIR/data/$marker"; } 2>/dev/null || true
+{ printf '%s\n' "$line" >"$BOT_DIR/data/$marker"; } 2>/dev/null || true
 # The turn-open flag, after .turn-ended (see the header).
 if [ "$marker" = .turn-input ]; then
     { : >"$BOT_DIR/data/.turn-open"; } 2>/dev/null || true
 else
-    rm -f "$BOT_DIR/data/.turn-open" 2>/dev/null || true
+    rm -f "$BOT_DIR/data/.turn-open" "$BOT_DIR/data/.turn-tasks" 2>/dev/null || true
+fi
+# What still runs in the background. The payload's own key again, with an entry
+# after it: an empty list costs no Python.
+re='"background_tasks"[[:space:]]*:[[:space:]]*\[[[:space:]]*\{'
+if [ "$event" = Stop ] && [[ $PAYLOAD =~ $re ]]; then
+    note=$({ printf '%s' "$PAYLOAD" | python3 -I -S -B "${BASH_SOURCE[0]%/*}/../turn_marks.py"; } 2>/dev/null) || note=""
+    [ -z "$note" ] || { (umask 177; printf '%s\n' "$note" >"$BOT_DIR/data/.turn-tasks"); } 2>/dev/null || true
 fi
 exit 0

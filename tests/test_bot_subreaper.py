@@ -327,6 +327,8 @@ def test_it_reaps_and_waits_for_what_outlives_the_session(scratch, start):
     session = start(f"setsid sleep 600 & echo $! > {record}\nexec sleep 600\n")
     survivor = int(wait_for(lambda: record.exists() and record.read_text().strip(), "the survivor"))
     assert session.subreaper, session.report_text
+    # Its pid is known before it has run setsid, and until then the hangup ends it too.
+    wait_for(lambda: os.getsid(survivor) == survivor, "the survivor to leave the pane's session")
     session.tmux("kill-server")
     # The setsid'd sleep left the pane's terminal session, so the hangup that
     # ends the session misses it; it re-parents to the subreaper, which reaps
@@ -357,10 +359,13 @@ def test_it_sleeps_while_it_waits(start):
 def test_it_holds_nothing_it_inherited(scratch, start):
     # The starter holds a file open on fd 8, as start-bot.sh holds its own; the
     # subreaper lets go of it before it reports. Read once it has re-executed:
-    # for a few ms before that, the interpreter holds its own script open.
+    # for a few ms before that, the interpreter holds its own script open. The
+    # name shows a moment before the file it was written to is closed, so the
+    # list is waited for too: one that stays open still fails here.
     session = start("exec sleep 600\n", hold=scratch / "held")
     wait_for(lambda: comm(session.subreaper) == "bot-subreaper", "the subreaper's re-execution")
-    assert sorted(os.listdir(f"/proc/{session.subreaper}/fd"), key=int) == ["0", "1", "2"]
+    wait_for(lambda: sorted(os.listdir(f"/proc/{session.subreaper}/fd"), key=int) == ["0", "1", "2"],
+             "the subreaper to hold only its three standard descriptors")
 
 
 def test_it_closes_what_it_inherited_under_an_unlimited_descriptor_limit(scratch):

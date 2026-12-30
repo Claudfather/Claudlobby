@@ -95,12 +95,12 @@ def _claude(tmp_path: Path) -> Path:
 
 
 def _registry(home: Path, directory: Path, refs) -> None:
-    """Each plugin installed for *directory* alone, with no user-scope entry: the
-    case #3090 is about, which plugin_ensure counts as installed and updates."""
+    """Each plugin installed at the user scope, so plugin_ensure updates it, and
+    for *directory* too."""
     path = home / ".claude" / "plugins" / "installed_plugins.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"version": 2, "plugins": {
-        ref: [{"scope": "local", "projectPath": str(directory),
+        ref: [{"scope": "user"}, {"scope": "local", "projectPath": str(directory),
                "installPath": str(home / "cache" / ref / "1.0.0"), "version": "1.0.0"}]
         for ref in refs}}) + "\n")
 
@@ -174,7 +174,8 @@ def test_a_failed_update_at_start_reaches_the_manager_once_and_the_start_goes_on
     assert record == ["spawned", f"pane lead-socket lead: [FLEET-ALERT] plugin_update_failed: {reason}"]
     # The plane: one fleet-anchored row, stamped critical, as reload_failed is.
     alerts = [e for e in events if e["type"] == "plugin_update_failed"]
-    assert [(e["bot"], e["source"], e["data"]) for e in alerts] == [("fleet", "alert", {"reason": reason})]
+    assert [(e["bot"], e["source"], e["data"]) for e in alerts] == [
+        ("fleet", "alert", {"reason": reason, "bots": ["worker"]})]
     assert severities == ["critical"]
     # Telegram: one FLEET ALERT to the fleet's alert chat, carrying the same
     # reason (the stub records the chat, its state directory and the text).
@@ -213,7 +214,8 @@ def test_a_long_last_line_reaches_the_pane_and_the_chat_cut_and_cleaned(tmp_path
     texts = [text for _chat, _state, text in (line.split("|", 2) for line in sent.splitlines())]
     assert texts == [f"FLEET ALERT [plugin_update_failed]: {reason}"]
     assert len(texts[0]) <= 4096
-    assert [e["data"] for e in events if e["type"] == "plugin_update_failed"] == [{"reason": reason}]
+    assert [e["data"] for e in events if e["type"] == "plugin_update_failed"] == [
+        {"reason": reason, "bots": ["worker"]}]
     assert [line.split(" ", 1)[1] for line in log.splitlines() if " PLUGIN ERROR " in line] == [
         f"PLUGIN ERROR {_long_failure(ref)}" for ref in PLUGINS]
 
@@ -225,7 +227,7 @@ OTHER_CASES = {
                           ': > "$CLAUDLOBBY_ROOT/state/boot/plugins-updated.1000000000.alpha_Market"',
                           "1", "PLUGIN update skipped (already run this boot)"),
     "installed-at-a-cold-start": ('rm "$HOME/.claude/plugins/installed_plugins.json"', "0",
-                                  "PLUGIN installing alpha@Market (cold start)"),
+                                  "PLUGIN installing alpha@Market (no user-scope install)"),
 }
 # (case, the stub's outcome): the set-up, the once flag, the log line that shows
 # the case was taken, and whether plugin_ensure prints a reason: only an update

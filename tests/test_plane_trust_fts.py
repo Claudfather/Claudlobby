@@ -116,6 +116,21 @@ def test_trust_counts_quarantine_with_reasons(tmp_path):
     assert reasons["ev_worse.json"] == "(no reason recorded)"
 
 
+def test_a_damaged_reason_costs_only_what_cannot_be_read_of_it(tmp_path):
+    _seed(tmp_path)
+    q = tmp_path / "state" / "plane" / "spool" / "quarantine"
+    q.mkdir(parents=True)
+    for name, reason in (("ev_bad.json", b"schema violation: \xff\xfe sender\n"), ("ev_fine.json", b"too large\n")):
+        (q / name).write_text("{}")
+        (q / (name + ".reason")).write_bytes(reason)
+    answer = TestClient(create_app(tmp_path, package=source_package()), raise_server_exceptions=False).get("/api/trust")
+    assert (answer.status_code, answer.json()["state"]) == (200, "ok")
+    data = answer.json()["data"]
+    assert data["quarantined"] == 2
+    assert {r["event"]: r["reason"] for r in data["quarantine_reasons"]} == {
+        "ev_bad.json": "schema violation: \ufffd\ufffd sender", "ev_fine.json": "too large"}
+
+
 def test_trust_emitter_freshness_is_data_driven(tmp_path):
     _seed(tmp_path)
     body = TestClient(create_app(tmp_path, package=source_package())).get("/api/trust").json()
@@ -413,23 +428,6 @@ def test_fleet_liveness_never_trusts_producer_clocks(tmp_path):
     fleets = {f["fleet"]: f for f in body["data"]["fleets"]}
     at = fleets["engineering"]["last_comm_at"]
     assert at is not None and not at.startswith("2099")
-
-
-def test_trust_panel_polls_while_visible():
-    """External review: the trust panel was a one-shot snapshot — green
-    forever while events quarantined behind it. Structural pin (no JS
-    harness): a bounded poll exists, and visibilitychange pauses it."""
-    app_js = (Path(__file__).resolve().parent.parent / "claudlobby"
-              / "plane" / "ui" / "app.js").read_text()
-    assert "setInterval(pollTrust" in app_js
-    assert "clearInterval(trustTimer)" in app_js
-    vis = app_js[app_js.index("visibilitychange"):]
-    assert "trustTimer" in vis[:600], "visibilitychange must pause trust poll"
-    # the ABA guard (external round 2): a monotonic generation, checked
-    # after the await — the view check alone lets an OLD response land
-    # when the operator leaves and returns before it resolves
-    assert "++trustGen" in app_js
-    assert "gen !== trustGen" in app_js
 
 
 def test_completeness_counts_use_the_partial_indexes(tmp_path):

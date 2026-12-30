@@ -214,7 +214,7 @@ def test_the_gate_gives_up_after_bounded_rereads_of_unobservable_jobs(monkeypatc
     """The refusal keeps its message and data, so the canary's own check still reads it; its hint names every
     job and the number of reads."""
     from claudlobby.canary import _Refusal
-    from claudlobby.commands.operator_context import UNOBSERVABLE_REREAD_S, UNOBSERVABLE_REREADS
+    from claudlobby.supervision_inventory import UNOBSERVABLE_REREAD_S, UNOBSERVABLE_REREADS
     refusal = _unobservable_refusal(tmp_path)
     reads = _gate_stand_ins(monkeypatch, tmp_path, [refusal])
     waits = _clock(monkeypatch)
@@ -267,7 +267,7 @@ def _slow_reads(monkeypatch, seconds):
 def test_the_unobservable_rereads_stop_at_their_window_when_reads_take_time(monkeypatch, tmp_path):
     """Each read takes 2 s: the window runs from the first refusal, each wait is cut to the time left, and
     a refusal once the window is spent stands."""
-    from claudlobby.commands.operator_context import UNOBSERVABLE_REREAD_S
+    from claudlobby.supervision_inventory import UNOBSERVABLE_REREAD_S
     refusal = _unobservable_refusal(tmp_path)
     reads = _gate_stand_ins(monkeypatch, tmp_path, [refusal])
     now, waits, starts = _slow_reads(monkeypatch, 2.0)

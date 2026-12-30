@@ -160,7 +160,7 @@ def test_summary_shape(tmp_path, native_stand_ins):
 
 # --- the skills must consume the door, not re-derive the answer -------------
 
-SKILLS = ["selfcheck", "review-status", "status-personal", "eng-status"]
+SKILLS = ["selfcheck", "status-personal", "eng-status"]
 
 
 @pytest.mark.parametrize("skill", SKILLS)

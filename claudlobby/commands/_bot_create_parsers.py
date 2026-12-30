@@ -6,7 +6,7 @@ import argparse
 def register_bot_create(children, dispatch):
     pn = children.add_parser(
         "create",
-        help="Interactive bot creation (or flag-driven for scripts/skills)",
+        help="Write a bot into the file of a team that has not started yet (a running team: bot add)",
     )
     pn.add_argument("--name", help="Bot name (lowercase, e.g. 'eng-1')")
     pn.add_argument("--expertise", help="Comma-separated expertise areas (required)")
@@ -18,18 +18,16 @@ def register_bot_create(children, dispatch):
     )
     pn.add_argument("--mission", help="One-paragraph charter")
     pn.add_argument("--model", help="opus / sonnet / haiku")
-    pn.add_argument("--effort", help="max / default")
+    pn.add_argument("--effort", help="low / medium / high / xhigh / max")
     pn.add_argument("--account", help="Account key from fleet.accounts (e.g. work)")
-    pn.add_argument("--mcp", help="Comma-separated MCP fragments")
+    pn.add_argument("--connectors", help="Comma-separated connectors (server and guide, whichever each has)")
+    for old in ("--mcp", "--integrations"):  # what these were; the command names --connectors for each
+        pn.add_argument(old, nargs="?", const="", help=argparse.SUPPRESS)
     pn.add_argument("--skills", help="Comma-separated skills")
     pn.add_argument("--guardrails", help="Comma-separated guardrails")
     pn.add_argument("--protocols", help="Comma-separated protocols")
     pn.add_argument("--resources", help="Comma-separated resources")
     pn.add_argument("--lessons", help="Comma-separated lessons")
-    pn.add_argument(
-        "--integrations",
-        help="Comma-separated integrations (auto-paired with mcp by default)",
-    )
     pn.add_argument(
         "--remote-control",
         action=argparse.BooleanOptionalAction,

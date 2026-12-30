@@ -1,6 +1,5 @@
 """Account routes are offline. Published fleet references carry no authority."""
 
-import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -141,18 +140,9 @@ def test_references_do_not_change_rendered_bots_permissions_or_services(staging_
 
     def render():
         plan = config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
-        # The compose receipt and manifest digest must follow the new source.
-        # All generated runtime behavior should otherwise be identical.
-        digest = hashlib.sha256(case.paths.fleet_yaml.read_bytes()).hexdigest().encode()
-        outputs = {}
-        for change in plan.changes:
-            name = Path(change.target).name
-            if name == "bot.conf":
-                content = plan.content(change)
-                assert digest in content
-                outputs[change.target] = content.replace(digest, b"<manifest digest>")
-            elif name != "composed.json":
-                outputs[change.target] = change.after
+        # Only the compose receipt follows the new source. All generated runtime behavior is identical.
+        outputs = {change.target: change.after for change in plan.changes if Path(change.target).name != "composed.json"}
+        assert any(Path(target).name == "bot.conf" for target in outputs)
         shutil.rmtree(plan.directory)
         return outputs
 

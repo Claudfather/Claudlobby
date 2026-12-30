@@ -84,7 +84,7 @@ def test_managed_owner_policy_refuses_replacing_an_anchor_used_by_another_job(tm
     assert policy.read_text()==original
 
 from claudlobby import composer as composer_mod
-from claudlobby.config import _load_system_defaults, host_unit_name, load_host_jobs
+from claudlobby.config import _load_system_defaults, host_unit_name, load_all_host_jobs, load_host_jobs
 from claudlobby import switches as sw
 from tests.package_fixtures import source_package, git_package
 from claudlobby.paths import Paths
@@ -152,7 +152,7 @@ def test_arming_one_job_keeps_every_other_job_and_field_as_packaged(override):
     # names, silently dropping every other job's schedule and enroll state.
     packaged = copy.deepcopy(_load_system_defaults()["host"]["jobs"])
     override.write_text("host: { jobs: { update-siblings: { enroll: true } } }\n")
-    jobs = load_host_jobs()
+    jobs = load_all_host_jobs()
     assert set(jobs) == set(packaged)
     for name, cfg in packaged.items():
         if name != "update-siblings":
@@ -219,7 +219,7 @@ def test_host_job_reads_effective_host_override_without_fleet_merge(tmp_path, ov
     assert main(["--root", str(tmp_path), "host", "job", "show", "claude-update", "--json"]) == 0
     shown = json.loads(capsys.readouterr().out)
     assert shown["data"]["job"] == load_host_jobs()["claude-update"]
-    assert "host update apply" in shown["data"]["enrollment_hint"]
+    assert "config apply" in shown["data"]["enrollment_hint"]
 
     assert main(["--root", str(tmp_path), "host", "job", "show", "claude-update"]) == 0
     lines = capsys.readouterr().out.splitlines()

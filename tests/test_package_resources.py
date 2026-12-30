@@ -16,10 +16,12 @@ import pytest
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
+from claudlobby.commands._setup_parsers import TEMPLATES
 from tests.conftest import constructed_env
 
 
 REPO = Path(__file__).resolve().parents[1]
+TEAM_SEEDS = tuple(f"examples/teams/{team}/fleet.yaml" for team in TEMPLATES)
 
 
 def _run(args, cwd):
@@ -222,6 +224,26 @@ def _launch(installation, *args, **env):
                           env=constructed_env(**env), capture_output=True, text=True, timeout=30)
 
 
+def test_source_update_requires_the_installed_launcher(capsys):
+    from claudlobby.__main__ import main
+
+    with pytest.raises(SystemExit) as help_requested:
+        main(["update", "--help"])
+    assert help_requested.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "installed launcher" in help_text and "--json" in help_text
+    assert main(["update"]) == 6
+    assert "installed launcher" in capsys.readouterr().err
+    assert main(["update", "--json"]) == 6
+    answer = json.loads(capsys.readouterr().out)
+    assert answer["error"]["code"] == "unavailable" and "installed launcher" in answer["error"]["message"]
+    assert main(["--host", "example", "--json", "update"]) == 2
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "invalid_argument"
+    with pytest.raises(SystemExit) as abbreviated:
+        main(["update", "--j"])
+    assert abbreviated.value.code == 2
+
+
 def test_stable_launcher_executes_actual_source_cli_without_resource_copies(tmp_path):
     installation = _stable_launcher(tmp_path)
     shutil.copytree(REPO / "claudlobby", installation.source / "claudlobby", dirs_exist_ok=True,
@@ -394,7 +416,7 @@ def test_installed_resources_match_direct_and_sdist_wheels(tmp_path):
     # A private local revision lets the real bundle consumer validate its wheel identity.
     _run(["git", "init", "--quiet"], source)
     _run(["git", "add", "."], source)
-    assert {"examples/teams/revenue-web-app/fleet.yaml", "examples/teams/local-project/fleet.yaml", "examples/teams/project-team/fleet.yaml"} <= set(_run(["git", "ls-files"], source).splitlines())
+    assert set(TEAM_SEEDS) <= set(_run(["git", "ls-files"], source).splitlines())
     _run(["git", "-c", "user.name=Build fixture", "-c", "user.email=fixture@example.invalid",
           "commit", "--quiet", "-m", "Record isolated package fixture"], source)
     ignored = ("voices/local/operator.md", "library/skills/printify/config.json",
@@ -442,13 +464,10 @@ def test_installed_resources_match_direct_and_sdist_wheels(tmp_path):
     assert "claudlobby/_resources/library/voices/vito-corleone.md" in payload
     assert not any(name.startswith("claudlobby/_resources/voices/") for name in payload)
     for name in ("fleet.yaml.seed", "fleet.yaml.example", "projects.yaml.seed", ".env.seed.example",
-                 "missions/fleet.md.seed", "examples/teams/revenue-web-app/fleet.yaml", "examples/teams/local-project/fleet.yaml",
-                 "examples/teams/project-team/fleet.yaml"):
+                 "missions/fleet.md.seed", *TEAM_SEEDS):
         assert payload["claudlobby/_resources/seeds/" + name][0] == (source / name).read_bytes()
         source_inputs.add(source / name)
     assert payload["claudlobby/system.yaml"][0] == (source / "claudlobby/system.yaml").read_bytes()
-    # The key check's table rides in every wheel, an sdist-built one included.
-    assert payload["claudlobby/key_checks.yaml"][0] == (source / "claudlobby/key_checks.yaml").read_bytes()
     probe = source / "claudlobby/preinstall/host-readiness-probe.sh"
     assert payload["claudlobby/preinstall/host-readiness-probe.sh"] == (probe.read_bytes(), 0o111)
     installer = source / "claudlobby/preinstall/host-install-v1.sh"
@@ -568,10 +587,10 @@ local = _template_config('local-project', 'local-team', None, 'Review local code
 local_fleet, _ = load_fleet_snapshot(Path('/unused/fleet.yaml'), local, None)
 assert set(local_fleet.bots) == {'lead', 'engineer', 'reviewer'}
 assert not local_fleet.plugins.required
-assert all(not bot.mcp and (bot.scope is None or not bot.scope.repos) and bot.mounts == {'project': str(project)} for bot in local_fleet.bots.values())
+assert all(not bot.connectors and (bot.scope is None or not bot.scope.repos) and bot.mounts == {'project': str(project)} for bot in local_fleet.bots.values())
 """], tmp_path)
     template_help = _run([cli, "fleet", "setup", "--help"], tmp_path)
-    assert "--template {revenue-web-app,local-project,project-team}" in template_help and "--repository OWNER/REPO" in template_help
+    assert "--template {" + ",".join(TEMPLATES) + "}" in " ".join(template_help.split()) and "--repository OWNER/REPO" in template_help
 
     data, outside = tmp_path / "data", tmp_path / "outside"
     data.mkdir()
@@ -831,7 +850,7 @@ def test_setup_wait_refuses_unknown_or_unhealthy_status_without_runtime_import(t
     assert not installation.environment.exists()
 
 
-def test_setup_wait_timeout_reaps_owned_status_reader_and_retains_original_refs(tmp_path, capsys):
+def test_setup_wait_timeout_reaps_owned_status_reader_and_retains_original_refs(tmp_path, capsys, monkeypatch):
     import os
     from claudlobby.installation import _setup_wait, InstallationError
     installation = _stable_launcher(tmp_path)
@@ -840,6 +859,20 @@ from pathlib import Path
 root=Path(sys.argv[sys.argv.index('--root')+1]);(root/'read-pid').write_text(str(os.getpid()))
 while True:time.sleep(.1)
 """)
+    real = subprocess.Popen
+
+    def running(*args, **kwargs):
+        """The read's time counts from here, so a slow computer cannot spend it before the reader runs."""
+        process = real(*args, **kwargs)
+        try:
+            _until_file(installation.data_root / "read-pid")
+        except BaseException:
+            process.kill()
+            process.wait()
+            raise
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", running)
     with pytest.raises(InstallationError, match="original operation"):
         _setup_wait(installation, _SETUP_BINDING, constructed_env(), seconds=.5, read_seconds=.2)
     child = int((installation.data_root / "read-pid").read_text())

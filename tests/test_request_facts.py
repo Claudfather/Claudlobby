@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from claudlobby.plane.contracts import validate_request
+from claudlobby.plane.contracts import ContractViolation, validate_request
 from claudlobby.plane.db import connect, db_file
 from claudlobby.plane.emit_api import validate_item
 from claudlobby.plane.identity import resolve, resolve_party
@@ -57,8 +57,13 @@ def test_duplicate_success_is_not_content_proof_and_partial_batch_refuses(batch)
     ingest_many(conn, items[:1], host_uid=host)
     assert reconcile_facts(conn, facts).status == "conflict"
     ingest_many(conn, items[1:], host_uid=host)
-    conn.execute("UPDATE work_items SET title='different effect'")
+    # Ingest leaves the schema version out of its comparison, so its "duplicate" is no proof of content.
+    conn.execute("UPDATE work_items SET schema_version='0.9.0'")
     assert all(outcome.duplicate for outcome in ingest_many(conn, items, host_uid=host))
+    assert reconcile_facts(conn, facts).status == "conflict"
+    conn.execute("UPDATE work_items SET schema_version='1.0.0', title='different effect'")
+    with pytest.raises(ContractViolation, match="already stored as another event; differs: title"):
+        ingest_many(conn, items, host_uid=host)
     assert reconcile_facts(conn, facts).status == "conflict"
 
 

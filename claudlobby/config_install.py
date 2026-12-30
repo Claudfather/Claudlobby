@@ -8,7 +8,7 @@ workspaces stay beside targets so recovery never crosses filesystems.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import os
 from pathlib import Path
@@ -17,10 +17,15 @@ import shutil
 import tempfile
 
 from .config_plan import RenderedConfiguration, PlanError, _digest, _json, _sync, path_state, read_plan, read_rendered
+from .git_update import left_running
 
 
 class ConfigInstallError(PlanError):
     """Unproven or changed configuration state; stop without overwriting it."""
+
+
+class PublicationConflict(ConfigInstallError):
+    """An observed destination differs from the approved journal."""
 
 
 @dataclass(frozen=True)
@@ -154,6 +159,31 @@ def change_effect(change) -> str:
     return "mode" if _modeless(before) == _modeless(after) else "content"
 
 
+def _is_of(target: str, homes) -> bool:
+    return any(Path(target).is_relative_to(home) for home in homes)
+
+
+def bots_reached(render) -> set[str]:
+    """The bots ("team/bot") for which a render writes something anew: in their folder, their service among it, or their
+    Telegram list. ``render`` may still be in memory (``config_plan.ConfigPlanBuilder``)."""
+    changes = render.changes.values() if isinstance(render.changes, dict) else render.changes
+    anew = [change.target for change in changes if change_effect(change) != "unchanged"]
+    return {bot for bot, homes in render.effects["bot_paths"].items() if any(_is_of(target, homes) for target in anew)}
+
+
+def _published_here(plan: RenderedConfiguration, operation: dict) -> list:
+    """The changes that this update writes or proves: all of the plan but those of the bots that it leaves running
+    (``stays_up``). Nothing changes in their files, and such a bot may write some of them itself meanwhile, like the
+    answers to its own questions about Telegram."""
+    running = left_running(operation)
+    if not running:
+        return list(plan.changes)
+    if reached := bots_reached(plan).intersection(running):
+        raise ConfigInstallError(f"publication would change a bot that keeps running: {', '.join(sorted(reached))}")
+    homes = [home for bot in running for home in plan.effects["bot_paths"][bot]]
+    return [change for change in plan.changes if not _is_of(change.target, homes)]
+
+
 def _backup(path: Path, node: dict, contents: dict, staged: set[str], plan: RenderedConfiguration) -> None:
     if node["kind"] == "file":
         if node["sha256"] in staged:
@@ -168,13 +198,61 @@ def _backup(path: Path, node: dict, contents: dict, staged: set[str], plan: Rend
             _backup(path / name, child, contents, staged, plan)
 
 
-def _prepare_rows(plan):
+def _shared_outputs(plan):
+    """A typed update never writes a declaration. Only channel access is both input and output."""
+    if "update_intent" not in plan.effects:
+        return set()
+    declarations = {item["path"] for pair in plan.effects["fleet_sources"].values() for item in pair.values()}
+    shared = {path for paths in plan.effects["bot_paths"].values() for path in paths[1:]}
+    targets = {change.target for change in plan.changes}
+    if "authored_edit" in plan.effects or declarations & targets:
+        raise ConfigInstallError("an update cannot write a fleet or project declaration")
+    if targets.intersection(plan.inputs) != shared:
+        raise ConfigInstallError("the update has an unrecognized shared output")
+    for change in plan.changes:
+        if change.target in shared and (
+                change.before["node"]["kind"] not in ("file", "absent")
+                or change.after["kind"] != "file" or change.before != plan.inputs[change.target]["state"]
+                or change.before["resolved"] != change.target
+                or plan.effects["update_intent"] == "software" and change.before["node"] != change.after):
+            raise ConfigInstallError("channel access changed or cannot be published safely")
+    return shared
+
+
+def missing_review_output(plan, current):
+    """A changed output needs its verified old copy for comparison. An exact repair does not."""
+    published = {row["target"]: row["state"] for row in current["owned_outputs"]}
+    for change in plan.changes:
+        old = published.get(change.target)
+        if old and old["kind"] not in ("directory", "absent") and old != change.after:
+            if change.before["node"] != _desired(old):
+                return True
+    return False
+
+
+def check_publication_targets(plan, current):
+    """A software update cannot repair drift by overwriting someone's changed settings."""
+    _shared_outputs(plan)
+    if plan.effects["update_intent"] == "software":
+        published = {row["target"]: _desired(row["state"]) for row in current["owned_outputs"]
+                     if row["state"]["kind"] != "directory"}
+        for change in plan.changes:
+            if change.before["node"] != published.get(change.target):
+                raise ConfigInstallError(f"published output changed at {change.target}")
+            published.pop(change.target)
+        # A previous cleanup of an obsolete link is not a permanent output.
+        if any(node["kind"] != "absent" for node in published.values()):
+            raise ConfigInstallError("an update would omit a published output")
+
+
+def _prepare_rows(plan, changes):
     rows, contents = {}, {}
+    shared = _shared_outputs(plan)
     staged = {path.name for path in (plan.directory / "files").iterdir()}
     reserved = [plan.data_root / "state" / name
                 for name in ("activations", "config-plans", "releases", "plane", "owner", "update-work")
                 ] + [plan.data_root / "state/update.json", plan.data_root / "state/config.json"]
-    for change in plan.changes:
+    for change in changes:
         target = Path(change.target)
         # The leaf itself may be an owned symlink into the old selected
         # release. Replacement renames that leaf; it does not write through
@@ -203,6 +281,8 @@ def _prepare_rows(plan):
             if change.before["node"]["kind"] != "file" or after["kind"] != "file":
                 raise ConfigInstallError("a reviewed declaration must replace an ordinary file")
             rows[str(target)]["authored"] = True
+        if str(target) in shared:
+            rows[str(target)]["shared"] = True
         if rows[str(target)]["ensure"] and change.before["node"]["kind"] != "absent":
             raise ConfigInstallError("an ensured directory must have been absent in the plan")
         if not unchanged:
@@ -215,6 +295,12 @@ def _identity(path: Path) -> list[int]:
     return [info.st_dev, info.st_ino]
 
 
+def _is_still(path: Path, saved: list[int] | None) -> bool:
+    """Whether this is still the folder of the saved identity. Its device number does not count: macOS
+    gives a volume that number when it mounts it, so a restart of the computer can change it."""
+    return saved is not None and _identity(path)[1] == saved[1]
+
+
 def _matches(row: dict, node: dict) -> bool:
     target = Path(row["target"])
     return str(target.parent.resolve()) == row["parent"] and path_state(target)["node"] == node
@@ -223,7 +309,7 @@ def _matches(row: dict, node: dict) -> bool:
 def _ensured(row: dict) -> bool:
     target = Path(row["target"])
     return (str(target.parent.resolve()) == row["parent"] and target.is_dir()
-            and not target.is_symlink() and _identity(target) == row.get("identity")
+            and not target.is_symlink() and _is_still(target, row.get("identity"))
             and target.stat().st_mode & 0o777 == row["after"]["mode"])
 
 
@@ -243,12 +329,12 @@ def _workspace(row: dict) -> Path | None:
             and path_state(path)["node"]["kind"] == "absent"):
         return None  # deletion completed before its final journal update
     if (path.parent != Path(row["target"]).parent or path.is_symlink()
-            or not path.is_dir() or _identity(path) != work["identity"]):
+            or not path.is_dir() or not _is_still(path, work["identity"])):
         raise ConfigInstallError(f"replacement workspace changed: {path}")
     allowed = {"next": work["desired"], "previous": work["original"]}
     for child in path.iterdir():
         actual = path_state(child)["node"]
-        if row.get("authored") and row["status"] == "installing" and child.name == "previous":
+        if (row.get("authored") or row.get("shared")) and row["status"] == "installing" and child.name == "previous":
             continue  # A concurrent save may have reached the private before-image.
         if (child.name not in allowed
                 or not (_remaining(actual, allowed[child.name]) if work.get("cleaning")
@@ -269,12 +355,12 @@ def _check_rows(journal: dict) -> None:
             work = row["work"]
             valid = (_matches(row, work["original"]) or _matches(row, work["desired"])
                      or (_matches(row, {"kind": "absent"})
-                         and (row.get("authored")
+                         and (row.get("authored") or row.get("shared")
                               or path_state(workspace / "previous")["node"] == work["original"])))
         else:
             raise ConfigInstallError("unsupported publication progress")
         if not valid:
-            raise ConfigInstallError(f"foreign configuration change at {row['target']}")
+            raise PublicationConflict(f"foreign configuration change at {row['target']}")
         if "work" in row:
             _workspace(row)
 
@@ -324,15 +410,17 @@ def _begin(directory: Path, journal: dict, row: dict) -> None:
     _save(directory, journal)  # intent durable BEFORE any live rename
 
 
-def _publish_authored(row, workspace):
+def _publish_exclusive(row, workspace):
     """Move the actual before-image aside, then publish without replacing a local save."""
     target = Path(row["target"])
     original, desired = row["work"]["original"], row["work"]["desired"]
     previous, replacement = workspace / "previous", workspace / "next"
     found = path_state(previous)["node"]
-    if found["kind"] == "absent" or (found == original and _matches(row, original)):
+    label = "channel access" if row.get("shared") else "reviewed declaration"
+    if original["kind"] != "absent" and (
+            found["kind"] == "absent" or (found == original and _matches(row, original))):
         if not _matches(row, original):
-            raise ConfigInstallError(f"reviewed declaration changed at {target}")
+            raise ConfigInstallError(f"{label} changed at {target}")
         previous.unlink(missing_ok=True)
         _replace(target, previous)
         found = path_state(previous)["node"]
@@ -343,19 +431,21 @@ def _publish_authored(row, workspace):
             os.link(previous, target, follow_symlinks=False)
         except FileExistsError as exc:
             raise ConfigInstallError(
-                f"reviewed declaration changed at {target}; retained at {previous}") from exc
+                f"{label} changed at {target}; retained at {previous}") from exc
         _sync(target.parent)
         previous.unlink()
         _sync(workspace)
-        raise ConfigInstallError(f"reviewed declaration changed at {target}; local edit restored")
+        raise ConfigInstallError(f"{label} changed at {target}; local edit restored")
     if _matches(row, desired):
+        if row.get("shared") and not target.samefile(replacement):
+            raise ConfigInstallError(f"{label} replaced at {target}")
         return  # The same no-clobber publication survived an interruption.
     try:
         os.link(replacement, target)
     except FileExistsError as exc:
-        raise ConfigInstallError(f"reviewed declaration changed at {target}") from exc
+        raise ConfigInstallError(f"{label} changed at {target}") from exc
     if not _matches(row, desired):
-        raise ConfigInstallError(f"reviewed declaration changed during publication at {target}")
+        raise ConfigInstallError(f"{label} changed during publication at {target}")
 
 
 def _finish(directory: Path, journal: dict, row: dict) -> None:
@@ -366,8 +456,8 @@ def _finish(directory: Path, journal: dict, row: dict) -> None:
     at_desired = _matches(row, desired)
     if row["ensure"] and row["status"] == "installing":
         at_desired = at_desired and _ensured(row)
-    if row.get("authored"):
-        _publish_authored(row, workspace)
+    if row.get("authored") or row.get("shared"):
+        _publish_exclusive(row, workspace)
     elif not at_desired:
         if _matches(row, original):
             if original["kind"] == "directory" or desired["kind"] in ("directory", "absent"):
@@ -437,6 +527,7 @@ def _publication(plan: RenderedConfiguration, store, *, required: bool):
     operation = store.load()
     if (operation is None or store.root != plan.data_root
             or operation.get("config_fingerprint") != plan.fingerprint
+            or operation.get("update_intent") != plan.effects.get("update_intent")
             or operation.get("target") != plan.revision):
         raise ConfigInstallError("publication differs from the current update")
     if read_rendered(plan.data_root, plan.fingerprint) != plan:
@@ -458,28 +549,49 @@ def _publication(plan: RenderedConfiguration, store, *, required: bool):
             or journal.get("directory") != str(directory)
             or journal.get("fingerprint") != plan.fingerprint):
         raise ConfigInstallError("configuration publication identity changed")
-    expected = {change.target: change for change in plan.changes}
+    expected = {change.target: change for change in _published_here(plan, operation)}
     actual = {row["target"]: row for row in journal["rows"]}
     if len(actual) != len(journal["rows"]) or not set(expected).issubset(actual):
         raise ConfigInstallError("configuration publication coverage changed")
     authored = plan.effects.get("authored_edit")
+    shared = _shared_outputs(plan)
     if authored is not None and (authored not in expected or journal["rows"][0]["target"] != authored):
         raise ConfigInstallError("configuration publication must check the authored declaration first")
     for target, row in actual.items():
+        if bool(row.get("shared")) != (target in shared):
+            raise ConfigInstallError("configuration publication changed which paths are shared")
         if bool(row.get("authored")) != (target == authored):
             raise ConfigInstallError("configuration publication changed which path is authored")
         if target in expected:
             change = expected[target]
-            if row["before"] != change.before or row["after"] != _desired(change.after):
+            if (row["before"] != change.before or row["after"] != _desired(change.after)
+                    or row["ensure"] is not (change.after["kind"] == "directory")):
                 raise ConfigInstallError("configuration publication bytes changed")
         elif (not row["ensure"] or row["before"]["node"] != {"kind": "absent"}
                 or row["after"] != {"kind": "directory", "mode": 0o755, "entries": {}}
                 or not any(Path(item).is_relative_to(target) and item != target for item in expected)):
             raise ConfigInstallError("configuration publication includes an unowned parent")
+        if "work" in row and (row["work"]["original"] != row["before"]["node"]
+                              or row["work"]["desired"] != row["after"]):
+            raise ConfigInstallError("configuration replacement differs from its reviewed bytes")
     for digest in journal["blobs"]:
         _blob(directory, digest)
     journal = {**journal, "_plan": plan, "_persist": persist}
     _check_rows(journal)
+    if "update_intent" in plan.effects and operation["phase"] != "prepare":
+        # The journal checks shared destinations. The last full pre-stop check in
+        # _verify_prepared_update binds the declarations. Later edits stay pending.
+        omit = set(shared)
+        omit.update(item["path"] for pair in plan.effects["fleet_sources"].values() for item in pair.values())
+        # Host jobs (including restart notice) were rendered from the same snapshot.
+        if plan.effects["update_intent"] == "settings":
+            omit.update(plan.effects.get("settings_sources", ()))
+            omit.add(plan.effects.get("host_policy_path"))
+        # Live inputs take precedence even when the same file also supplies copied settings.
+        for role in ("restore_accounts", "restore_charters"):
+            omit.difference_update(map(os.path.abspath, plan.effects.get(role, {}).values()))
+        replace(plan, inputs={key: row for key, row in plan.inputs.items() if key not in omit},
+                changes=()).check_inputs()
     return directory, journal, persist
 
 
@@ -493,7 +605,7 @@ def prepare_publication(plan: RenderedConfiguration, store) -> str:
     if existing is not None:
         return existing["status"]
     plan.check_inputs()
-    rows, contents = _prepare_rows(plan)
+    rows, contents = _prepare_rows(plan, _published_here(plan, store.load()))
     authored = plan.effects.get("authored_edit")
     ordered = sorted(rows, key=lambda path: (path != authored, path))
     journal = {"schema": 2, "directory": str(directory), "fingerprint": plan.fingerprint,
@@ -528,10 +640,21 @@ def apply_publication(plan: RenderedConfiguration, store) -> str:
     directory, journal, _ = _publication(plan, store, required=True)
     if journal["status"] not in {"prepared", "applying", "applied"}:
         raise ConfigInstallError("configuration publication cannot resume from this state")
-    if journal["status"] == "prepared" and plan.effects.get("authored_edit"):
-        plan.check_inputs()  # Local edits after quiescence must also refuse before publication.
+    # Local edits after quiescence must also refuse before publication. Beside bots that run on it's the team's file and
+    # everything that is written anew (`_check_rows`): such a bot may write what a render reads of it.
+    if journal["status"] == "prepared" and plan.effects.get("authored_edit") and not left_running(operation):
+        plan.check_inputs()
     _apply(directory, journal)
     return journal["status"]
+
+
+def verify_publication(plan: RenderedConfiguration, store, *, applied: bool) -> None:
+    """The frozen render, journal and live outputs must agree on both sides of the commit."""
+    _, journal, _ = _publication(plan, store, required=True)
+    expected = "applied" if applied else "prepared"
+    if journal["status"] != expected or any(row["status"] != ("applied" if applied else "pending")
+                                            or "work" in row for row in journal["rows"]):
+        raise ConfigInstallError("the configuration publication is incomplete")
 
 
 def verify_authored_publication(plan: RenderedConfiguration, store) -> None:

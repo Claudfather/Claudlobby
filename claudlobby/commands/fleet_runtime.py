@@ -6,7 +6,21 @@ from dataclasses import asdict
 
 from ..command_result import CommandFailure, CommandOutput
 from ..runtime_admission import runtime_provenance
-from .bot_runtime import drift_cause, exiting_hint, failure_cause, lifecycle_notes, native_state_refusal
+from ..stop_request import NOBODY_LOOKS
+from .bot_runtime import (drift_cause, exiting_hint, failure_cause, lead_line, lifecycle_notes, native_state_refusal,
+                          restart_notes, restart_unrecorded, stopping_lines)
+
+
+def _cancel_data(result) -> dict:
+    return {"bots": [{"bot": bot, "outcome": outcome} for bot, outcome in result.bots],
+            **({"lead_kept": result.lead_kept} if result.lead_kept else {})}
+
+
+def _left_out_line(row, done: str) -> str:
+    """The bot's line when a note kept it out of the sweep."""
+    from ..leave_alone import refusal
+
+    return f"{row.fleet}/{row.bot}: {refusal(row.bot, done, **row.left_alone).removeprefix(f'{row.bot} is ')}"
 
 
 def dispatch(args) -> CommandOutput:
@@ -30,7 +44,8 @@ def dispatch(args) -> CommandOutput:
         raise CommandFailure("invalid_argument", "reconcile covers every declared bot")
     data = {"fleet": args.fleet, "requested": action,
             "workers_only": bool(getattr(args, "workers", False)),
-            "completed": [], "failed_bot": None}
+            "completed": [], "failed_bot": None, "failed_bots": []}
+    start = f"fleet start{' --workers' if data['workers_only'] else ''}"
     try:
         root = resolve_paths(root=args.root).root
         if action == "pulse":
@@ -69,40 +84,88 @@ def dispatch(args) -> CommandOutput:
                           f"(declared={bot.declared}, enrolled={bot.enrolled}, "
                           f"native={bot.native_active}, session={bot.session})"
                           for bot in result.bots)
+        elif getattr(args, "cancel", False):
+            from ..fleet_stop import cancel_fleet_stop
+            result = cancel_fleet_stop(root=root, fleet=args.fleet, workers_only=bool(args.workers))
+            said = {"kept": "its stop is taken back; it keeps running.",
+                    "begun": f"too late: it is already being stopped. {start} brings it back once it is down.",
+                    "stopped": f"already stopped, and it stays so. {start} brings it back.",
+                    "running": "no stop was waiting; it keeps running.",
+                    "refused": "a person asked for this stop, so a bot cannot take it back."}
+            return CommandOutput(
+                {"fleet": result.fleet, "requested": action, "workers_only": result.workers_only,
+                 **_cancel_data(result), "native_outcome": "unattempted"},
+                lines=(*(f"{result.fleet}/{bot}: {said[outcome]}" for bot, outcome in result.bots),
+                       *((lead_line(result),) if result.lead_kept else ())))
         else:
-            result = set_fleet_running(root=root, fleet=args.fleet, action=action,
-                                       workers_only=bool(getattr(args, "workers", False)))
+            if action == "stop":
+                from ..fleet_stop import stop_fleet
+                result = stop_fleet(root=root, fleet=args.fleet, workers_only=bool(getattr(args, "workers", False)),
+                                    now=bool(getattr(args, "now", False)))
+            else:
+                result = set_fleet_running(root=root, fleet=args.fleet, action=action,
+                                           workers_only=bool(getattr(args, "workers", False)))
             data = {"fleet": result.fleet, "release_id": result.release_id,
                     "requested": result.action, "workers_only": result.workers_only,
-                    "completed": [asdict(bot) for bot in result.completed], "failed_bot": None, **runtime_provenance(result)}
+                    "completed": [asdict(bot) for bot in result.completed], "failed_bot": None, "failed_bots": [], **runtime_provenance(result)}
             # under each bot, what bot start or stop prints about its record (#2243)
+            done = {"start": "started", "stop": "stopped", "restart": "restarted"}[action]
             lines = tuple(line for bot in result.completed for line in (
+                stopping_lines(bot)[0] if bot.state == "stopping" else
+                _left_out_line(bot, done) if bot.left_alone else
                 f"{bot.fleet}/{bot.bot}: {bot.state}; readiness={bot.readiness}",
-                *(f"{bot.fleet}/{bot.bot}: {note}" for note in lifecycle_notes(bot))))
+                *(f"{bot.fleet}/{bot.bot}: {note}" for note in (
+                    *lifecycle_notes(bot), *(restart_notes(bot) if action == "restart" else ())))))
+            if any(bot.left_alone for bot in result.completed):
+                lines += ("To do it anyway, take the note away first: bot leave-alone BOT --end",)
+            waiting = [bot for bot in result.completed if bot.state == "stopping"]
+            if waiting:
+                stop = f"fleet stop{' --workers' if result.workers_only else ''}"
+                lines += (*((f"To stop them at once, run {stop} --now; to keep them running, run {stop} --cancel.",)
+                            if not all(bot.stopping_fixed for bot in waiting) else ()),
+                          *((NOBODY_LOOKS,) if any(bot.nobody_looks for bot in waiting) else ()))
         return CommandOutput(data, release_id=result.release_id, lines=lines)
     except FleetLifecycleError as exc:
         data["completed"] = [asdict(bot) for bot in exc.completed]
-        data["failed_bot"] = exc.bot
+        data["failed_bot"], data["failed_bots"] = exc.bot, list(exc.failed)
         data["native_outcome"] = "unknown" if exc.effect_attempted else "unattempted"
         data["release_id"] = exc.release_id
         data.update(runtime_provenance(exc))
         message = str(exc)
+        named = f"{message}; {exc.bot}" if len(exc.failed) > 1 else message  # the cause is the first one's
         # A stopped bot's session still exiting holds the sweep up for now (#2981).
         exiting = isinstance(exc.__cause__, (SessionExiting, SessionStillExiting))
-        if isinstance(exc.__cause__, (InventoryError, OSError, SessionStillExiting)):
+        # So does another bot command, on any team of this computer: its refusal names it (#2228).
+        busy = getattr(exc.__cause__, "busy", False)
+        if busy or isinstance(exc.__cause__, (InventoryError, OSError, SessionStillExiting)):
             # A bot's native read failed inside the sweep or the reconciliation, which
             # wrap the failure: name it, as bot start, stop and restart do (#2487). A
             # stopped session still exiting is named too: its text is fixed words and a count.
             data["cause"] = failure_cause(exc.__cause__)
-            message = f"{message}: {data['cause']}"
+            message = f"{named}: {data['cause']}"
         elif drift_cause(exc.__cause__, data):
             # A drifted unit stopped a bot's binding inside the sweep or the
             # reconciliation, which wrap it: name every unit, as the bot doors do (#2954).
-            message = f"{message}: {data['cause']}"
-        hint = "inspect the failed bot before resuming the remaining sweep" if exc.bot else None
+            message = f"{named}: {data['cause']}"
+        if exc.stops_withdrawn:
+            data["stops_withdrawn"] = list(exc.stops_withdrawn)
+            message = f"{message}; the stop that was waiting is taken back for {', '.join(exc.stops_withdrawn)}"
+        if action == "restart":
+            message = restart_unrecorded(exc.__cause__, data, message)
+        cancelled = getattr(exc, "cancelled", None)
+        if cancelled is not None:
+            data.update(_cancel_data(cancelled))
+            if cancelled.lead_kept:
+                message = f"{message}; {lead_line(cancelled)}"
+        hint = (f"bot status {exc.bot} says what it waits for" if action == "stop" else
+                f"look at what failed with bot status, then run {start} again: a bot that runs is left as it is"
+                if action == "start" else
+                "inspect the failed bot before resuming the remaining sweep") if exc.bot else None
         raise CommandFailure("unavailable" if exc.effect_attempted or exc.unavailable else "conflict",
-                             message, data=data, release_id=exc.release_id, retryable=exiting,
-                             hint=exiting_hint("the sweep") if exiting else hint) from exc
+                             message, data=data, release_id=exc.release_id,
+                             retryable=exiting or busy or getattr(exc.__cause__, "held", True) is False,
+                             hint=exiting_hint("the sweep") if exiting else
+                             "retry after the running bot lifecycle operation finishes" if busy else hint) from exc
     except InvalidPathSelector as exc:
         raise CommandFailure("invalid_argument", "invalid fleet root or selector", data=data) from exc
     except ReleaseError as exc:

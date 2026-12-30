@@ -90,12 +90,11 @@ broken. So the carrier is declared and the two lines are DERIVED from it:
 
 ``.env`` tier (of the switch's own scope)
     Read at ``generate`` time, and carried by the composer onto the unit
-    (``Environment=``) and into ``bot.conf``. On its own it does NOT reach a
-    bot session: ``start-bot.sh`` sources the tiers BEFORE ``set -a``, so a
-    bare ``VAR=value`` is assigned unexported and dies with that shell.
+    (``Environment=``) and into ``bot.conf``. A bot session gets it at its
+    next start as well, and ``bot.conf`` wins over it there.
 ``fleet.yaml env:`` → ``bot.conf``
-    The session carrier, and the only one for a door that runs INSIDE a bot's
-    Claude session (the SessionEnd digest; a spin-down the bot runs itself).
+    The session carrier, for a door that runs INSIDE a bot's Claude session
+    (the SessionEnd digest; a spin-down the bot runs itself).
     Declared per bot — ``defaults.env`` is not merged into a bot's env.
 ``system.yaml enroll`` / ``fleet.yaml defaults.jobs``
     Not a flag at all: compose-time. Unarmed composes no unit, so there is
@@ -106,6 +105,8 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING
+
+from .reference_hints import APPLY_SETTINGS
 
 if TYPE_CHECKING:  # pragma: no cover — typing only
     from .config import FleetConfig
@@ -143,8 +144,7 @@ FLEET_SCOPED_CARRIERS = frozenset({ENV_FLEET, BOT_CONF, ENROLL_FLEET, COMPOSE_BO
 _ENV_WHERE = {
     ENV_FLEET: "the fleet-tier .env",
     ENV_HOST: "the host or root .env",
-    BOT_CONF: ("fleet.yaml bots.NAME.env: (then host update apply FULL_COMMIT_SHA; the bot reads it at"
-               " its next start — a .env tier does NOT reach a session)"),
+    BOT_CONF: f"fleet.yaml bots.NAME.env: (then {APPLY_SETTINGS}; the bot reads it at its next start)",
 }
 
 
@@ -179,11 +179,19 @@ class Switch:
     #: an opt-out whose off value Git update REFUSES, before it stops any bot:
     #: its disarm line names that refusal instead of offering the value
     off_refused: bool = False
-    #: COMPOSE_BOT only: what to run after setting the key, and when what it
-    #: composes takes effect. The defaults are the deny-rule shape #1665 set;
+    #: BOT_CONF only: its one reader loads the bot's bot.conf and no .env level,
+    #: so it is on for the bots whose own setting says so and for no other.
+    per_bot: bool = False
+    #: per_bot only: its reader loads the bot's .env levels after bot.conf, so
+    #: a level that sets it wins over the bot's own setting, an empty one too.
+    levels_win: bool = False
+    #: ENROLL_HOST only: the end of an update puts the unit in or takes it away
+    #: itself, so off is an ordinary setting here and no update refuses it
+    update_owns_unit: bool = False
+    #: COMPOSE_BOT only: when what the key composes takes effect, once the
+    #: setting is applied. The defaults are the deny-rule shape #1665 set;
     #: a key whose file is read at SESSION START (#1604's .mcp.json) must say
     #: restart, or the arm line promises something the key cannot do.
-    compose_steps: str = ("claudlobby --root <data-root> host update apply FULL_COMMIT_SHA")
     takes_effect: str = "Git update can restart enrolled bots; the deny then binds on the next tool call"
     takes_effect_off: str = "Git update can restart enrolled bots; the deny is removed for the next tool call"
 
@@ -218,30 +226,31 @@ def _carrier_lines(sw: Switch) -> tuple[str, str]:
             return (f"unset {var} — recording by default",
                     f"{var}=1 in {where} — the ruled harness exemption;"
                     " silences EVERY door at once")
-        disarm = (f"none — first-fleet initialization refuses {var}=0 in {where}; ordinary updates reuse existing registry identities"
+        disarm = (f"none — first-fleet initialization refuses {var}=0 in {where}; an ordinary update with it leaves the recorded rows as they are"
                   if sw.off_refused else f"{var}=0 in {where}")
         return f"unset {var} — on by default", disarm
     if sw.carrier == COMPOSE_BOT:
         return (
             f"bots.<bot>.{sw.config}: true in fleet.yaml on an independent canary root with ONE armed bot first, then"
-            f" {sw.compose_steps} ({sw.takes_effect}); widen to"
+            f" that installation's own claudlobby --root CANARY_DATA config apply ({sw.takes_effect}); widen to"
             f" defaults.{sw.config} once it has run clean",
             f"{sw.config}: false at bots.<bot> or defaults in fleet.yaml, then"
-            f" {sw.compose_steps} ({sw.takes_effect_off})",
+            f" {APPLY_SETTINGS} ({sw.takes_effect_off})",
         )
     if sw.carrier == ENROLL_HOST:
         key = sw.config or f"host.jobs.{sw.job}.enroll"
         extra = f" (plus {sw.config_extra})" if sw.config_extra else ""
         return (
             f"{key}: true in this host's override, ~/.config/claudlobby/system.yaml"
-            f" (host jobs bypass the fleet merge){extra}, then host update apply FULL_COMMIT_SHA",
+            f" (host jobs bypass the fleet merge){extra}, then {APPLY_SETTINGS}",
             f"{key}: false in this host's override, ~/.config/claudlobby/system.yaml"
-            "; removing an existing native consumer is currently refused by Git update",
+            + (f", then {APPLY_SETTINGS}; its end removes the unit" if sw.update_owns_unit else
+               "; removing an existing native consumer is currently refused by Git update"),
         )
     key = sw.config or f"defaults.jobs.{sw.job}.enroll"
     extra = f" (plus {sw.config_extra})" if sw.config_extra else ""
-    return (f"{key}: true in fleet.yaml{extra}, then claudlobby --root <data-root> host update apply FULL_COMMIT_SHA",
-            f"{key}: false in fleet.yaml, then claudlobby --root <data-root> host update apply FULL_COMMIT_SHA")
+    return (f"{key}: true in fleet.yaml{extra}, then {APPLY_SETTINGS}",
+            f"{key}: false in fleet.yaml, then {APPLY_SETTINGS}")
 
 
 #: Every switch the shipped system has. Adding a door with a knob means adding
@@ -255,8 +264,8 @@ SWITCHES: tuple[Switch, ...] = (
     Switch(key="claudna-session-summary", scope=DOOR, polarity=OPT_IN, carrier=COMPOSE_BOT,
            config="claudna.session_summary",
            why_opt_in="model spend (one Haiku call per sealed segment, in the background of the bot's session)",
-           what="let clauDNA summarize this bot's sealed segments; session-export carries the journey to the plane",
-           compose_steps="host update apply FULL_COMMIT_SHA",
+           what="let clauDNA summarize this bot's sealed segments; session-export carries the journey to the plane "
+                "(claudna.harvest: true turns them on too: set both false for none)",
            takes_effect="recorded when the bot's next session opens: bot.conf is read at session start",
            takes_effect_off="from the next session on, sealed segments export as skipped: disabled"),
     Switch(key="claudna-harvest", scope=DOOR, polarity=OPT_IN, carrier=COMPOSE_BOT,
@@ -264,7 +273,6 @@ SWITCHES: tuple[Switch, ...] = (
            why_opt_in="model spend (summaries) and draft-note writes through claudron capture",
            what="opt this bot into clauDNA harvest: composition arms summaries too; typed blocks become unverified "
                 "drafts in CLAUDRON_VAULT_PATH; needs Claudron >= 0.8.0 on the host (PR 6a)",
-           compose_steps="host update apply FULL_COMMIT_SHA",
            takes_effect="recorded when the bot's next session opens: bot.conf is read at session start",
            takes_effect_off="no harvest from the bot's next session on"),
     Switch(key="claudna-precompact-reflect", scope=DOOR, polarity=OPT_IN, carrier=COMPOSE_BOT,
@@ -272,7 +280,6 @@ SWITCHES: tuple[Switch, ...] = (
            why_opt_in="it blocks: clauDNA's PreCompact hook refuses every other compaction until"
                       " /claudna:capture runs, and nobody at a bot's pane runs it (#941)",
            what="let clauDNA's PreCompact hook ask this bot for a capture before it compacts",
-           compose_steps="host update apply FULL_COMMIT_SHA",
            takes_effect="from the bot's next session: bot.conf is read at session start",
            takes_effect_off="from the bot's next session, compactions pass without the prompt"),
     Switch(
@@ -296,8 +303,9 @@ SWITCHES: tuple[Switch, ...] = (
         job="plane-expire",
         plane=True,
         target_workflow=True,
-        what="age the attention queue: a terminal `expired` task event for a "
-             "deadline nothing closed in 7 days",
+        what="age the attention queue: a terminal `expired` task event for an "
+             "assignment over 7 days past its deadline with no task activity in "
+             "those 7 days",
     ),
     Switch(
         key="plane-recording",
@@ -305,9 +313,9 @@ SWITCHES: tuple[Switch, ...] = (
         polarity=SILENCER,
         # The .env tier, and the composer carries the resolved value BOTH ways
         # — onto every fleet job unit (a timer sources no .env) and into
-        # bot.conf (a session sees no unexported tier assignment). Before the
-        # fold this switch reached neither: silencing a fleet left its timers
-        # recording, which is the shape of an off switch that is not one.
+        # bot.conf. Before the fold this switch reached neither: silencing a
+        # fleet left its timers recording, which is the shape of an off switch
+        # that is not one.
         carrier=ENV_FLEET,
         env="PLANE_EMIT_DISABLED",
         plane=True,
@@ -335,8 +343,8 @@ SWITCHES: tuple[Switch, ...] = (
         job="plane-view",
         requires_extra="plane-ui",
         plane=True,
-        what="the read-only operator plane on localhost (needs the [plane-ui] "
-             "extra; fronting it with Tailscale Serve stays yours)",
+        what="this computer's local reads: read-only JSON on localhost, no "
+             "page (needs the [plane-ui] extra)",
     ),
     Switch(
         key="plane-owner",
@@ -344,7 +352,7 @@ SWITCHES: tuple[Switch, ...] = (
         polarity=OPT_IN,
         carrier=ENROLL_HOST,
         job="plane-owner",
-        config_extra="origin, tailscale and optional socket/workspace origins",
+        config_extra="tailscale and optional origin, socket and workspace origins",
         requires_extra="plane-ui",
         plane=True,
         why_opt_in="private write-capable endpoint can spend model budget and mutate operator configuration",
@@ -372,53 +380,9 @@ SWITCHES: tuple[Switch, ...] = (
         env="PLANE_PRUNE_ENABLED",
         job="plane-prune",
         plane=True,
-        what="metric-sample retention: age raw host.*/bot.* samples past 30 "
-             "days by ingested_at — family-scoped, the ledger is never touched",
-    ),
-    # OFF BY DEFAULT BECAUSE IT DELETES DATA -- and this lane is the one that
-    # could delete a RECORD rather than a sample, which is why it is an
-    # allowlist rather than an age sweep. `claudlobby/_runtime_scripts/selfstart-snapshot.sh`'s boot
-    # gate fails CLOSED on an UNREACHABLE rescue-receipt read (its own exit 7:
-    # "a receipt gate that fails OPEN is the one failure this measurement must
-    # never have") -- but a receipt that was PRUNED is not unreachable, it is
-    # absent, and absent reads as a certain no-receipt. So a wrongly-pruned
-    # type breaks a boot-integrity gate without touching it.
-    #
-    # Measured before shipping rather than derived from cadences: 15,422 system
-    # events on this host's one complete post-cutover day, 98% of them the two
-    # allowlisted types (tool_call 12,963, wip_uncommitted 2,163). Keeping the
-    # set at two costs ~2% of the win and removes most of the risk.
-    Switch(
-        key="plane-prune-system-events",
-        # DOOR, not HOST_JOB, and the distinction is load-bearing: the
-        # `plane-prune` timer is ENROLLED and stays so. This is a second lane
-        # INSIDE that job, gated by its own variable -- keying it to the job
-        # would have claimed the job itself was opt-in, which the registry
-        # correctly refused (`system.yaml host.jobs says enrolled=True while
-        # the registry says default_on=False`).
-        scope=DOOR,
-        polarity=OPT_IN,
-        carrier=ENV_HOST,
-        env="PLANE_PRUNE_SYSTEM_EVENTS_ENABLED",
-        # NAMED EVEN THOUGH THE SCOPE IS DOOR, and the two answer different
-        # questions: `scope` says what KIND of thing the switch governs (a lane
-        # INSIDE an armed job, so the enrolment check must not read it as the
-        # job being opt-in), while `job` says WHICH UNIT must carry the
-        # Environment= stamp. Without it the flag is unreachable from a timer's
-        # closed environment however loudly a tier sets it -- #1383's defect,
-        # walked into here by fixing the enrolment half first.
-        job="plane-prune",
-        plane=True,
-        what="system-event retention: age an ALLOWLIST of emit-only system "
-             "events (tool_call, wip_uncommitted) past 30 days by "
-             "ingested_at -- the ledger is never touched, and every other "
-             "event type is kept by construction",
-        why_opt_in="deletes data — and unlike the sample lane beside it, this "
-                   "one could delete a RECORD rather than a sample, which is "
-                   "why it is an allowlist: a wrongly-pruned type breaks "
-                   "selfstart-snapshot.sh's boot gate, which fails closed on "
-                   "an unreachable receipt read but reads an ABSENT receipt "
-                   "as a certain no-receipt",
+        what="retention: raw host.*/bot.* samples and tool_call and "
+             "wip_uncommitted events go 30 days after they were ingested; "
+             "every other event and the ledger stay",
     ),
     Switch(
         key="registry-scan",
@@ -440,8 +404,7 @@ SWITCHES: tuple[Switch, ...] = (
         polarity=OPT_OUT,
         # bot.conf, for the same reason spindown-receipt use
         # it: the door runs inside a bot's own session (every dispatch, every
-        # boot, every keepalive reload), and start-bot.sh sources the .env tiers
-        # BEFORE `set -a`, so a bare tier assignment never reaches it. A
+        # boot, every keepalive reload), whose shell reads bot.conf last. A
         # host-side sender — a hand-run claudlobby/_runtime_scripts/ script, a timer's dispatch — reads
         # the host or root .env instead, which is why the `what` below names
         # both: one door, two kinds of caller.
@@ -465,9 +428,7 @@ SWITCHES: tuple[Switch, ...] = (
         key="spindown-receipt",
         scope=DOOR,
         polarity=OPT_OUT,
-        # bot.conf, not a .env tier: spin-down loads the bot's own bot.conf and
-        # is commonly run BY a bot session, where an unexported tier assignment
-        # was never in the environment to begin with.
+        # bot.conf, not a .env tier: spin-down loads the bot's own bot.conf.
         carrier=BOT_CONF,
         env="SPINDOWN_RECEIPT_ENABLED",
         what="a bot_teardown_started receipt before spin-down runs its legs, "
@@ -486,8 +447,8 @@ SWITCHES: tuple[Switch, ...] = (
                    "half of the check (is the package pinned?) is unconditional "
                    "and needs no flag",
         what="ask the real package manager whether each MCP fragment's declared "
-             "package resolves, by running the EXACT argv the fragment would "
-             "run — a missing one is a DEAD server that reports nothing (#1058)",
+             "package resolves, by downloading it — a missing one is a DEAD "
+             "server that reports nothing (#1058)",
     ),
     Switch(
         key="vault-sync",
@@ -516,10 +477,11 @@ SWITCHES: tuple[Switch, ...] = (
     ),
     Switch(
         key="claude-staged-update",
-        # DOOR, not HOST_JOB, for the plane-prune-system-events reason: the
+        # DOOR, not HOST_JOB, and the distinction is load-bearing: the
         # `claude-update` timer is enrolled and stays so, and this is a MODE
-        # inside it. `job` names the unit that must carry the Environment=
-        # stamp, because a host timer sources no .env.
+        # inside it, while a job's own switch says whether it is enrolled.
+        # `job` names the unit that must carry the Environment= stamp, because
+        # a host timer sources no .env.
         scope=DOOR,
         polarity=OPT_IN,
         carrier=ENV_HOST,
@@ -538,6 +500,17 @@ SWITCHES: tuple[Switch, ...] = (
              "one fleet link (state/bin/claude) in a single rename, keeping "
              "the previous version — no sudo, and a failed install never "
              "reaches a bot",
+    ),
+    Switch(
+        key="update-restart-notice",
+        scope=HOST_JOB,
+        polarity=OPT_OUT,
+        carrier=ENROLL_HOST,
+        job="update-restart-notice",
+        update_owns_unit=True,
+        what="tell the alert chat, once for each restart, that the computer "
+             "restarted in the middle of a host update, which stays stopped "
+             "until a person goes on with it",
     ),
     Switch(
         key="boot-capture",
@@ -559,10 +532,12 @@ SWITCHES: tuple[Switch, ...] = (
         key="boot-capture-stamp",
         scope=DOOR,
         polarity=OPT_IN,
-        # start-bot.sh runs before any session exists and loads the bot conf
-        # itself; a .env tier assignment is not in that environment.
+        # start-bot.sh loads the bot's bot.conf and then every .env level
+        # (source_env_tiered), both before it sends anything to the pane.
         carrier=BOT_CONF,
         env="BOOT_CAPTURE_ENABLED",
+        per_bot=True,
+        levels_win=True,
         why_opt_in="no deployment gate, and more sharply than boot-capture: "
                    "this half has no enrollment step at all, so a root pull "
                    "reaches every bot start immediately",
@@ -578,11 +553,12 @@ SWITCHES: tuple[Switch, ...] = (
         # conf arms it there and nowhere else; a .env tier never reaches it.
         carrier=BOT_CONF,
         env="KEEPALIVE_LIMIT_RESUME_ENABLED",
+        per_bot=True,
         why_opt_in="no deployment gate: claudlobby/_runtime_scripts/ is in "
                    "force on every bot at publication, and this door types into "
                    "a bot's pane, so one armed bot is the only canary",
         what="once a usage limit's printed reset has passed, confirm the limit "
-             "menu's \"Stop and wait for limit to reset\" by its label if the "
+             "menu's wait option by its exact label if the "
              "menu is up, then submit one resume prompt: one action per limit "
              "(#996). Off, keepalive still names the stop (LIMIT) and "
              "fleet-pulse pages usage_limit_held after the reset",
@@ -615,10 +591,12 @@ SWITCHES: tuple[Switch, ...] = (
         carrier=ENROLL_FLEET,
         job="manager-checkin",
         plane=True,
-        why_opt_in="model spend — one manager turn per idle beat — and it "
+        why_opt_in="model spend — a manager turn for each /checkin sent — and it "
                    "injects into a live session",
-        what="every 15 min, inject /checkin into an idle MANAGER equipped "
-             "with the checkin skill — by default every leaf manager (a "
+        what="every 15 min, send /checkin to an idle MANAGER with the checkin "
+             "skill only when one is due (something changed, or it has been quiet "
+             "for hours; sooner, once, for a report whose notice never arrived). "
+             "By default every leaf manager (a "
              "manager with at least one in-fleet report that is not itself "
              "a manager), plus any manager that declares it",
     ),
@@ -645,7 +623,7 @@ SWITCHES: tuple[Switch, ...] = (
                    "manifest default through Git update",
         what="compose the Layer 0b deny rules (#1665): other bots' transcripts "
              "and Telegram dirs, the shared history, credential and account "
-             "config, every .env tier, and Edit on the install's code and the "
+             "config, every .env tier and key file, and Edit on the install's code and the "
              "shared settings — a guard on Claude's own tools against "
              "ACCIDENTAL reads, not a boundary a process running as the same "
              "user respects",
@@ -838,6 +816,8 @@ class SwitchState:
     #: overrides the switch's derived arm line when a RUNTIME fact changes it
     #: (today: the [plane-ui] extra being absent).
     arm_override: str = ""
+    #: a per-bot switch: every bot it is on for
+    bots: tuple[str, ...] = ()
 
     @property
     def label(self) -> str:
@@ -869,7 +849,7 @@ def _env_state(cascade, sw: Switch) -> tuple[bool | None, str]:
     leaves the door at its default, which is the honest reading of
     ``export FLAG=``.
     """
-    if not sw.env:
+    if not sw.env or sw.per_bot:
         return None, ""
     res = cascade.get(sw.env)
     if res is None:
@@ -894,6 +874,10 @@ def _bot_config_value(bot, dotted: str) -> bool:
     return value is True
 
 
+def _some(bots: list[str]) -> str:
+    return ", ".join(bots[:4]) + (f" (+{len(bots) - 4} more)" if len(bots) > 4 else "")
+
+
 def _enroll_state(sw: Switch, host_jobs: dict, fleet_jobs: dict,
                   sweep_on: bool | None,
                   per_bot: dict[str, tuple[list[str], int]] | None = None,
@@ -903,7 +887,7 @@ def _enroll_state(sw: Switch, host_jobs: dict, fleet_jobs: dict,
         if sweep_on is None:
             return None, ""
         return sweep_on, "fleet.yaml sweep:"
-    if sw.carrier == COMPOSE_BOT:
+    if sw.carrier == COMPOSE_BOT or sw.per_bot:
         # PER BOT, so neither an env var nor a job can say it: read every
         # bot's own resolved value. On means on for at least one bot, and the
         # source names which, because a canary is exactly one bot of many.
@@ -913,9 +897,9 @@ def _enroll_state(sw: Switch, host_jobs: dict, fleet_jobs: dict,
         on, total = seen
         if not on:
             return False, "fleet.yaml"
-        shown = ", ".join(on[:4]) + (f" (+{len(on) - 4} more)" if len(on) > 4 else "")
-        return True, (f"fleet.yaml {sw.config} — {len(on)} of"
-                      f" {total} bot(s): {shown}")
+        where = f"{sw.env} in fleet.yaml env: or a .env" if sw.levels_win else (
+            f"fleet.yaml {sw.config or f'env: {sw.env}'}")
+        return True, f"{where} — {len(on)} of {total} bot(s): {_some(on)}"
     if not sw.job:
         return None, ""
     if sw.scope == HOST_SERVICE:
@@ -925,7 +909,7 @@ def _enroll_state(sw: Switch, host_jobs: dict, fleet_jobs: dict,
         # Compose-time dormancy: a service is dormant unless EXACTLY true.
         return cfg.get("enroll") is True, "system.yaml"
     cfg = (host_jobs if sw.scope == HOST_JOB else fleet_jobs).get(sw.job)
-    if cfg is None:
+    if not isinstance(cfg, dict):  # absent, or no mapping of settings, which `config validate` names
         return None, ""
     where = "system.yaml" if sw.scope == HOST_JOB else "fleet defaults.jobs"
     return cfg.get("enroll", True) is not False, where
@@ -956,7 +940,7 @@ def resolve(
     and say so, because the fleet tier was never read.
     """
     from . import env_tiers as _env_tiers
-    from .config import load_host_jobs
+    from .config import load_all_host_jobs
 
     unresolved = False
     if cascade is None:
@@ -971,7 +955,7 @@ def resolve(
 
     host_jobs_unread = ""
     try:
-        host_jobs = load_host_jobs()
+        host_jobs = load_all_host_jobs()
     except Exception as exc:  # noqa: BLE001 — a broken system.yaml must not kill the table
         # ...and must not be rendered as the shipped default either. An empty
         # dict reads as "every job as shipped", so a refused override that
@@ -985,6 +969,8 @@ def resolve(
     fleet_jobs: dict = {}
     sweep_on: bool | None = None
     per_bot: dict[str, tuple[list[str], int]] = {}
+    by_level: dict[str, list[str]] = {}  # a levels_win switch's bots that a .env level decides for
+    levels_unread = unresolved
     if fleet is not None:
         # FleetConfig.defaults IS the merged system<fleet tier (config.py
         # writes it there), so a fleet's `enroll: true` override is already
@@ -998,6 +984,18 @@ def resolve(
                 per_bot[s.key] = (sorted(b.bot_id for b in fleet.bots.values()
                                          if _bot_config_value(b, s.config)),
                                   len(fleet.bots))
+            elif s.per_bot:
+                found = {b.bot_id: _env_tiers.with_fleet_yaml({}, b.bot_id, b, paths) for b in fleet.bots.values()}
+                if s.levels_win and not levels_unread:
+                    try:
+                        levels = {bot: _env_tiers.resolve(paths, bot, fleet.name) for bot in found}
+                    except _env_tiers.ResolverUnavailable:
+                        levels_unread = True
+                    else:
+                        found = {bot: {**own, **levels[bot]} for bot, own in found.items()}
+                        by_level[s.key] = sorted(bot for bot in found if s.env in levels[bot])
+                if not (s.levels_win and levels_unread):
+                    per_bot[s.key] = (sorted(bot for bot in found if _env_tiers.armed(found[bot], s.env)), len(found))
 
     rows: list[SwitchState] = []
     for sw in SWITCHES:
@@ -1015,7 +1013,7 @@ def resolve(
         # Two armed, loaded jobs on a live fleet both printed `off (opt-in)`
         # beside an arm hint. The default stands in only for a flag that
         # EXISTS and was not read.
-        if not sw.env and enrolled is not None:
+        if (not sw.env or sw.per_bot) and enrolled is not None:
             env_ok = True
         else:
             env_ok = sw.default_on if env_on is None else env_on
@@ -1042,11 +1040,17 @@ def resolve(
         if host_jobs_unread and sw.scope in (HOST_JOB, HOST_SERVICE):
             detail, reason, unknown = host_jobs_unread, "host-override", True
             source = "?"
-        elif unresolved and sw.env:
+        elif (levels_unread and sw.levels_win) or (unresolved and sw.env and not sw.per_bot):
             detail, reason, unknown = RESOLVER_DETAIL, "resolver", True
         elif fleet is None and sw.fleet_scoped:
             detail, reason, unknown = NO_FLEET_DETAIL, "no-fleet", True
             source = "?"
+        elif by_level.get(sw.key):
+            detail = (f"a .env sets {sw.env} for {_some(by_level[sw.key])}, and a .env wins over"
+                      " a bot's own env: in fleet.yaml")
+        elif sw.per_bot and not sw.levels_win and sw.env in cascade:
+            detail = (f"the {cascade[sw.env].tier} .env sets {sw.env} too, and that reaches no bot:"
+                      " only a bot's own env: in fleet.yaml counts")
 
         arm_override = ""
         extra = missing_extra(sw.job) if sw.job else ""
@@ -1058,13 +1062,14 @@ def resolve(
             detail = (f"{extra} does not import in this install — no unit is"
                       " composed (a supervised unit that cannot start is a"
                       " crash loop, not an honest failure)")
-            arm_override = extra_install_line(extra) + ", then host update apply FULL_COMMIT_SHA"
+            arm_override = extra_install_line(extra) + ", then claudlobby host update apply with the full commit that has it"
 
         rows.append(
             SwitchState(
                 switch=sw, on=on, source=source, detail=detail,
                 unknown=unknown, unknown_reason=reason,
                 arm_override=arm_override,
+                bots=tuple(per_bot[sw.key][0]) if sw.key in per_bot else (),
             )
         )
     rows.sort(key=lambda r: (r.switch.polarity != OPT_IN, r.switch.key))
@@ -1128,6 +1133,11 @@ def format_table(states: list[SwitchState], *, plane_only: bool = False) -> str:
            " deletes data, spends money, mutates operator source, or sends"
            " outbound at scale; each row states its own below)")
     render(rest, "on by default", "")
+    if any(s.on and not s.unknown and s.switch.scope == FLEET_JOB and s.switch.job for s in rows):
+        out += ["  A fleet job's \"on\" is its setting. One that somebody removed by hand on this computer stays",
+                "  removed: to have it back, set defaults.jobs.<name>.enroll: false in fleet.yaml, update, set it to true,",
+                "  update again.",
+                ""]
     n_off = sum(1 for s in rest if not s.on and not s.unknown)
     n_unknown = sum(1 for s in rows if s.unknown)
     tail = (f"  {len(rows)} shipped · {_opt_in_summary(opt_in)}"

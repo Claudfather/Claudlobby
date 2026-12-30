@@ -24,36 +24,44 @@ OUTPUT_BYTES = 32768
 #: The computer run's start alone may be as long as an output line: its team intent carries a goal of up to
 #: 2000 code points, and an astral one escapes to 12 bytes.
 START_BYTES = OUTPUT_BYTES
+#: The start that carries a team's choices, and the card that shows them back: the largest team (16 bots, each
+#: with a name and a job in letters of 12 bytes) is about 74 KB, and its card a little more.
+CHOICES_BYTES = 131072
 MAX_FRAMES = 128
 TOTAL_BYTES = 262144
 IDLE_SECONDS = 300
 ADMISSION_SECONDS = 1800
 #: How long a guide run's admission reads a started computer's operator gate again while the unit catalog
-#: still moves under it. The website's connector sign-in run stops waiting 120 s after it starts, before its
-#: first card, and connecting and the guide's prelude (up to 15 s each) come first: the gate's refusal comes
-#: well before that. Other guide runs have no deadline, and their own later gates read for the full time.
+#: still moves under it. Connecting and the guide's prelude (up to 15 s each) come first, and a person waits
+#: for the first card, so the gate's refusal comes within two minutes of the start. The run's own later gates
+#: read for the full time.
 ADMISSION_GATE_SETTLE_S = 60
 _ACTIONS = frozenset(("prepare_directories", "initialize_owner", "pair_owner",
     "initialize_workspace", "initialize_connected", "bind_workspace", "provider_signin",
     "allow_setup", "actor_alias", "register_actor", "allow_messages", "install_provider",
     "start_workspace", "initialize_link_storage", "link_provider", "start_team", "finish_team", "answer_request",
-    "add_project", "new_project", "remove_project",
-    "start_workspace_attachment_login", "seal_workspace_attachment", "enable_workspace_target_enrollment",
-    "withdraw_workspace_attachment", "clear_ungranted_workspace_connector", "start_workspace_connector_login", "enable_workspace_connector_enrollment", "revoke_workspace_connector", "stage_workspace_connector_enrollment"))
+    "add_project", "new_project", "remove_project", "stop_team", "start_again", "change_settings", "add_bot",
+    "set_lead"))
+#: What the computer run can be asked for beside its own steps, at most one per start.
+_INTENTS = {"link_claude", "start_team", "answer", "project", "run_team", "settings", "add_bot", "set_lead"}
 _BASE = {"version", "type", "seq", "session_id"}
 _FIELDS = {
     "start": {"profile", "expected_uid", "source_revision", "binding_sha256", "finish_setup"},
     "submit_pairing": {"challenge"}, "submit_workspace": {"nonce"},
     "decide": {"proposal_id", "digest", "approve"}, "cancel": set(),
+    "submit_code": {"code"}, "new_code": set(),
 }
+#: What a start's ``link_claude`` asks beside a link: a new sign-in in place of the saved one, and the sign-in over this run.
+_LINK_WORDS = {True: (False, False), "replace": (True, False), "signin": (False, True), "signin_replace": (True, True)}
 
 
 class StdioRefused(Exception):
     """Finite redacted refusal, never raw input, configuration or child output.
 
     ``data`` is the computer run's ``start_failed`` (core's line and the record's
-    request id) and its project run's ``project_in_use`` (the open work's task
-    title) only, sent in the error frame beside the code."""
+    request id), its project run's ``project_in_use`` (the open work's task
+    title), its new-bot run's ``team_file_differs`` (the bot and the place), a run's own Claude sign-in (whether a code was sent) and a refused team's
+    (which field, which bot's mark, which team and where its start is) only, sent in the error frame beside the code."""
     def __init__(self, code="invalid_request", *, data=None):
         self.code = code
         self.data = dict(data or {})
@@ -85,25 +93,24 @@ class OwnerStdio:
         self._input_seq, self._output_seq = 0, 0
         self._input_bytes, self._output_bytes = 0, 0
         self._buffer = bytearray()
+        self._line_bytes = 0  # the length of the last line read
         self._began = time.monotonic()
         self._closed = False
         self._pending = None
         self._named = False
         self._partial_since = None
-        self._extra = {}
-        self._attachment_login = False
-        self._target_status = False
+        self._computer = False
         #: The digest and expiry of the last proposal approved, for a caller that binds its yes to that exact card.
         self.approved = self.approved_expires_at = None
 
-    def emit(self, kind, **body):
+    def emit(self, kind, *, limit=OUTPUT_BYTES, **body):
         if kind not in {"hello", "proposal", "state", "result", "error"}:
             raise ValueError("unknown owner frame")
         self._output_seq += 1
         raw = wire({**body, "version": 1, "type": kind, "seq": self._output_seq,
                      "session_id": self.session_id})
         self._output_bytes += len(raw)
-        if (len(raw) > OUTPUT_BYTES or self._output_bytes > TOTAL_BYTES
+        if (len(raw) > limit or self._output_bytes > TOTAL_BYTES
                 or self._output_seq > MAX_FRAMES):
             raise StdioRefused("output_limit")
         end = time.monotonic() + 5
@@ -122,10 +129,10 @@ class OwnerStdio:
     def hello(self):
         self.emit("hello", profile="owner-setup-v1")
 
-    def _read(self, allowed, *, expires_at=None, admission=True, limit=FRAME_BYTES):
+    def _read(self, allowed, *, expires_at=None, admission=True, limit=FRAME_BYTES, idle=IDLE_SECONDS):
         if self._closed:
             raise StdioRefused("session_closed")
-        end = min(time.monotonic() + IDLE_SECONDS, self._began + ADMISSION_SECONDS) if admission else None
+        end = min(time.monotonic() + idle, self._began + ADMISSION_SECONDS) if admission else None
         try:
             while b"\n" not in self._buffer:
                 if len(self._buffer) >= limit:
@@ -145,25 +152,22 @@ class OwnerStdio:
             raw, _, rest = self._buffer.partition(b"\n")
             self._buffer = bytearray(rest)
             self._partial_since = time.monotonic() if rest and b"\n" not in rest else None
-            self._input_bytes += len(raw) + 1
-            if (len(raw) + 1 > limit or self._input_bytes > TOTAL_BYTES
+            self._line_bytes = len(raw) + 1
+            self._input_bytes += self._line_bytes
+            if (self._line_bytes > limit or self._input_bytes > TOTAL_BYTES
                     or any(c < 32 or c > 126 for c in raw)):
                 raise StdioRefused()
             value = json.loads(raw, object_pairs_hook=unique_object,
                 parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
             kind = value.get("type") if isinstance(value, dict) else None
-            fields = _BASE | _FIELDS.get(kind, set()) | self._extra.get(kind, set())
-            if kind == "start" and "enrollment" in fields and "reference" in value:
-                fields |= {"reference"}
-            if kind == "start" and self._attachment_login:
-                fields |= {"attachment", "attachment_inspect", "attachment_lifecycle"} & value.keys()
-            if kind == "start" and self._target_status and "target_inspect" in value:
-                fields |= {"target_inspect"}
+            fields = _BASE | _FIELDS.get(kind, set())
             if kind == "decide" and (self._pending == "actor_alias" or self._named):
                 fields |= {"actor_alias"}
-            if kind == "start" and "update_record" in self._extra.get("start", ()):
-                # The computer run's intents, each sent only when asked: link, team, answer and project.
-                fields |= {"link_claude", "start_team", "answer", "project"} & value.keys()
+            if kind == "decide" and self._pending == "stop_team":
+                fields |= {"now"}
+            if kind == "start" and self._computer:
+                # The computer run's intents, each sent only when asked.
+                fields |= {"update_record"} | _INTENTS & value.keys()
             if (kind not in _FIELDS or set(value) != fields or wire(value) != raw + b"\n"
                     or type(value["version"]) is not int or value["version"] != 1
                     or type(value["seq"]) is not int or value["seq"] != self._input_seq + 1
@@ -186,28 +190,27 @@ class OwnerStdio:
             self._closed = True
             raise
 
-    def start(self, *, computer=False, connector=False):
+    def start(self, *, computer=False):
         """``computer``: the computer run's start, which also carries ``update_record``:
         null, or the request id and target of the update record the client read; and at
-        most one intent: the link intent, ``link_claude``, which is only ever ``true``, or
+        most one intent: the link intent, ``link_claude``, which is ``true``, or ``"replace"``
+        when the person asked for a new sign-in in place of the saved one, or ``"signin"`` and
+        ``"signin_replace"`` for the same two with the sign-in over this run (``link_signin.py``), or
         the answer intent, ``answer``: ``{"permission_id", "decision"}``, one request's answer;
         or the team intent, ``start_team``: ``{"goal": ...}`` (1 to 2000 code points, well
-        formed, no NUL) to start a team, or ``{}``, which starts a team with no goal or
+        formed, no NUL) to start a team, ``{"choices", "team_id"}`` to start the team a person put together,
+        or ``{}``, which starts a team with no goal or
         finishes a start that runs, as the computer's state decides; or the
         project intent, ``project``: ``{"intent", "fleet", "name"}``, one change to one team's
-        projects. That start alone may be ``START_BYTES`` long. With the answer, team or project
-        intent and a null ``update_record`` its ``binding_sha256`` may be null: the intent-first
+        projects; or the running-team intent, ``run_team``: ``{"fleet", "do"}``, a team's stop or its taking back;
+        or the settings intent, ``settings``: ``{"fleet", "target", "set"}``, a name, a mission, a voice or a model;
+        or the new-bot intent, ``add_bot``: ``{"fleet", "bot"}``, one more bot for a team, and ``project`` for its first one;
+        or the lead intent, ``set_lead``: ``{"fleet", "lead"}``, the bot that runs a team from now on.
+        That start alone may be ``START_BYTES`` long, and ``CHOICES_BYTES`` with choices. With any intent but
+        the link's and a null ``update_record`` its ``binding_sha256`` may be null: the intent-first
         run, which the computer admits by its own reads (``host_owner_setup._intent_first``)."""
-        if computer:
-            self._extra = {"start": {"update_record"}}
-        elif connector:
-            fields = {"workspace", "enrollment"} if connector == "enroll" else {"workspace"}
-            self._extra = {"start": fields}
-        self._attachment_login = connector == "login"
-        self._target_status = connector == "status"
-        value = self._read({"start"}, limit=START_BYTES if computer else FRAME_BYTES)
-        if "target_inspect" in value and value["target_inspect"] is not True:
-            raise StdioRefused()
+        self._computer = computer
+        value = self._read({"start"}, limit=CHOICES_BYTES if computer else FRAME_BYTES)
         # Intent-first: the computer run's start with no binding; its conditions are checked below.
         first = computer and value["binding_sha256"] is None
         if (value["profile"] != "owner-setup-v1" or type(value["expected_uid"]) is not int
@@ -217,50 +220,6 @@ class OwnerStdio:
                 or not first and (not isinstance(value["binding_sha256"], str)
                                   or re.fullmatch(r"[0-9a-f]{64}", value["binding_sha256"]) is None)):
             raise StdioRefused()
-        if connector:
-            from ..plane.workspace_assertion import _canonical_uuid, _origin
-            workspace = value["workspace"]
-            if (value["finish_setup"] is not None or type(workspace) is not dict
-                    or set(workspace) != {"issuer", "subject", "workspace_id"}
-                    or not _origin(workspace["issuer"], False)
-                    or not all(_canonical_uuid(workspace[key]) for key in ("subject", "workspace_id"))):
-                raise StdioRefused()
-        if len({"attachment", "attachment_inspect", "attachment_lifecycle"} & value.keys()) > 1:
-            raise StdioRefused()
-        if "attachment_lifecycle" in value:
-            lifecycle = value["attachment_lifecycle"]
-            if type(lifecycle) is not dict or lifecycle.get("operation") not in ("withdraw", "clear-trial"):
-                raise StdioRefused()
-            keys = {"operation"}
-            if lifecycle["operation"] != "clear-trial":
-                keys |= {"attachment_id", "attachment_generation"}
-            if set(lifecycle) != keys or any(not _canonical_uuid(lifecycle[k]) for k in keys - {"operation"}):
-                raise StdioRefused()
-        if "attachment_inspect" in value and value["attachment_inspect"] is not True:
-            raise StdioRefused()
-        if "attachment" in value:
-            attachment = value["attachment"]
-            if (type(attachment) is not dict or set(attachment) != {"ticket", "response"}
-                    or not all(type(part) is str and part.isascii() for part in attachment.values())
-                    or not 1 <= len(attachment["ticket"]) <= 8192 or len(attachment["response"]) != 43):
-                raise StdioRefused()
-        if connector == "enroll":
-            from ..plane.owner_connector import valid_enrollment
-            if "reference" in value:
-                reference = value["reference"]
-                if (type(reference) is not dict or set(reference) != {"id", "revision"}
-                        or not _canonical_uuid(reference["id"]) or type(reference["revision"]) is not int
-                        or not 0 < reference["revision"] < 2**53):
-                    raise StdioRefused()
-            enrollment = value["enrollment"]
-            if type(enrollment) is not dict:
-                raise StdioRefused()
-            if set(enrollment) == {"ticket", "response"}:
-                if ("reference" not in value or not all(type(field) is str and field.isascii() for field in enrollment.values())
-                        or not 1 <= len(enrollment["ticket"]) <= 8192 or len(enrollment["response"]) != 43):
-                    raise StdioRefused()
-            elif set(enrollment) != {"ticket_sha256", "response", "expires_at"} or not valid_enrollment(**enrollment, now=time.time()):
-                raise StdioRefused()
         if value["finish_setup"] is not None:
             from ..installation import _setup_binding, InstallationError
             try:
@@ -271,13 +230,19 @@ class OwnerStdio:
                 raise StdioRefused() from None
         if computer:
             known = value["update_record"]
-            intents = {"link_claude", "start_team", "answer", "project"} & value.keys()
-            if (value["finish_setup"] is not None or value.get("link_claude", True) is not True
+            intents = _INTENTS & value.keys()
+            word = value.get("link_claude", True)
+            if (value["finish_setup"] is not None or not (word is True or isinstance(word, str) and word in _LINK_WORDS)
                     or len(intents) > 1
                     or "start_team" in value and not _team_intent(value["start_team"])
+                    or self._line_bytes > START_BYTES and "choices" not in value.get("start_team", ())
                     or "answer" in value and not _answer_intent(value["answer"])
                     or "project" in value and not _project_intent(value["project"])
-                    # Intent-first carries the answer, team or project intent and names no record: the page read nothing.
+                    or "run_team" in value and not _running_intent(value["run_team"])
+                    or "settings" in value and not _settings_intent(value["settings"])
+                    or "add_bot" in value and not _bot_intent(value["add_bot"])
+                    or "set_lead" in value and not _lead_intent(value["set_lead"])
+                    # Intent-first carries an intent, never the link's, and names no record: the page read nothing.
                     or first and (known is not None or not intents - {"link_claude"})
                     or known is not None and (
                     type(known) is not list or len(known) != 2 or not all(isinstance(v, str) for v in known)
@@ -287,10 +252,12 @@ class OwnerStdio:
                 raise StdioRefused()
         return value
 
-    def approve(self, action, scope, *, original=True, expires_at=None):
+    def approve(self, action, scope, *, original=True, expires_at=None, long=False):
+        """``long``: a card that takes a while to read. It may be ``CHOICES_BYTES`` and stays open as long as the run may."""
         if action not in _ACTIONS or self._pending is not None:
             raise ValueError("unknown or overlapping guide proposal")
-        expiry = min(time.time() + IDLE_SECONDS, expires_at) if expires_at is not None else time.time() + IDLE_SECONDS
+        idle = self._began + ADMISSION_SECONDS - time.monotonic() if long else IDLE_SECONDS
+        expiry = min(time.time() + idle, expires_at) if expires_at is not None else time.time() + idle
         if expiry <= time.time():
             raise StdioRefused("expired")
         proposal = {"action": action, "scope": scope, "expires_at": expiry}
@@ -304,13 +271,17 @@ class OwnerStdio:
             action == "allow_setup" and isinstance(scope, dict) and isinstance(scope.get("grant"), dict)
             and scope["grant"].get("messages") == {"sender": "card"})
         try:
-            self.emit("proposal", proposal_id=identifier, digest=digest, proposal=proposal)
-            value = self._read({"decide"}, expires_at=expiry)
+            self.emit("proposal", proposal_id=identifier, digest=digest, proposal=proposal,
+                      limit=CHOICES_BYTES if long else OUTPUT_BYTES)
+            value = self._read({"decide"}, expires_at=expiry, idle=idle)
             if (value["proposal_id"] != identifier or value["digest"] != digest
                     or type(value["approve"]) is not bool):
                 raise StdioRefused()
             if not value["approve"]:
                 raise StdioRefused("declined")
+            # A yes to a stop says whether to cut the bots off, and always yes where the card offers only that.
+            if action == "stop_team" and (type(value["now"]) is not bool or scope["now"] and not value["now"]):
+                raise StdioRefused()
             self.approved, self.approved_expires_at = digest, expiry
             if action in ("actor_alias", "finish_team", "answer_request"):  # these callers compare the start's name
                 from ..operation_context import _valid_human_alias
@@ -322,7 +293,7 @@ class OwnerStdio:
                 if sender_alias_refusal(value["actor_alias"]) is not None:
                     raise StdioRefused("sender_name_refused")
                 return value["actor_alias"]
-            return original
+            return value["now"] if action == "stop_team" else original
         finally:
             self._pending = None
             self._named = False
@@ -339,9 +310,22 @@ class OwnerStdio:
 
     def check_cancel(self):
         """Serving has no admission timer; only EOF/cancel may arrive here."""
+        self._arrived(set(), 0)
+
+    def signin_line(self, wait):
+        """What the page sent a run's own sign-in within ``wait`` seconds, a ``submit_code`` or ``new_code`` frame,
+        or None. A cancel, a broken line and any other frame end the session, as everywhere."""
+        if b"\n" in self._buffer:  # what was sent before a line broke still counts
+            return self._read({"submit_code", "new_code"}, admission=False)
+        try:
+            return self._arrived({"submit_code", "new_code"}, wait)
+        except OSError:  # a line can break with an error too, not only with its end
+            raise StdioRefused("disconnected") from None
+
+    def _arrived(self, allowed, wait):
         if self._buffer and self._partial_since is None:
             self._partial_since = time.monotonic()
-        if select.select([self.incoming], [], [], 0)[0]:
+        if select.select([self.incoming], [], [], wait)[0]:
             part = os.read(self.incoming, min(4096, FRAME_BYTES - len(self._buffer)))
             if not part:
                 raise StdioRefused("disconnected")
@@ -349,7 +333,7 @@ class OwnerStdio:
             if self._partial_since is None:
                 self._partial_since = time.monotonic()
         if b"\n" in self._buffer:
-            self._read(set(), admission=False)
+            return self._read(allowed, admission=False)
         if len(self._buffer) >= FRAME_BYTES or self._partial_since is not None and time.monotonic() - self._partial_since > 5:
             raise StdioRefused()
 
@@ -398,8 +382,15 @@ class OwnerStdio:
 
 def _team_intent(value):
     """The start's team intent: ``{}``, or ``{"goal": text}`` with 1 to 2000 code points, well formed (no
-    lone surrogate) and no NUL. The team file's own rule, which is stricter, is the run's to check."""
-    if type(value) is not dict or not set(value) <= {"goal"}:
+    lone surrogate) and no NUL. The team file's own rule, which is stricter, is the run's to check. Or
+    ``{"choices": object, "team_id": id}``: what is in the choices is ``team_choices.py``'s to check, and the
+    id is the website's own for that team. Each may carry ``"again": true`` (``host_owner_setup._team_run``)."""
+    if type(value) is not dict or value.get("again", True) is not True:
+        return False
+    if set(value) - {"again"} == {"choices", "team_id"}:
+        return (type(value["choices"]) is dict and isinstance(value["team_id"], str)
+                and re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", value["team_id"]) is not None)
+    if not set(value) <= {"goal", "again"}:
         return False
     if "goal" not in value:
         return True
@@ -431,6 +422,51 @@ def _project_intent(value):
             and value["intent"] in PROJECT_INTENTS
             and isinstance(value["fleet"], str) and _FLEET.fullmatch(value["fleet"]) is not None
             and isinstance(value["name"], str) and PROJECT_NAME_RE.fullmatch(value["name"]) is not None)
+
+
+def _running_intent(value):
+    """The start's running-team intent: exactly ``{"fleet", "do"}``, a team's name and ``stop``, ``stop_now``,
+    ``keep`` or ``start`` (``plane/team_running.py``). One whole team per run."""
+    from ..plane.team_running import DO
+    return (type(value) is dict and set(value) == {"fleet", "do"} and value["do"] in DO
+            and isinstance(value["fleet"], str) and _FLEET.fullmatch(value["fleet"]) is not None)
+
+
+def _settings_intent(value):
+    """The start's settings intent: exactly ``{"fleet", "target", "set"}``, a team's name, ``team`` or ``bot:`` and one
+    of its bots, and one to four new values: ``mission``, ``name``, and for a bot ``voice`` (None: no set voice) and
+    ``model`` (``settings_edit`` says which it takes). One team or bot per run."""
+    from ..git_update import valid_mission_target
+    from ..settings_edit import valid
+    return (type(value) is dict and set(value) == {"fleet", "target", "set"}
+            and isinstance(value["fleet"], str) and _FLEET.fullmatch(value["fleet"]) is not None
+            and valid_mission_target(value["target"]) and valid(value["target"], value["set"])
+            and all(text is None or text and _sendable(text) for text in value["set"].values()))
+
+
+def _sendable(text):
+    """Whether a typed text can go on at all; what it may say is checked where it is used."""
+    return len(text) <= 2000 and "\0" not in text and not any(0xD800 <= ord(char) <= 0xDFFF for char in text)
+
+
+def _bot_intent(value):
+    """The start's new-bot intent: ``{"fleet", "bot"}``, a team's name and one bot as the screen for a new team
+    chooses it: ``{"from", "name", "voice", "model", "job"}`` (``bot_edit.valid``); and ``project``, the name of the team's
+    first one, where the person gave it. One bot per run."""
+    from ..bot_edit import valid
+    from ..config import PROJECT_NAME_RE
+    return (type(value) is dict and set(value) - {"project"} == {"fleet", "bot"}
+            and ("project" not in value
+                 or isinstance(value["project"], str) and PROJECT_NAME_RE.fullmatch(value["project"]) is not None)
+            and isinstance(value["fleet"], str) and _FLEET.fullmatch(value["fleet"]) is not None
+            and valid(value["bot"]) and value["bot"]["name"] != ""
+            and _sendable(value["bot"]["name"]) and _sendable(value["bot"]["job"]))
+
+
+def _lead_intent(value):
+    """The start's lead intent: ``{"fleet", "lead"}``, a team's name and that of the bot which runs it from now on."""
+    return (type(value) is dict and set(value) == {"fleet", "lead"}
+            and all(isinstance(name, str) and _FLEET.fullmatch(name) is not None for name in value.values()))
 
 
 def _selectors(args):
@@ -494,141 +530,19 @@ def _status(paths, store, *, profile=None):
     return value
 
 
-def _workspace_connector_login(channel, workspace, profile, snapshot, binding, grant):
-    from ..plane.owner_access import AccessDenied
-    from ..plane.owner_connector_observation import CONNECTOR_TAG, connector_login_offer, observe_connector
-
-    if binding is None or profile is None or profile.runtime is not None:
-        raise StdioRefused("workspace_connector_changed")
+def _updater_at_work(root):
+    """Whether an update of this computer is being worked on right now: the update lock is held and the record is not
+    over. The updater holds the lock for its whole run, so an update that stopped part way is not at work. A command
+    that takes the same lock for a moment counts too. False when either can't be read."""
+    from pathlib import Path
+    from ..git_update import _pending, read_update
+    from ..plane.owner_setup import lease_held
+    from ..resources import _installation
     try:
-        owner_origin = profile.origin()
-        state, url = connector_login_offer()
-        if state == "ready":
-            peer = observe_connector().peer
-            if ((grant is not None and peer != grant.peer) or snapshot() != (binding, grant)
-                    or profile.origin() != owner_origin):
-                raise StdioRefused("workspace_connector_changed")
-            return {"state": "workspace_connector_login_ready"}
-        if state == "pending":
-            if snapshot() != (binding, grant) or profile.origin() != owner_origin:
-                raise StdioRefused("workspace_connector_changed")
-            return {"state": "workspace_connector_login_pending"}
-        if grant is not None:
-            raise StdioRefused("workspace_connector_changed")
-        if state == "new":
-            channel.approve("start_workspace_connector_login", {
-                "workspace": workspace, "tag": CONNECTOR_TAG, "host_uid": binding.owner.host_uid,
-                "binding_revision": binding.revision, "binding_generation": binding.generation,
-            })
-            channel.check_cancel()
-            if snapshot() != (binding, None) or profile.origin() != owner_origin:
-                raise StdioRefused("workspace_connector_changed")
-            state, url = connector_login_offer(start=True)
-        if snapshot() != (binding, None) or profile.origin() != owner_origin:
-            raise StdioRefused("workspace_connector_changed")
-        if state == "ready":
-            observe_connector()
-            if snapshot() != (binding, None):
-                raise StdioRefused("workspace_connector_changed")
-            return {"state": "workspace_connector_login_ready"}
-        if state == "approval":
-            return {"state": "workspace_connector_login_required", "approval_url": url}
-        if state == "pending":
-            return {"state": "workspace_connector_login_pending"}
-        raise StdioRefused("workspace_connector_login_unavailable")
-    except FileNotFoundError:
-        raise StdioRefused("workspace_connector_not_configured") from None
-    except AccessDenied:
-        raise StdioRefused("workspace_connector_login_unavailable") from None
-
-
-def _workspace_connector(store, channel, operation, workspace, *, enrollment=None, reference=None, profile=None):
-    from ..plane.owner_access import AccessDenied
-
-    if operation not in {"status", "revoke", "enroll", "login"}:
-        raise StdioRefused()
-    connector = store.connected().connector
-    def snapshot():
-        try:
-            return connector.current(workspace, include_ungranted=operation in {"enroll", "login"}) if os.path.lexists(store.path) else (None, None)
-        except AccessDenied:
-            raise StdioRefused("workspace_connector_changed") from None
-
-    binding, grant = snapshot()
-    if operation == "login":
-        return _workspace_connector_login(channel, workspace, profile, snapshot, binding, grant)
-    scope = None if grant is None else {
-        "node_id": grant.peer.node_id,
-        "host_uid": binding.owner.host_uid,
-        "binding_revision": binding.revision,
-        "binding_generation": binding.generation,
-        "grant_generation": grant.generation,
-        "workspace": {"issuer": binding.issuer, "subject": binding.subject,
-                      "workspace_id": binding.workspace_id},
-    }
-    if operation == "status":
-        return {"state": "workspace_connector_status", "connector": scope}
-    if operation == "enroll" and binding is None:
-        raise StdioRefused("workspace_connector_changed")
-    if operation == "enroll" and reference is not None:
-        from ..plane.owner_connector_observation import CONNECTOR_TAG, observe_connector
-        from .owner_read_entry import check_installed_config, derive_config, persist_installed_config
-
-        def observe():
-            try:
-                return observe_connector()
-            except FileNotFoundError:
-                raise StdioRefused("workspace_connector_not_configured") from None
-
-        def derive(observed):
-            try:
-                config = derive_config(store, profile, observed=observed, expected_binding=binding, expected_grant=grant,
-                                       reference_id=reference["id"], revision=reference["revision"])
-                check_installed_config(store.root, config)
-                return config
-            except AccessDenied as exc:
-                if exc.code == "workspace_entry_listener_absent":
-                    raise StdioRefused("workspace_connector_not_configured") from None
-                raise StdioRefused("workspace_connector_changed") from None
-
-        observed = observe()
-        if grant is not None and observed.peer != grant.peer or snapshot() != (binding, grant):
-            raise StdioRefused("workspace_connector_changed")
-        config = derive(observed)
-        if grant is None:
-            scope = {"node_id": observed.peer.node_id, "tag": CONNECTOR_TAG, "host_uid": binding.owner.host_uid,
-                     "owner_revision": binding.owner.revision, "binding_revision": binding.revision,
-                     "binding_generation": binding.generation, "workspace": workspace}
-        action = "enable_workspace_connector_enrollment" if grant is None else "stage_workspace_connector_enrollment"
-        channel.approve(action, scope, expires_at=enrollment["expires_at"])
-        fresh = observe()
-        if fresh != observed or derive(fresh) != config:
-            raise StdioRefused("workspace_connector_changed")
-        channel.check_cancel()
-        try:
-            connector.stage_enrollment(grant, binding, first_peer=fresh.peer if grant is None else None,
-                persist_config=lambda: persist_installed_config(store.root, config), **enrollment)
-        except AccessDenied:
-            raise StdioRefused("workspace_connector_changed") from None
-        return {"state": "workspace_connector_enrollment_staged"}
-    if scope is None:
-        if operation == "enroll":
-            raise StdioRefused("invalid_request")
-        return {"state": "workspace_connector_absent"}
-    if operation == "enroll":
-        # Compatibility with the pinned receipt-only guide for an existing grant.
-        channel.approve("stage_workspace_connector_enrollment", scope, expires_at=enrollment["expires_at"])
-    else:
-        channel.approve("revoke_workspace_connector", scope)
-    channel.check_cancel()
-    try:
-        if operation == "enroll":
-            connector.stage_enrollment(grant, binding, **enrollment)
-            return {"state": "workspace_connector_enrollment_staged"}
-        connector.replace(grant, expected_binding=binding)
-    except AccessDenied:
-        raise StdioRefused("workspace_connector_changed") from None
-    return {"state": "workspace_connector_revoked"}
+        # Not by resolve_paths: that asks Git, and the updater may be moving the checkout just now.
+        return lease_held(Path(root) / "state/update.lock") is True and _pending(read_update(_installation(None)))
+    except Exception:  # It only chooses the word of a refusal that stands.
+        return False
 
 
 def dispatch(args):
@@ -640,26 +554,19 @@ def dispatch(args):
     from .host_owner_setup import run, run_computer, interrupted
     channel = OwnerStdio(0, 1)
     computer = getattr(args, "stdio_computer", False) is True
-    connector_operation = getattr(args, "stdio_connector", None)
     data = {}
     try:
         channel.hello()
         _selectors(args)
-        if connector_operation is not None:
-            request = channel.start(connector=connector_operation)
-        else:
-            request = channel.start(computer=True) if computer else channel.start()
+        request = channel.start(computer=computer)
         paths = _admit(args, request)
-        if connector_operation is not None:
-            profile = FixedOwnerProfile(paths, request, updated_source=True)
-        else:
-            profile = FixedOwnerProfile(paths, request, computer=True) if computer else FixedOwnerProfile(paths, request)
+        profile = FixedOwnerProfile(paths, request, computer=computer)
         # The managed Mac runtime has no admitted HTTPS ingress: its guide is
         # the explicit SSH-controlled lifecycle. Capture the server tuple here,
         # before the fixed profile replaces the environment; a missing or
         # ambiguous one refuses rather than falling back to another transport.
         ssh = None
-        if profile.runtime is not None and not args.stdio_status and connector_operation is None:
+        if profile.runtime is not None and not args.stdio_status:
             from ..plane.owner_ssh import SSHSessionSource
             try:
                 ssh = SSHSessionSource.capture()
@@ -667,38 +574,6 @@ def dispatch(args):
                 raise StdioRefused("owner_ssh_source_refused") from None
         with profile.environment(), interrupted():
             store = OwnerAccess(paths.root)
-            if connector_operation == "login" and "attachment_lifecycle" in request:
-                from .owner_workspace_attachment import carrier_lifecycle
-
-                channel.emit("result", **carrier_lifecycle(store, channel, request["workspace"],
-                    request["attachment_lifecycle"], profile))
-                return 0
-            if connector_operation == "login" and request.get("attachment_inspect"):
-                from .owner_workspace_attachment import inspect_attachment
-
-                channel.emit("result", **inspect_attachment(request["workspace"], profile))
-                return 0
-            if connector_operation == "login" and "attachment" in request:
-                from .owner_workspace_attachment import prepare_attachment
-
-                channel.emit("result", **prepare_attachment(paths.root, channel, request["workspace"],
-                    request["attachment"], profile))
-                return 0
-            if connector_operation == "status" and request.get("target_inspect"):
-                from .owner_target_enrollment import inspect_target
-
-                channel.emit("result", **inspect_target(store, request["workspace"], profile))
-                return 0
-            if connector_operation == "enroll" and "ticket" in request["enrollment"]:
-                from .owner_target_enrollment import enroll_target
-
-                channel.emit("result", **enroll_target(store, channel, request["workspace"], request["reference"],
-                    request["enrollment"], profile))
-                return 0
-            if connector_operation is not None:
-                channel.emit("result", **_workspace_connector(store, channel, connector_operation, request["workspace"],
-                    enrollment=request.get("enrollment"), reference=request.get("reference"), profile=profile))
-                return 0
             if args.stdio_status:
                 channel.emit("result", **_status(paths, store, profile=profile))
                 return 0
@@ -708,10 +583,15 @@ def dispatch(args):
             if computer:
                 configured.update_record = request["update_record"]
                 configured.intent_first = request["binding_sha256"] is None
-                configured.link_claude = request.get("link_claude") is True
+                configured.link_claude = "link_claude" in request
+                configured.replace_claude, configured.link_signin = _LINK_WORDS.get(request.get("link_claude"), (False, False))
                 configured.start_team = request.get("start_team")
                 configured.answer = request.get("answer")
                 configured.project = request.get("project")
+                configured.run_team = request.get("run_team")
+                configured.settings = request.get("settings")
+                configured.add_bot = request.get("add_bot")
+                configured.set_lead = request.get("set_lead")
                 result = run_computer(configured, paths, store, consent=consent, profile=profile,
                                       **({"ssh": ssh} if ssh is not None else {}))
             else:
@@ -727,6 +607,9 @@ def dispatch(args):
         code, data = exc.code, exc.data
     except CommandFailure as exc:
         code = exc.error.code
+        # The operator gate can't verify services that the updater is just stopping or starting.
+        if computer and code == "unavailable" and _updater_at_work(args.root):
+            code = "busy"
     except (AccessDenied, AccessUnavailable, OSError, ValueError, ImportError, TimeoutError):
         code = "unavailable"
     except (EOFError, KeyboardInterrupt):

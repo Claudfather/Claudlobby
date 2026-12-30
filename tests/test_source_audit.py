@@ -403,8 +403,8 @@ class TestAuditBotSourcesWalk:
         assert [f.path for f in audit_bot_sources(bot, _fleet())] == ["/Users/x/f.json"]
 
     def test_new_string_field_is_checked_by_default(self):
-        # deny-by-default coverage: a plain scalar path field (mission) is checked
-        bot = _bot(mission="/Users/x/charter.md")
+        # deny-by-default coverage: a plain scalar field with no entry (voice) is checked
+        bot = _bot(voice="/Users/x/charter.md")
         assert [f.path for f in audit_bot_sources(bot, _fleet())] == [
             "/Users/x/charter.md"
         ]
@@ -508,9 +508,9 @@ class TestAuditBotSourcesFragments:
                 "printify": {"command": "node", "args": ["/Users/x/dist/index.js"]}
             }
         }
-        findings = audit_bot_sources(_bot(), _fleet(), fragments={"printify": frag})
+        findings = audit_bot_sources(_bot(), _fleet(), fragments={"library/mcp/printify.json": frag})
         assert [f.path for f in findings] == ["/Users/x/dist/index.js"]
-        assert "library/mcp/printify.json" in findings[0].source
+        assert "library/mcp/printify.json mcpServers" in findings[0].source
 
     def test_fragment_anchored_arg_is_clean(self):
         frag = {

@@ -1,0 +1,5 @@
+### Added — a bot that closes a task past 250,000 tokens asks for its own compaction (#1053, build PR 5 of 7)
+
+Once `assignment complete`, `fail` or `return` has committed, the command reads the caller's own context. At `COMPACT_AT_CLOSE_TOKENS` or more (default 250000) it records the request `bot compact <its own ID>` records, by `assignment:<ID>`, and keepalive types `/compact` at the bot's next idle, empty prompt once its guards hold. Below the floor it records nothing. The answer's new `compaction_request` field says which: `requested`, `below_floor`, `unread` (the context could not be read), `degraded` (the request stands, its record was refused), `pending` (an earlier request stands), `replayed` or `unrecorded`. It never fails the report. The floor keepalive's guard checks before it types is the same value, down from 400000.
+
+The `context-management` protocol, the fleet-ops guide and the manager's instructions now say that the framework compacts a bot at its close and that managers do not compact workers by hand between tasks.

@@ -437,6 +437,15 @@ class TestOrphanSplit:
             "evidence that a task was lost to a restart"
         )
 
+    def test_managed_pulse_skips_former_actors_before_looking_for_spawn(self, tmp_path, monkeypatch):
+        p = _land(tmp_path, [_dispatch("w1", 100, 1000, task_id="t-100-aaaa")])
+        bots = self._bots_dir(tmp_path, "w1", 500)
+        monkeypatch.setenv("CLAUDLOBBY_PRIVATE_PULSE_RUNTIME", "1")
+        monkeypatch.setenv("CLAUDLOBBY_SWEEP_GENERATION", "a" * 64)
+        monkeypatch.setenv("CLAUDLOBBY_SWEEP_BOTS", "w2")
+        monkeypatch.setattr(dispatch_overdue, "_spawn_epoch", lambda *_: pytest.fail("read a stale actor"))
+        assert self._sets(p, bots) == ({}, {})
+
     def test_same_incarnation_still_reports_overdue(self, tmp_path):
         p = _land(tmp_path, [_dispatch("w1", 100, 1000, task_id="t-100-aaaa")])
         bots = self._bots_dir(tmp_path, "w1", 50)  # spawned BEFORE dispatch

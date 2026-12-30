@@ -28,6 +28,7 @@ fleet:
     model: sonnet
     channels: []
     mcp: []
+    account_connectors: false
     remote_control: false
     permission_mode: auto
     dangerously_skip_permissions: false
@@ -99,6 +100,7 @@ fleet:
     engineer:
       expertise:
       - local-project
+      role: engineer
       startup_prompt: Read current CLAUDE.md and /fleet-ops, confirm context and read
         your brief once. Wait for an explicit assignment; do not admit or seek tasks.
       reports_to: lead
@@ -120,6 +122,7 @@ fleet:
     reviewer:
       expertise:
       - local-project
+      role: reviewer
       startup_prompt: Read current CLAUDE.md and /fleet-ops, confirm context and read
         your brief once. Wait for an explicit assignment; do not admit or seek tasks.
       reports_to: lead

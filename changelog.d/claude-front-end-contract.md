@@ -1,0 +1,3 @@
+### Docs — what a front end can ask a computer, with a sample of every answer
+
+`documentation/architecture/front-end-contract.md` lists the connected reads, the message, nudge and feedback actions, the setup operations and the six runs the website starts: what each takes and returns, its limits, how it refuses, and the command that gives the same answer. The samples in `tests/fixtures/front_end_contract/` come from the real handlers over an invented team, and `tests/test_front_end_contract.py` fails when an answer stops matching its sample. No handler changed. The page also lists the fields that are worked out instead of recorded, and the handlers that look wrong.

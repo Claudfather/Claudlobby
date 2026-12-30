@@ -26,13 +26,19 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
+from claudlobby import task_operations as tasks, task_questions as questions
 from claudlobby.plane.emit_api import emit_batch
-from claudlobby.task_state import TASK_EMITTER
+from claudlobby.request_receipts import locked_request
+from claudlobby.task_queries import list_task_escalations
+from claudlobby.task_state import TASK_EMITTER, read_tasks
 from tests.plane_fixtures import F, REPO, _live_dispatch, _paths, plane_root
 from tests.test_plane_events_door import _serving
+from tests.test_task_operations import estate  # noqa: F401
+from tests.test_task_questions import Asked, _without_fields
 
 LIB = REPO / "claudlobby/_runtime_scripts"
 needs_tmux = pytest.mark.skipif(shutil.which("tmux") is None,
@@ -84,9 +90,11 @@ def _pulse_with_socket(root, libdir, *, fleet, scratch_plane_env, socket, **extr
 
 
 def _scene(tmp_path):
-    """One declared bot holding one dispatched row, and the plane behind it."""
+    """The published manager w2 and worker w1, with one dispatch to w1."""
     root = plane_root(tmp_path)
     paths = _paths(root)
+    (paths.runtime_bots / "w2").mkdir(parents=True, exist_ok=True)
+    (paths.runtime_bots / "w2" / "bot.conf").write_text("TMUX_SOCKET=esc-none-w2\n")
     (paths.runtime_bots / "w1" / "data").mkdir(parents=True, exist_ok=True)
     (paths.runtime_bots / "w1" / "bot.conf").write_text("TMUX_SOCKET=esc-none-w1\n")
     (root / "tmux").mkdir()
@@ -126,7 +134,7 @@ def test_an_open_escalation_pages_the_operator_once(tmp_path, *, scratch_plane_e
     # A returned task is fleet-owned and queued: a raise has no assignment.
     _act(root, wi, asg, "returned_blocked", "2026-09-02T09:00:00Z", emitter=TASK_EMITTER)
     eid = _act(root, wi, None, "escalated", "2026-09-02T10:00:00Z", by="mgr",
-               emitter=TASK_EMITTER, question="do we ship without the migration")
+               emitter=TASK_EMITTER, question="do we ship without the migration", stays=True)
     capture = tmp_path / "tg.log"
     libdir = _pulse_lib(tmp_path, capture)
 
@@ -138,10 +146,11 @@ def test_an_open_escalation_pages_the_operator_once(tmp_path, *, scratch_plane_e
     assert "do we ship without the migration" in paged[0]
     assert eid in _seen(root)
 
-    # ...and a second sweep, with the question still open, says nothing new
+    # ...and a second sweep, with the question still open while work went on, says nothing new
+    _act(root, wi, None, "progress", "2026-09-02T11:00:00Z", emitter=TASK_EMITTER)
     r2 = _pulse(root, libdir, scratch_plane_env=scratch_plane_env)
     assert r2.returncode == 0, r2.stderr[-2000:]
-    assert len(_escalation_pages(capture)) == 1, _pages(capture)
+    assert len(_escalation_pages(capture)) == 1 and eid in _seen(root), _pages(capture)
 
 
 @needs_tmux
@@ -316,7 +325,8 @@ claudlobby_cli() {
     assert got == [
         # f's two bursts, as one message: a sweep sends every cause over its threshold
         # together, each still debounced by its own marker (#2243)
-        ["FLEET ALERT: session_missing on 1 bots (w1); bridge_down on 1 bots (w1). "
+        # Both of f's published sessions are absent. Only its worker lost the bridge.
+        ["FLEET ALERT: session_missing on 2 bots (w1 w2); bridge_down on 1 bots (w1). "
          f"Check {F} fleet health immediately."],
         [],                  # g below threshold for every type: clears ONLY its own markers...
         [],                  # ...so f's are still inside their window
@@ -335,3 +345,182 @@ claudlobby_cli() {
         paged = sweep(fleet, serve=False)
         for reader in ("overdue reader", "escalated-task reader", "events reader"):
             assert any(f"the {reader} for {fleet} is UNREACHABLE" in x for x in paged), (fleet, reader, paged)
+
+
+# --- a question a person answered, or that was taken back -----------------------
+
+
+def _ask(asked, question):
+    tasks.escalate(asked.worker, str(uuid4()), asked.task.task_id, question=question)
+    return list_task_escalations(asked.conn, fleet_uid=asked.lead.fleet_uid).items[-1].event_id
+
+
+def _reader(root, fleet="example"):
+    """The escalated read as the pulse starts it: no site packages, so an import from outside the standard
+    library fails here. Returns {question ID: whether it waits}."""
+    r = subprocess.run([sys.executable, "-S", "-E", str(LIB / "plane-lookup.py"), "--root", str(root),
+                        "--escalated", "--fleet", fleet], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr[-2000:]
+    rows = [line.split("\t") for line in r.stdout.splitlines()]
+    assert all(len(row) == 6 and row[4] in ("0", "1") for row in rows), rows
+    return {row[0]: row[4] == "1" for row in rows}
+
+
+def _inbox_waits(asked):
+    """The inbox's own answer to what waits."""
+    found, _unread = questions.waiting_questions(
+        asked.conn, read_tasks(asked.conn, fleet_uid=asked.lead.fleet_uid), root=asked.lead.root)
+    return {item.event_id for item in found}
+
+
+def _damage(asked, what, question_id, request_id):
+    if what == "receipt":
+        _without_fields(asked.receipt(request_id))
+    else:
+        detail = "[" * 100_000 if what == "nested" else "{"  # nested: too deep for the parser
+        asked.conn.execute("DROP TRIGGER IF EXISTS events_no_update")
+        asked.conn.execute("UPDATE events SET detail=? WHERE emitter=? AND source_ref=?",
+                           (detail, questions.EMITTER, "question:" + question_id))
+
+
+def test_the_reader_says_which_questions_still_wait(estate):  # noqa: F811
+    # The answers below are proven at the call, so an import of pydantic on that way, at load or at the call,
+    # fails here. That rests on the reader's interpreter not finding it:
+    probe = subprocess.run([sys.executable, "-S", "-E", "-c", "import pydantic"], capture_output=True, text=True)
+    assert "ModuleNotFoundError" in probe.stderr, probe.stderr[-500:]
+    asked = Asked(*estate)
+    root = asked.lead.root
+    second = _ask(asked, "Open on Mondays?")
+    assert _reader(root) == {asked.id: True, second: True}
+    asked.answer()
+    assert _reader(root) == {asked.id: False, second: True}
+    questions.withdraw_question(asked.worker, str(uuid4()), second)
+    assert _reader(root) == {asked.id: False, second: False}
+    # A raise with no question record behind it waits, as it did.
+    older = _act(root, asked.task.task_id, asked.task.assignment_id, "escalated", "2026-10-11T00:00:00Z",
+                 fleet="example", emitter=TASK_EMITTER, by="mgr", question="q", stays=True)
+    assert _reader(root) == {asked.id: False, second: False, older: True}
+    assert {key for key, waits in _reader(root).items() if waits} == _inbox_waits(asked)
+    tasks.withdraw(asked.lead, str(uuid4()), asked.task.task_id, reason="Not needed.")
+    assert _reader(root) == {}, "a closed task is listed no more, as before"
+
+
+@pytest.mark.parametrize("damage", ["receipt", "record", "nested"])
+def test_a_question_that_cannot_be_read_waits_and_leaves_the_others_alone(estate, damage):  # noqa: F811
+    asked = Asked(*estate)
+    second = _ask(asked, "Open on Mondays?")
+    request_id = asked.answer().question.end.request_id
+    questions.answer_question(asked.human, str(uuid4()), second, text="No.", keep_words=True)
+    assert _reader(asked.lead.root) == {asked.id: False, second: False}
+    _damage(asked, damage, asked.id, request_id)
+    assert _reader(asked.lead.root) == {asked.id: True, second: False}
+    assert _inbox_waits(asked) == {asked.id}
+
+
+def _break(asked, task_id):
+    """A record of another team in the history of ``task_id``, which no reader can place."""
+    _act(asked.lead.root, task_id, None, "nudged", "2026-10-11T00:00:00Z", fleet="elsewhere")
+    assert task_id in {issue.task_id for issue in read_tasks(
+        asked.conn, fleet_uid=asked.lead.fleet_uid).blockers}  # the read of the whole team names it
+
+
+def test_a_broken_history_counts_only_in_a_task_that_was_raised(estate):  # noqa: F811
+    asked = Asked(*estate)
+    root = asked.lead.root
+    _break(asked, tasks.admit(asked.lead, str(uuid4()), title="Nobody raised this one").task_id)
+    assert _reader(root) == {asked.id: True}
+
+    _break(asked, asked.task.task_id)
+
+    r = subprocess.run([sys.executable, "-S", "-E", str(LIB / "plane-lookup.py"), "--root", str(root),
+                        "--escalated", "--fleet", "example"], capture_output=True, text=True, timeout=60)
+    assert (r.returncode, r.stdout) == (3, "") and "unreachable, not empty" in r.stderr
+
+
+def _files(root):
+    """Every file under ``root``, with what a write would change. SQLite's shared-memory file is its own."""
+    return {str(path): (path.stat().st_size, path.stat().st_mtime_ns)
+            for path in Path(root).rglob("*") if path.is_file() and not path.name.endswith("-shm")}
+
+
+def test_the_reader_takes_no_lock_waits_for_none_and_writes_no_file(estate):  # noqa: F811
+    asked = Asked(*estate)
+    second = _ask(asked, "Open on Mondays?")
+    request_id = str(uuid4())
+    asked.answer(request_id=request_id)
+    root, fleet = asked.lead.root, asked.lead.fleet_uid
+    # Every lock a write of these would hold.
+    with locked_request(root, fleet, asked.request_id) as ask_store, locked_request(root, fleet, request_id):
+        with tasks._locked_task(ask_store, asked.task.task_id):
+            before = _files(root)
+            assert _reader(root) == {asked.id: False, second: True}
+            assert _files(root) == before
+
+
+def _question_scene(tmp_path, estate):
+    """The estate with a proven question, three bot folders for the pulse, and a sender that records each page
+    and refuses while ``tmp_path/refuse`` is there."""
+    asked = Asked(*estate)
+    for bot in asked.lead.bots:
+        home = asked.lead.root / "local/example/runtime/bots" / bot
+        (home / "data").mkdir(parents=True, exist_ok=True)
+        (home / "bot.conf").write_text(f"TMUX_SOCKET=esc-none-{bot}\n")
+    (asked.lead.root / "tmux").mkdir()
+    capture = tmp_path / "tg.log"
+    libdir = _pulse_lib(tmp_path / "pulse", capture)
+    (libdir / "tg-post.sh").write_text(
+        f'#!/bin/bash\n[ -e "{tmp_path / "refuse"}" ] && exit 1\nprintf "%s\\n" "$1" >> "{capture}"\n')
+    return asked, capture, libdir
+
+
+def _tick(asked, libdir, scratch_plane_env):
+    r = _pulse(asked.lead.root, libdir, fleet="example", scratch_plane_env=scratch_plane_env)
+    assert r.returncode == 0, r.stderr[-2000:]
+    return r
+
+
+@needs_tmux
+def test_a_question_ended_before_the_tick_pages_nobody(tmp_path, estate, *, scratch_plane_env):  # noqa: F811
+    asked, capture, libdir = _question_scene(tmp_path, estate)
+    taken_back = _ask(asked, "Open on Mondays?")
+    asked.answer()
+    questions.withdraw_question(asked.worker, str(uuid4()), taken_back)
+    waiting = _ask(asked, "Open on holidays?")
+    _tick(asked, libdir, scratch_plane_env)
+    assert len(_escalation_pages(capture)) == 1, _pages(capture)
+    assert _seen(asked.lead.root, "example") == {waiting}
+
+
+@needs_tmux
+def test_a_broken_history_in_a_task_nobody_raised_hides_no_question(tmp_path, estate, *, scratch_plane_env):  # noqa: F811
+    asked, capture, libdir = _question_scene(tmp_path, estate)
+    _break(asked, tasks.admit(asked.lead, str(uuid4()), title="Nobody raised this one").task_id)
+    _tick(asked, libdir, scratch_plane_env)
+    assert len(_escalation_pages(capture)) == 1, _pages(capture)
+    assert not [page for page in _pages(capture) if "escalated-task reader" in page]
+    assert _seen(asked.lead.root, "example") == {asked.id}
+
+
+@needs_tmux
+def test_each_question_pages_once_even_when_it_comes_back_into_view(tmp_path, estate, *, scratch_plane_env):  # noqa: F811
+    asked, capture, libdir = _question_scene(tmp_path, estate)
+    root = asked.lead.root
+    (tmp_path / "refuse").write_text("")
+    r = _tick(asked, libdir, scratch_plane_env)
+    assert _escalation_pages(capture) == [] and _seen(root, "example") == set(), r.stderr[-1500:]
+    (tmp_path / "refuse").unlink()
+    _tick(asked, libdir, scratch_plane_env)  # a send that failed is tried again
+    assert len(_escalation_pages(capture)) == 1 and _seen(root, "example") == {asked.id}, _pages(capture)
+
+    request_id = asked.answer().question.end.request_id
+    _tick(asked, libdir, scratch_plane_env)
+    assert len(_escalation_pages(capture)) == 1 and _seen(root, "example") == {asked.id}
+    # Its answer can't be read for a while: it waits again, and was paged already.
+    _damage(asked, "receipt", asked.id, request_id)
+    assert _reader(root) == {asked.id: True}
+    _tick(asked, libdir, scratch_plane_env)
+    assert len(_escalation_pages(capture)) == 1, _pages(capture)
+
+    later = _ask(asked, "Open on holidays?")
+    _tick(asked, libdir, scratch_plane_env)
+    assert len(_escalation_pages(capture)) == 2 and _seen(root, "example") == {asked.id, later}, _pages(capture)

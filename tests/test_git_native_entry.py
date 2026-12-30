@@ -76,6 +76,30 @@ def test_native_entry_executes_exact_committed_command_without_runtime_environme
         pass
 
 
+def test_software_update_routes_only_exact_local_calls_to_the_updater(native):
+    installation, _, _, _, run, _ = native
+    cli, root = str(installation.cli), str(installation.data_root)
+    updater = installation.bin / "claudlobby-update"
+    updater.write_text(f"#!{Path(sys.executable).resolve()}\nimport json,sys\nprint(json.dumps(sys.argv[1:]))\n")
+    updater.chmod(0o755)
+    for arguments, expected in (
+            (["update"], ["update"]),
+            (["--host", "local", "update", "--json"], ["update", "--json"]),
+            (["--json", f"--root={root}", "--host=local", "update"], ["--json", "update"]),
+            (["--root", root, "update", "--help"], ["update", "--help"])):
+        result = run([cli, *arguments])
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout) == ["--root", root, *expected]
+    for invalid in (["upd"], ["--host", "remote", "update"], ["update", "--host=local"],
+                    ["--host=local", "--host=remote", "update"], ["--hos=local", "update"],
+                    ["--root", root + "/other", "update"], ["--roo", root, "update"],
+                    ["--root", root, "--root", root, "update"], ["update", "--root", root],
+                    ["--fleet", "example", "update"], ["--seed", "update"], ["update", "a" * 40],
+                    ["--j", "update"], ["update", "--j"], ["--json", "update", "--json"]):
+        result = run([cli, *invalid])
+        assert result.returncode != 0 and not result.stdout and "Traceback" not in result.stderr, invalid
+
+
 @pytest.mark.parametrize("change", ["argv", "environment", "phase", "unit", "working", "file", "fingerprint"])
 def test_native_entry_refuses_unapproved_or_changed_native_binding(native, change):
     installation, marker, snapshot, save, run, original = native
@@ -100,6 +124,90 @@ def test_native_entry_refuses_unapproved_or_changed_native_binding(native, chang
     outcome = run(argv, **extra)
     assert outcome.returncode != 0 and not marker.exists()
     assert "Traceback" not in outcome.stderr
+
+
+def test_keepalive_job_binds_the_admitted_roster(native, native_shell):
+    installation, _, snapshot, save, run, _ = native
+    _, directory, environment, _ = native_shell
+    conf = directory / "bot.conf"
+    conf.write_text("BOT_SERVICE=example.worker\n")
+    snapshot["owned_outputs"][0]["state"]["sha256"] = hashlib.sha256(conf.read_bytes()).hexdigest()
+    manifest = Path(environment["FLEET_ROOT"]) / "fleet.yaml"
+    manifest.write_text("fleet:\n  bots:\n    pending:\n")
+    snapshot["fleets"]["example"] = {"manifest": str(manifest)}
+    bots = {"worker": "w"}
+    snapshot["identities"] = {"fleets": {"example": {"manager": "worker", "manager_uid": "w", "bots": bots}}}
+    job = installation.native / "keepalive-all.sh"
+    job.write_text('#!/bin/bash\nprintf "%s\\n" "$CLAUDLOBBY_SWEEP_GENERATION" "$CLAUDLOBBY_SWEEP_BOTS"\n')
+    job.chmod(0o755)
+    row = snapshot["units"][0]
+    command = (str(job), "example")
+    argv = wrap_unit_argv(row["environment"], unit="example-job", phase="producers", mode="oneshot", argv=command)
+    snapshot["units"].append(dict(row, scope="fleet", bot=None, phase="producers",
+                                  working_directory=str(installation.data_root),
+                                  admission=dict(row["admission"], unit="example-job", mode="oneshot",
+                                                 argv=list(argv), command=list(command))))
+    save()
+    for _ in range(2):
+        result = run(argv, CLAUDLOBBY_SWEEP_BOTS="pending", CLAUDLOBBY_SWEEP_GENERATION="old")
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.splitlines() == [snapshot["fingerprint"], "worker"]
+        manifest.unlink(missing_ok=True)
+    bots.clear()
+    save()
+    refused = run(argv)
+    assert refused.returncode == 6 and "roster" in refused.stderr and not refused.stdout
+
+
+@pytest.mark.parametrize("scheduled", [False, True])
+def test_both_sweeps_admit_local_and_external_published_teams(native, tmp_path, scheduled):
+    from claudlobby.installation import InstallationError, sweep_roster
+
+    installation, _, snapshot, save, _, _ = native
+    roots = {"example": installation.data_root / "local/example", "alpha": tmp_path / "external"}
+    template = snapshot["units"].pop()
+    snapshot["identities"] = {"fleets": {}}
+    for fleet, root in roots.items():
+        directory = root / "runtime/bots/worker"
+        directory.mkdir(parents=True)
+        (directory.parent / "pending").mkdir()
+        (directory.parent / "pending/bot.conf").write_text("BOT_SERVICE=stale\n")
+        snapshot["fleets"][fleet] = {"manifest": str(root / "fleet.yaml")}
+        label = f"{fleet}.worker"
+        snapshot["identities"]["fleets"][fleet] = {
+            "manager": "worker", "manager_uid": label, "bots": {"worker": label}}
+        conf = directory / "bot.conf"
+        conf.write_text(f"BOT_SERVICE={label}\nBOT_ID=worker\nFLEET_NAME={fleet}\n")
+        snapshot["owned_outputs"].append({"target": str(conf), "state": {
+            "kind": "file", "mode": conf.stat().st_mode & 0o777, "sha256": hashlib.sha256(conf.read_bytes()).hexdigest()}})
+        env = dict(template["environment"], FLEET_ROOT=str(root))
+        command = [str(installation.native / "start-bot.sh"), str(directory)]
+        argv = wrap_unit_argv(env, unit=label, phase="bots", mode="exec", argv=command)
+        snapshot["units"].append(dict(template, scope="bot", phase="bots", fleet=fleet, bot="worker",
+            working_directory=str(directory), environment=env,
+            admission=dict(template["admission"], unit=label, mode="exec", argv=list(argv), command=command)))
+        # A dormant external job and an enrollment on the other platform cannot report here.
+        command = [str(installation.cli), "--root", str(installation.data_root), "--fleet", fleet, "fleet", "pulse"]
+        label = f"{fleet}.fleet-pulse"
+        argv = wrap_unit_argv(env, unit=label, phase="producers", mode="oneshot", argv=command)
+        for platform in ("Darwin", "Linux"):
+            snapshot["units"].append(dict(template, scope="fleet", fleet=fleet, platform=platform, environment=env,
+                enroll=platform != template["platform"] or (scheduled and fleet == "example"),
+                admission=dict(template["admission"], unit=label, argv=list(argv), command=command)))
+    save()
+    for fleet, root in roots.items():
+        pulse = sweep_roster(installation, snapshot).environment(fleet, str(root))
+        keepalive = sweep_roster(installation, snapshot, native_fleet=fleet).environment(fleet, str(root))
+        assert pulse == keepalive
+        assert pulse["CLAUDLOBBY_SWEEP_BOTS"] == "worker"
+        assert pulse["CLAUDLOBBY_SWEEP_GENERATION"] == snapshot["fingerprint"]
+        assert pulse["CLAUDLOBBY_SWEEP_FIRST"] == ("example" if scheduled else "alpha")
+        assert "alpha.worker=alpha/worker" in pulse["CLAUDLOBBY_SWEEP_UNITS"].splitlines()
+    external = roots["alpha"]
+    external.rename(tmp_path / "moved")
+    external.symlink_to(tmp_path / "moved", target_is_directory=True)
+    with pytest.raises(InstallationError, match="roster"):
+        sweep_roster(installation, snapshot)
 
 
 def _write_update(installation, phase, maintenance=False):
@@ -347,7 +455,8 @@ def native_shell(native):
 _lc_cleanup() { :; }
 . "$LIB_DIR/runtime-admission.sh"
 native_admission "$1"
-printf '%s\\n' "$_NATIVE_ADMISSION_PYTHON" > "$CLAUDLOBBY_ROOT/acquired"
+printf '%s\\n' "$_NATIVE_ADMISSION_PYTHON" > "$CLAUDLOBBY_ROOT/acquired.part"
+mv "$CLAUDLOBBY_ROOT/acquired.part" "$CLAUDLOBBY_ROOT/acquired"
 read -r finish
 '''
     def start(operation="start-bot", body=body, **extra):
@@ -357,7 +466,166 @@ read -r finish
     return installation, directory, environment, start
 
 
+@pytest.mark.parametrize("cut", ["before", "during", "account", "verified", "absent", "linked", "leaf", "retarget",
+                                 "pane", "other_account", "missing_env", "missing_conf", "missing_tier",
+                                 "no_charter", "charter_added", "pane_charter",
+                                 "charter", "skill", "link", "mount", "nested", "flags", "alias", "plugins", "lost_plugin"])
+def test_restored_start_rechecks_bot_settings_before_spawn(native, native_shell, cut):
+    from claudlobby.config_plan import ConfigPlanBuilder
+
+    installation, directory, _, start = native_shell
+    _, _, snapshot, save, _, _ = native
+    account = installation.data_root.parent / "approved-account/settings.json"
+    account.parent.mkdir()
+    if cut != "absent":
+        account.write_bytes(b"{}")
+    if cut in {"linked", "retarget"}:
+        link = account.parent.with_name("linked-account")
+        link.symlink_to(account.parent)
+        account = link / account.name
+    if cut == "leaf":
+        account.rename(account.with_suffix(".linked"))
+        account.symlink_to("settings.linked")
+    checkout = directory / "projects/example"
+    (checkout / ".git").mkdir(parents=True)
+    trust = checkout / ".claude/settings.local.json"
+    trust.parent.mkdir()
+    original = b'{"enabledMcpjsonServers":["prior"]}'
+    trust.write_bytes(original)
+    if cut == "alias":
+        account.unlink()
+        account.symlink_to(trust)
+    default = Path.home() / ".claude/settings.json"
+    selected = default if cut == "other_account" else account
+    charter = account.parent / "charter.md"
+    charter.write_text("Reviewed mission.")
+    has_charter = cut not in {"no_charter", "charter_added", "pane_charter"}
+    builder = ConfigPlanBuilder(installation.data_root, ("example",), effects={
+        "restore_accounts": {str(directory): str(selected)},
+        "restore_charters": {str(directory): str(charter)} if has_charter else {}})
+    if has_charter:
+        builder.input(charter)
+    builder.input(account)
+    if cut == "other_account":
+        builder.input(default)
+    if cut in {"mount", "nested"}:
+        source = directory / "source"
+        source.symlink_to(trust)
+        mount = directory / "mounts" / ("shared/files" if cut == "nested" else "files")
+        mount.parent.mkdir(parents=True)
+        mount.symlink_to(source)
+        builder.mount(mount, source)
+        snapshot["owned_outputs"].append({"target": str(mount), "state": {"kind": "symlink", "target": str(source)}})
+    rendered = builder.freeze(snapshot["revision"])
+    settings = directory / ".claude/settings.local.json"
+    settings.parent.mkdir()
+    settings.write_bytes(b'{"enabledMcpjsonServers":["reviewed"]}')
+    settings.chmod(0o600)
+    snapshot["owned_outputs"].append({"target": str(settings), "state": {
+        "kind": "file", "mode": 0o600, "sha256": hashlib.sha256(settings.read_bytes()).hexdigest()}})
+    skill = settings.parent / "skills/example/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_bytes(b"approved")
+    link_path = directory / "document"
+    link_path.symlink_to(skill)
+    snapshot["owned_outputs"].extend([
+        {"target": str(skill.parent), "state": {"kind": "tree", "mode": skill.parent.stat().st_mode & 0o777,
+         "files": {skill.name: {"sha256": hashlib.sha256(skill.read_bytes()).hexdigest(),
+                                 "mode": skill.stat().st_mode & 0o777}}}},
+        {"target": str(link_path), "state": {"kind": "symlink", "target": str(skill)}}])
+    save()
+    (installation.data_root / "state/update.json").write_text(json.dumps({
+        "schema": 1, "maintenance": False, "phase": "restore", "update_intent": "software",
+        "config_fingerprint": rendered.fingerprint, "config_committed": True,
+        "candidate_config": snapshot, "publication": {"rows": []}}))
+    other = b'{"enabledMcpjsonServers":["unreviewed"]}'
+    if cut == "before":
+        settings.write_bytes(other)
+    # Use the real pane command, with a local shell in place of tmux and echo in place of Claude.
+    scripts = Path(__file__).resolve().parents[1] / "claudlobby/_runtime_scripts"
+    script = (scripts / "start-bot.sh").read_text()
+    admission = script[script.index("native_admission start-bot"):script.index("install_error_trap")]
+    tiers = script[script.index("\nsource_env_tiered\n"):script.index("# Resolve the Telegram token from")]
+    pane = script[script.index("BOT_ENV_FILE="):script.index("\nTGTOKEOF") + len("\nTGTOKEOF")]
+    plugins = script[script.index('_plugin_failures=""'):script.index("# The last look at Claude")]
+    command = next(line for line in script.splitlines() if line.startswith("CLAUDE_CMD="))
+    launch = script[script.index("# Startup may have waited"):script.index("# Spawn marker")]
+    if cut in {"missing_tier", "pane_charter"}:
+        (directory / ".env").write_text("EXAMPLE=\n")
+    if cut == "charter_added":
+        (directory / ".env").write_text(f"FLEET_MISSION_FILE={charter}\n")
+    if cut == "flags":
+        (directory / ".env").write_text("CLAUDE_FLAGS=--unexpected\n")
+    if cut in {"plugins", "lost_plugin"}:
+        plugin = account.parent / "example/.claude-plugin/plugin.json"
+        plugin.parent.mkdir(parents=True)
+        plugin.write_text('{"name":"example"}')
+        (account.parent / "plugins").mkdir()
+        (account.parent / "plugins/installed_plugins.json").write_text(json.dumps({"plugins": {
+            "example@test": [{"scope": "user", "installPath": str(plugin.parent.parent)}]}}))
+    process = start(CLAUDE_CONFIG_DIR=str(account.parent), FLEET_MISSION_FILE=str(charter) if has_charter else "",
+                    COMMON=str(scripts / "lib-common.sh"),
+                    CUT=cut, body="\n".join(["""set -euo pipefail
+. "$COMMON"
+. "$LIB_DIR/runtime-admission.sh"
+bot_session_spawn() {
+    if [ "$CUT" = pane ]; then export CLAUDE_CONFIG_DIR="$BOT_DIR/other"; fi
+    if [ "$CUT" = pane_charter ]; then echo FLEET_MISSION_FILE=other > "$BOT_DIR/.env"; fi
+    if [ "$CUT" = missing_env ]; then rm "$BOT_ENV_FILE"; fi
+    if [ "$CUT" = missing_tier ]; then rm "$BOT_DIR/.env"; fi
+    if [ "$CUT" = missing_conf ]; then rm "$BOT_DIR/bot.conf"; fi
+    /bin/bash -c "$3"
+}
+plugin_ensure() { touch "$BOT_DIR/plugin-call"; }
+_sb_plugin_startup_policy=manage
+if [ "$CUT" = plugins ] || [ "$CUT" = lost_plugin ]; then FLEET_PLUGINS_REQUIRED=example@test; fi
+CLAUDE=/bin/echo SESSION_NAME=spawned TMUX_SOCKET=s TMUX_SESSION=example CLAUDE_FLAGS=--approved
+""", admission, tiers, 'seed_claude_profile "$BOT_DIR"', pane, command, plugins, """
+touch "$CLAUDLOBBY_ROOT/acquired"
+read -r proceed
+seed_claude_profile "$BOT_DIR"
+""", launch]))
+    if cut not in {"before", "other_account", "flags"}:
+        _await_native_shell(process, installation.data_root / "acquired")
+        if cut == "retarget":
+            replacement = link.with_name("other-account")
+            replacement.mkdir()
+            (replacement / account.name).write_bytes(b"{}")
+            link.unlink()
+            link.symlink_to(replacement)
+        elif cut == "lost_plugin":
+            plugin.unlink()
+        elif cut == "charter":
+            charter.write_text("Later mission.")
+        elif cut == "skill":
+            skill.write_bytes(b"changed")
+        elif cut in {"mount", "nested"}:
+            source.unlink()
+            source.symlink_to(settings)
+        elif cut == "link":
+            link_path.unlink()
+            link_path.symlink_to(settings)
+        elif cut in {"account", "during"}:
+            (account if cut == "account" else settings).write_bytes(other)
+    output, errors = process.communicate("ready\n", timeout=10)
+    assert not (directory / "plugin-call").exists()
+    if cut in {"verified", "absent", "linked", "leaf", "alias", "plugins", "no_charter"}:
+        assert process.returncode == 0 and "--approved --name spawned" in output, errors
+    else:
+        assert process.returncode and "spawned" not in output and errors, (output, errors)
+    assert trust.read_bytes() == original
+    if cut == "absent":
+        assert not account.exists()
+    elif cut != "alias":
+        assert account.read_bytes() == (other if cut == "account" else b"{}")
+    if cut == "retarget":
+        assert link.resolve() == replacement
+    if cut in {"before", "during"}:
+        assert settings.read_bytes() == other
+
+
 def _await_native_shell(process, marker):
+    """Wait for `marker`, which its writer moves into place, so that it is whole once it exists."""
     for _ in range(500):
         if marker.exists():
             return
@@ -393,7 +661,23 @@ def test_actual_shell_admission_holds_lock_and_resolves_recorded_python(native_s
         process.communicate(timeout=10)
 
 
-@pytest.mark.parametrize("change", ["configuration", "directory", "label", "fleet", "native", "installation", "operation", "quiesce", "maintenance"])
+@pytest.mark.parametrize("operation", ["start-bot", "keepalive"])
+def test_the_launcher_starts_once_for_a_whole_admission(native_shell, operation):
+    """#907. The watchdog runs every minute for every bot. One start checks everything and locks; the shell
+    then knows the runtime's Python and unlocks with it."""
+    installation, _, _, start = native_shell
+    starts = installation.data_root / "starts"
+    head, entry, tail = installation.cli.read_text().rpartition('if __name__ == "__main__":\n')  # the last is its own
+    installation.cli.write_text(f"{head}{entry}    open({str(starts)!r}, 'a').write(sys.argv[4] + '\\n')\n{tail}")
+    process = start(operation)
+    _, errors = process.communicate("finish\n", timeout=10)
+    assert process.returncode == 0 and "lock cleanup failed" not in errors, errors
+    assert starts.read_text().split() == ["acquire"]
+    with native_start_fence(installation):
+        pass
+
+
+@pytest.mark.parametrize("change", ["configuration", "directory", "label", "fleet", "native", "installation", "operation", "python", "generation", "quiesce", "maintenance"])
 def test_actual_shell_refuses_stale_binding_and_update_fence(native_shell, change):
     installation, directory, _, start = native_shell
     extra = {}
@@ -410,13 +694,20 @@ def test_actual_shell_refuses_stale_binding_and_update_fence(native_shell, chang
         extra["CLAUDLOBBY_NATIVE_DIR"] = str(directory)
     elif change == "installation":
         extra["CLAUDLOBBY_INSTALLATION"] = str(directory)
+    elif change == "generation":
+        operation = "keepalive"
+        extra["CLAUDLOBBY_SWEEP_GENERATION"] = "0" * 64
     elif change == "operation":
         operation = "unrecognized-start"
+    elif change == "python":
+        (installation.environment / "bin/python").unlink()
+        operation = "keepalive"
     else:
         _write_update(installation, "quiesce" if change == "quiesce" else "git", change == "maintenance")
     process = start(operation, **extra)
     _, errors = process.communicate("finish\n", timeout=10)
-    assert process.returncode != 0
+    assert process.returncode == (75 if change == "quiesce" else 6), errors
+    assert ("recorded runtime Python is unavailable" in errors) is (change == "python")
     assert not (installation.data_root / "acquired").exists()
     assert "Traceback" not in errors
     with native_start_fence(installation):
@@ -424,23 +715,48 @@ def test_actual_shell_refuses_stale_binding_and_update_fence(native_shell, chang
 
 
 @pytest.mark.parametrize("held", [False, True], ids=["free", "held"])
-@pytest.mark.parametrize("step", ["start-bot", "keepalive", "python-step"])
-def test_actual_shell_exits_75_under_the_fence_and_leaves_no_lock(native_shell, step, held):
+@pytest.mark.parametrize("operation", ["start-bot", "keepalive"])
+def test_actual_shell_exits_75_under_the_fence_and_leaves_no_lock(native_shell, operation, held):
     installation, directory, _, start = native_shell
     _write_update(installation, "quiesce")
     with native_start_fence(installation) if held else contextlib.nullcontext():
-        if step == "python-step":
-            body = '''set -euo pipefail
-exec 9<"$CLAUDLOBBY_ROOT/state/runtime-use.lock"
-"$CLAUDLOBBY_CLI" --root "$CLAUDLOBBY_ROOT" _native-shell python 9
-'''
-            process = start(body=body)
-        else:
-            process = start(step)
+        process = start(operation)
         _, errors = process.communicate("finish\n", timeout=10)
     assert process.returncode == 75, errors
     assert not (installation.data_root / "acquired").exists()
     assert "Traceback" not in errors
+    with native_start_fence(installation):
+        pass
+
+
+@pytest.mark.parametrize("phase", ["quiesce", "git", "environment", "publish"])
+def test_the_launcher_is_turned_away_while_the_files_are_switched(native_shell, phase):
+    """From the first stop until every file is in place, also when the updater is gone, as after a restart of the
+    computer: then nothing holds the runtime lock, and only the record is left."""
+    installation, _directory, _, start = native_shell
+    _write_update(installation, phase)
+    process = start("start-bot")
+    _, errors = process.communicate("finish\n", timeout=10)
+    assert process.returncode == 75 and "fenced" in errors, errors
+    assert not (installation.data_root / "acquired").exists()
+
+
+@pytest.mark.parametrize("phase, restore, back, operation, held", [
+    ("done", "files", False, "keepalive", True), ("done", "pending", False, "keepalive", True),
+    # The updater's own start of the bot arrives here while the record still says that its restore is pending.
+    ("restore", "pending", False, "start-bot", False), ("done", "files", False, "start-bot", False),
+    ("done", "pending", True, "keepalive", False), ("done", "done", False, "keepalive", False)])
+def test_the_watchdog_alone_leaves_a_bot_whose_service_is_not_back(native_shell, phase, restore, back, operation, held):
+    installation, directory, _, start = native_shell
+    row = {"intent": {"bot_binding": [str(directory), "example.worker", "/tmp/private"]}, "restore": restore,
+           "service_back": back}
+    (installation.data_root / "state/update.json").write_text(json.dumps({
+        "schema": 1, "phase": phase, "maintenance": False, "consumers": {"example.worker.service": row}}))
+    process = start(operation)
+    _, errors = process.communicate("finish\n", timeout=10)
+    assert process.returncode == (75 if held else 0), errors
+    assert (installation.data_root / "acquired").exists() is not held
+    assert ("has not put this bot's service back" in errors) is held and "Traceback" not in errors
     with native_start_fence(installation):
         pass
 
@@ -453,10 +769,13 @@ _lc_cleanup() { :; }
 native_admission start-bot
 "$_NATIVE_ADMISSION_PYTHON" -I -B -c 'import os,pathlib,sys,time
 os.fstat(9)
-root=pathlib.Path(sys.argv[1]); (root/"child").write_text(str(os.getpid()))
-while not (root/"finish-child").exists(): time.sleep(.01)
+root=pathlib.Path(sys.argv[1]); part=root/"child.part"; part.write_text(str(os.getpid())); part.rename(root/"child")
+# Nobody waits for this child: it also ends without its folder, or after two minutes.
+until=time.monotonic()+120
+while root.exists() and not (root/"finish-child").exists() and time.monotonic()<until: time.sleep(.01)
 ' "$CLAUDLOBBY_ROOT" >/dev/null 2>&1 &
-printf '%s\\n' "$_NATIVE_ADMISSION_PYTHON" > "$CLAUDLOBBY_ROOT/acquired"
+printf '%s\\n' "$_NATIVE_ADMISSION_PYTHON" > "$CLAUDLOBBY_ROOT/acquired.part"
+mv "$CLAUDLOBBY_ROOT/acquired.part" "$CLAUDLOBBY_ROOT/acquired"
 read -r finish
 '''
     process = start(body=body)

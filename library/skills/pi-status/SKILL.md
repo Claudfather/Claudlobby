@@ -12,22 +12,10 @@ Full system and fleet health check for the Raspberry Pi.
 
 ### 1. Bot Fleet
 
-For each bot, check session and report status:
+Bots run on private tmux sockets under their own service names, so read them through the CLI:
 
 ```bash
-for bot in <bot-a> <bot-b>; do
-    if tmux has-session -t $bot 2>/dev/null; then
-        PANE=$(tmux capture-pane -t $bot -p 2>/dev/null | tail -3)
-        echo "$bot: ALIVE | $PANE"
-    else
-        echo "$bot: DEAD"
-    fi
-done
-```
-
-Also check systemd service status:
-```bash
-systemctl is-active <bot-a> <bot-b>
+claudlobby --json fleet status   # data.bots[]
 ```
 
 ### 2. System Resources

@@ -1,11 +1,14 @@
 """Which official Tailscale releases setup admits: the one source of truth.
 
 An official build reports its version (LocalAPI status `Version`) as
-<major>.<minor>.<patch>-t<hash>-g<hash>. Setup admits a well-formed official
-stamp at or above MINIMUM, the oldest release qualified against what setup
-reads and writes (LocalAPI status, profiles/current, and serve-config with its
-ETag). The stamp is a compatibility gate, not proof of the daemon: its identity,
-the LocalAPI allow-list, the answer shapes and the serve-config ETag
+<major>.<minor>.<patch>-t<hash>-g<hash>. A stable build made from a
+release-branch commit that has no patch tag yet also carries one change count,
+<major>.<minor>.<patch>-<count>-t<hash>-g<hash>. The count is never part of the
+release found or of the comparison with MINIMUM. Setup admits a well-formed
+official stamp at or above MINIMUM, the oldest release qualified against what
+setup reads and writes (LocalAPI status, profiles/current, and serve-config with
+its ETag). The stamp is a compatibility gate, not proof of the daemon: its
+identity, the LocalAPI allow-list, the answer shapes and the serve-config ETag
 compare-and-set are checked separately and fail closed with their own codes. A
 weekly CI canary (.github/workflows/tailscale-canary.yml) installs the newest
 stable release and checks it through these readers against the real daemon.
@@ -23,7 +26,8 @@ import re
 
 MINIMUM = (1, 104, 7)
 _PART = r"(0|[1-9][0-9]{0,3})"
-_STAMP = re.compile(_PART + r"\." + _PART + r"\." + _PART + r"-t[0-9a-f]{9,40}-g[0-9a-f]{9,40}")
+_COUNT = r"(?:-[1-9][0-9]{0,3})?"
+_STAMP = re.compile(_PART + r"\." + _PART + r"\." + _PART + _COUNT + r"-t[0-9a-f]{9,40}-g[0-9a-f]{9,40}")
 
 
 def release(stamp):

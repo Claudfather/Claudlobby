@@ -14,14 +14,14 @@ On 2026-10-05 the fleet owner ratified the agent CLI scope in fork F18 (a) of th
 
 Claudlobby composes and supervises a fleet on one Linux or macOS host. Bots have distinct identities, configurations and state. The manager coordinates workers through tmux dispatch and the `claudlobby` CLI, and the host's Plane records tasks, assignments, reports and receipts. Claude Code is the supported execution runtime. The configuration validator refuses Codex execution until its adapter ships (#2149). The Plane records runtime-tagged activity locally. Broader runtime-neutral observability is tracked in #2145. [Architecture overview](documentation/architecture/overview.md)
 
-The host owns fleet configuration, operational records, permissions and actions. Claudlobby ships the operational Plane UI, including its direct private view. The optional Claudfather.ai website provides the public site, account and workspace navigation, and a separate publisher for the same core UI. Connected access requires the host's local approval. Actions require their own host grants. A standalone installation can use the CLI and direct Plane without a website account. Provider sign-in and integrations have their own requirements. [Website boundary](documentation/architecture/website-boundary.md)
+The host owns fleet configuration, operational records, permissions and actions. Claudlobby publishes one list of what a screen can read and do, and serves no page. The optional Claudfather.ai website owns every screen, the public site and the account. Connected access requires the host's local approval. Actions require their own host grants. A standalone installation can use the CLI without a website account. Provider sign-in and integrations have their own requirements. [Website boundary](documentation/architecture/website-boundary.md)
 
 The owner approved planning for workspace-first setup on 2026-11-21. [First-team setup record](documentation/first-team-setup.md#starting-a-computer-with-no-team)
 
 ## Guiding principles
 
 - **Keep authority and records on the host.** Use the operator's approved scope and grants. Preserve the original record through interruptions, including outcomes with an uncertain receipt.
-- **Give each bot a distinct identity.** Keep its role and state identifiable. Configure scoped credentials and separate service identities where the integration supports them.
+- **Give each bot a distinct identity.** Keep its role and state identifiable. Configure scoped credentials and separate service identities where the integration supports them. GitHub is the exception until #1606 separates bots: a fleet may share one App, so its bots share the same GitHub access, and each post carries its bot's name and role.
 - **Use the manager-worker pattern by default.** Managers coordinate assignments and review. Workers carry out their assigned work. Use the operational record to distinguish dispatch, delivery, completion and review.
 - **Make setup and recovery first-class operations.** Give the operator a review step before first publication and preserve in-flight work through managed changes and restarts.
 - **Keep operating costs practical.** Treat RAM, CPU and the operator's time as constraints.

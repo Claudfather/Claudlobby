@@ -23,7 +23,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 HARNESS = REPO_ROOT / "tests" / "test_alert_recipient.sh"
 
 # Raise this when cases are added; never lower it to make a red wrapper green.
-MIN_ASSERTIONS = 17
+MIN_ASSERTIONS = 24
 
 
 def test_alert_recipient_contract() -> None:

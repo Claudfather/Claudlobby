@@ -6,10 +6,10 @@ import json
 import os
 from pathlib import Path
 import stat
-import sys
 import tempfile
 
 from ..command_result import CommandFailure, CommandOutput
+from ..paths import managed_settings_path
 
 
 _TELEGRAM = (
@@ -19,11 +19,10 @@ _TELEGRAM = (
 
 
 def _managed_path() -> Path:
-    if sys.platform == "darwin":
-        return Path("/Library/Application Support/ClaudeCode/managed-settings.json")
-    if sys.platform.startswith("linux"):
-        return Path("/etc/claude-code/managed-settings.json")
-    raise CommandFailure("unavailable", "managed channel approvals are supported on macOS and Linux only")
+    path = managed_settings_path()
+    if path is None:
+        raise CommandFailure("unavailable", "managed channel approvals are supported on macOS and Linux only")
+    return path
 
 
 def _admin_hint(path: Path) -> str:

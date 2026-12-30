@@ -13,7 +13,7 @@ import subprocess
 import pytest
 
 from claudlobby import composer, env_tiers, mcp_packages, validator
-from claudlobby.config import BotConfig, FleetConfig, McpEntry, SystemDefaultsConfig
+from claudlobby.config import BotConfig, FleetConfig, ConnectorEntry, SystemDefaultsConfig
 from claudlobby.paths import Paths
 from tests.conftest import constructed_env
 from tests.package_fixtures import source_package
@@ -57,7 +57,7 @@ def private_fleet(tmp_path, monkeypatch):
     monkeypatch.setattr(mcp_packages, "_probe", no_probe)
     fleet = FleetConfig(name="example", service_prefix="fixture", manager="one", bots={
         "one": BotConfig(bot_id="one", name="One", expertise=["engineering"],
-                         channels=[], mcp=[McpEntry("sample")])},
+                         channels=[], connectors=[ConnectorEntry("sample")])},
         system_defaults=SystemDefaultsConfig(enabled=False, protocols=False))
     # A private package: its library and scripts are this fixture's copies.
     package = replace(source_package(), library=root / "library", native=root / "lib")
@@ -214,7 +214,7 @@ def test_successfully_armed_query_keeps_original_probe_result(private_fleet, mon
     monkeypatch.setattr(mcp_packages, "_probe", synthetic_probe)
     result = validator.validate(fleet, paths)
     assert query_warning(result) == []
-    assert probes == [["npx", "-y", "@example/fixture-mcp@1.2.3", "--help"]]
+    assert probes == [["npx", "--yes", "--package", "@example/fixture-mcp@1.2.3", "-c", "true"]]
     assert any("synthetic package absence" in w for w in result.warnings)
     assert not result.has_errors
 

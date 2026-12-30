@@ -111,7 +111,7 @@ def test_server_fault_excludes_private_cli_replacement_through_stop(fixture, mon
 
     def competing_restart():
         with pytest.raises(BotLifecycleError, match="another bot lifecycle operation"):
-            with _operation_lock(root):
+            with _operation_lock(root, "bot start"):
                 pytest.fail("replacement admitted")
 
     def observe(*args, require_current):
@@ -130,12 +130,12 @@ def test_server_fault_excludes_private_cli_replacement_through_stop(fixture, mon
     monkeypatch.setattr(canary, "Adapter", lambda _: Adapter())
     monkeypatch.setattr(canary, "_published", lambda *_: (None, [], {}))
     monkeypatch.setattr(canary, "_servers", observe)
-    with _operation_lock(root), pytest.raises(BotLifecycleError):
+    with _operation_lock(root, "bot start"), pytest.raises(BotLifecycleError):
         canary.exercise(fixture.id, "crash", server=True)
     assert not calls
     canary.exercise(fixture.id, "crash", server=True)
     assert calls == ["verified", "svc_activation_stop_private_server"]
-    with _operation_lock(root):
+    with _operation_lock(root, "bot start"):
         pass  # released after the single effect
 
 
@@ -367,6 +367,27 @@ def test_rearming_during_the_launch_delay_does_not_inherit_an_exit(fixture):
         with locked_fault(fault, generation):
             pytest.fail("the launch timer inherited the next fault")
     assert not fault.read_bytes()
+
+
+def test_a_roster_read_that_straddles_a_change_is_done_again_and_not_forever(monkeypatch):
+    from tests.scenarios import test_canary as canary
+
+    reads = []
+
+    def fleet(*args):
+        reads.append(args)
+        if len(reads) < 3:
+            raise canary.ChangingInventory("launchd activity changed")
+        return {"bots": [{"bot": "worker"}]}
+
+    monkeypatch.setattr(canary.time, "sleep", lambda seconds: None)
+    assert canary.roster(fleet) == {"worker": {"bot": "worker"}}
+    assert reads == [("fleet", "reconcile")] * 3
+    for tries in (1, 2):
+        reads.clear()
+        with pytest.raises(canary.ChangingInventory):
+            canary.roster(fleet, tries=tries)
+        assert len(reads) == tries
 
 
 def test_only_reconcile_can_retry_inventory_transition(monkeypatch):

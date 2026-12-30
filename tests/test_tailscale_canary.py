@@ -10,7 +10,7 @@ from claudlobby.plane import native_versions
 ROOT = Path(__file__).resolve().parents[1]
 LEAF = ROOT / "claudlobby/preinstall/linux-system-v1.sh"
 WORKFLOW = ROOT / ".github/workflows/tailscale-canary.yml"
-NEWEST = "1.106.4-t1a2b3c4d5-g6e7f8a9b0"
+NEWEST = "1.106.6-1-t30c547a20-g232ccd588"  # a stable release whose stamp carries a change count
 
 
 def canary():

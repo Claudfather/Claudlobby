@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import resource
 import stat
 import subprocess
 import symtable
@@ -758,14 +759,10 @@ def test_the_worst_case_stays_small_and_fast(host, tmp_path):
     assert logins == {"team": {"uid": 9999999999, "policy": longest_word}, "next_uid": 59999,
                       "prepared": [{"name": name, "uid": uid} for name, uid in longest.items()],
                       "uncertain": False}
-    # Root mode runs under dash on Ubuntu: 3 seconds. bash 3.2, /bin/sh on a
-    # Mac (where root mode never runs), splits braces more slowly, and a shared
-    # macOS runner took 6.2 seconds: 15 there, which still catches a run whose
-    # time grows with the square of the input (minutes at this size).
-    bash = subprocess.run(["/bin/sh", "-c", 'printf %s "${BASH_VERSION-}"'],
-                          capture_output=True, timeout=5).stdout
-    budget = 15 if bash else 3
-    assert elapsed < budget, f"worst case took {elapsed:.2f}s under {'bash' if bash else 'dash'}"
+    # The website, which runs the probe, stops it after 20 seconds. A run whose time grows with the
+    # square of the input takes minutes at this size, so 15 catches it. It takes a second or two
+    # under dash on Ubuntu, 3.6 on a busy runner, and 6.2 on a macOS runner, whose /bin/sh is bash 3.2.
+    assert elapsed < 15, f"the worst case took {elapsed:.2f}s"
 
 
 def leaf_module():
@@ -1491,8 +1488,9 @@ def test_the_copy_fails_closed(inventory, tmp_path, monkeypatch, fault, root, ex
         pytest.skip("the suite runs as root, so the copy cannot run as another account")
     computer = Computer(payload(), monkeypatch, tmp_path)
     computer.add_team(1500)
-    # The shipped alarm is 4 seconds; here 1, so the hang ends quickly.
-    leaf, logins, elapsed = judge_both(computer, inventory, tmp_path, fault=fault, root=root, alarm=1)
+    # The shipped alarm is 4 seconds; for the hang 1, so it ends quickly. A copy that answers needs no such hurry.
+    leaf, logins, elapsed = judge_both(computer, inventory, tmp_path, fault=fault, root=root,
+                                       alarm=1 if fault == "hang" else None)
     assert leaf == "conforms" and logins["team"] == {"uid": 1500, "policy": expected}
     assert elapsed < 10
     if fault == "hang":
@@ -1547,11 +1545,14 @@ def test_the_team_checks_worst_case_is_fast(inventory, tmp_path, monkeypatch):
     assert sizes["sudoers"] <= 65536 and sizes["nsswitch"] <= 65536 and sizes["subuid"] <= 65536
     assert sizes["shadow"] <= 262144 and sizes["gshadow"] <= 262144 and sizes["passwd"] <= 65536
     assert all((computer.files / "sudoers.d" / name).stat().st_size <= 65536 for name in computer.sudoers_d)
-    leaf, logins, elapsed = judge_both(computer, inventory, tmp_path)
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    leaf, logins, _elapsed = judge_both(computer, inventory, tmp_path, alarm=15)
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
     assert leaf == "conforms" and logins["team"] == {"uid": 1500, "policy": "conforms"}
-    # The copy ends itself at 4 seconds; this case, the whole probe with its
-    # interpreter start, took about a second on a laptop.
-    assert elapsed < 3.5, f"the team check's worst case took {elapsed:.2f}s"
+    # The shipped copy ends itself at 4 seconds. What is held to less is the time its work takes, the
+    # whole probe with its interpreter start, and not the time a busy computer makes it wait.
+    worked = after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime
+    assert worked < 3.5, f"the team check's worst case took {worked:.2f}s of work"
 
 
 # Whether setup's root store holds an uncertain operation, as the leaf's
@@ -1578,7 +1579,12 @@ SHAPES = {
     "ingress-dispatched": ("ingress", "dispatched", True, True),
     "ingress-unknown": ("ingress", "unknown", True, True),
     "ingress-unknown-undispatched": ("ingress", "unknown", False, True),
+    # The leaf reconciled it: its exact postcondition was observed under the store lock.
+    "ingress-unknown-reconciled": ("ingress", "unknown", True, False),
+    "ingress-dispatched-reconciled": ("ingress", "dispatched", True, False),
+    "ingress-unknown-undispatched-reconciled": ("ingress", "unknown", False, False),
 }
+RECONCILED = {"causality": "not_proved_by_status", "observed_at": 1700000002, "postcondition_digest": "a" * 64}
 BOOT = "22222222-2222-4222-8222-222222222222"
 # The native unit as no_pending may find it: at rest, collected, or running.
 UNITS = {"quiet": {"LoadState": "loaded", "ActiveState": "inactive", "MainPID": "0"},
@@ -1586,9 +1592,9 @@ UNITS = {"quiet": {"LoadState": "loaded", "ActiveState": "inactive", "MainPID": 
          "busy": {"LoadState": "loaded", "ActiveState": "active", "MainPID": "4242"}}
 
 
-def leaf_receipt(leaf, kind, state, dispatched, request_id):
+def leaf_receipt(leaf, kind, state, dispatched, request_id, reconciled=False):
     """A receipt the leaf itself loads: its request id and its digest."""
-    record = json.loads(receipt(kind=kind, state=state))
+    record = json.loads(receipt(kind=kind, state=state, extra={"reconciled": RECONCILED} if reconciled else ()))
     if not dispatched:
         record.pop("dispatch", None)
         record.pop("submission", None)
@@ -1625,7 +1631,7 @@ def test_uncertain_mirrors_how_the_leaf_judges_each_receipt(name, host, tmp_path
     kind, state, dispatched, expected = SHAPES[name]
     leaf = leaf_module()
     request_id = "44444444-4444-4444-8444-444444444444"
-    data = leaf_receipt(leaf, kind, state, dispatched, request_id)
+    data = leaf_receipt(leaf, kind, state, dispatched, request_id, reconciled=name.endswith("-reconciled"))
     verdicts = {unit: leaf_no_pending(leaf, tmp_path / ("leaf-" + unit), monkeypatch, data, request_id, unit)
                 for unit in UNITS}
     assert host(passwd=[user("demo", 1000)], receipts=[data])["uncertain"] is expected
@@ -1729,3 +1735,34 @@ def test_exact_completed_absence_is_the_only_undispatched_withdrawal_settled_by_
         {**record, "proposal": {**proposal, "shadow": {"kind": "unknown"}}},
     ):
         assert host(receipts=[canonical(forged)])["uncertain"] in (None, True)
+
+
+@pytest.mark.parametrize("change", [
+    lambda mark: {**mark, "observed_at": "1700000002"},
+    lambda mark: {**mark, "postcondition_digest": "A" * 64},
+    lambda mark: {**mark, "postcondition_digest": "a" * 63},
+    lambda mark: {**mark, "causality": "proved"},
+    lambda mark: {**mark, "extra": 1},
+], ids=["time-as-text", "digest-uppercase", "digest-short", "other-causality", "another-field"])
+def test_only_the_leafs_exact_reconciled_mark_settles_an_ingress_receipt(host, change):
+    exact = receipt(kind="ingress", state="unknown", extra={"reconciled": RECONCILED})
+    assert host(passwd=[user("demo", 1000)], receipts=[exact])["uncertain"] is False
+    other = receipt(kind="ingress", state="unknown", extra={"reconciled": change(dict(RECONCILED))})
+    assert host(passwd=[user("demo", 1000)], receipts=[other])["uncertain"] is True
+
+
+def test_a_reconciled_mark_settles_only_an_ingress_receipt(host):
+    data = receipt(kind="system", state="unknown", extra={"reconciled": RECONCILED})
+    assert host(passwd=[user("demo", 1000)], receipts=[data])["uncertain"] is True
+
+
+def test_a_reconciled_mark_the_leaf_never_writes_stays_uncertain(host):
+    exact = receipt(kind="ingress", state="unknown", extra={"reconciled": RECONCILED})
+    leading_zero = exact.replace(b'"observed_at":1700000002', b'"observed_at":01700000002')
+    nested = {"a": {}, "reconciled": RECONCILED}  # "q" sorts between "proposal" and "reconciled"
+    twice = receipt(kind="ingress", state="unknown", extra={"q": nested, "reconciled": RECONCILED})
+    nested_only = receipt(kind="ingress", state="unknown", extra={"q": nested})
+    mark = b'},"reconciled":{"causality":"not_proved_by_status","observed_at":'
+    assert leading_zero != exact and twice.count(mark) == 2 and nested_only.count(mark) == 1
+    for data in (leading_zero, twice, nested_only):
+        assert host(passwd=[user("demo", 1000)], receipts=[data])["uncertain"] is True

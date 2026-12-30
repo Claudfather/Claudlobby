@@ -172,3 +172,21 @@ class TestBothAttemptsFailingNamesTheHelper:
         assert r.returncode == 1
         assert "_LC_TMPDIR" in r.stderr, r.stderr
         assert "SOURCED" not in r.stdout, r.stdout
+
+    def test_a_script_that_uses_no_temporary_file_starts_all_the_same(
+        self, tmp_path: Path, failing_mktemp: Path
+    ):
+        """LIB_COMMON_NO_SCRATCH=1 (#2484): no directory is made, and safe_mktemp
+        refuses by name instead of asking for a file in /."""
+        probe = tmp_path / "probe.sh"
+        probe.write_text(
+            "set -euo pipefail\nLIB_COMMON_NO_SCRATCH=1\n"
+            f'. "{LIB_COMMON}"\n'
+            'echo "started with [$_LC_TMPDIR]"\n'
+            'safe_mktemp || echo "refused $?"\n'
+        )
+        env = constructed_env(PATH=f"{failing_mktemp}:{os.environ['PATH']}")
+        r = subprocess.run(["bash", str(probe)], capture_output=True, text=True, env=env)
+        assert (r.returncode, r.stdout) == (0, "started with []\nrefused 1\n"), r.stderr
+        assert "LIB_COMMON_NO_SCRATCH" in r.stderr, r.stderr
+        assert "owned mktemp failure" not in r.stderr, r.stderr

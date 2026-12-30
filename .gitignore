@@ -5,7 +5,7 @@
 !.env.seed.example
 !.env.example
 
-# Generated MCP configs (composed from library/mcp/ fragments at generate time)
+# Generated MCP configs (composed from library/connectors/ at generate time)
 .mcp.json
 
 # OAuth credentials
@@ -54,6 +54,7 @@ lib/fleet-state.json.lock
 lib/creds-check-state.json
 lib/creds-check-state.json.lock
 lib/host-health-check.state
+claudlobby/_runtime_scripts/personal/data/
 
 *.log
 
@@ -66,9 +67,8 @@ library/skills/*/config.json
 # Claudron vault pointer (machine-specific)
 .claudron
 
-# Claudron vaults — operator knowledge, never framework code. The documented
-# convention path (fleet-yaml-schema.md cites `vaults/<name>`) was NOT ignored,
-# so a vault created there would be committable to the public repo. Vault notes
+# Claudron vaults — operator knowledge, never framework code. A vault created
+# in this folder would otherwise be committable to the public repo. Vault notes
 # carry customer names, internal table names and business figures.
 vaults/
 
@@ -90,3 +90,8 @@ missions/*.md
 
 !/examples/teams/local-project/fleet.yaml
 !/examples/teams/project-team/fleet.yaml
+!/examples/teams/product-engineering/fleet.yaml
+!/examples/teams/data-platform/fleet.yaml
+!/examples/teams/platform-upkeep/fleet.yaml
+!/examples/teams/online-store/fleet.yaml
+!/examples/teams/chief-of-staff/fleet.yaml

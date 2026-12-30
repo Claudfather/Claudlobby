@@ -19,7 +19,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from tests.conftest import _write_exec
+from tests.conftest import _write_exec, replay_staged, socket_misses
 from tests.no_team_start import REPO, Case, default_on_jobs
 from tests.test_maintenance_jobs import _native_fixture
 
@@ -69,6 +69,7 @@ def _recorder(root, scratch_plane_env):
     socket = scratch_plane_env.socket_dir() / "s"
     daemon = PlaneDaemon(root, socket_override=socket, drain_interval=0.2)
     failed = []
+    before = len(socket_misses(root))
 
     def serve():
         try:
@@ -88,6 +89,7 @@ def _recorder(root, scratch_plane_env):
         daemon.stop()
         thread.join(timeout=10)
     assert not failed and not thread.is_alive(), failed
+    replay_staged(root, served_after=before)
 
 
 def _events(root):
@@ -125,7 +127,6 @@ def _run_host_scripts(case, tmp_path, scratch_plane_env, test_cli, jobs):
             }
             results[name] = subprocess.run(["bash", str(native / script), *args], env=env,
                                            capture_output=True, text=True, timeout=120)
-        time.sleep(0.5)  # one drain interval past the last emit
     assert not capture.exists() or not capture.read_text().strip()
     return results, _events(case.root)[before:]
 
@@ -208,33 +209,19 @@ def test_the_plane_view_serves_a_computer_with_no_team(started):
 
 def test_the_owner_server_serves_a_computer_with_no_team(tmp_path, monkeypatch):
     """plane-owner, when this computer's settings turn it on."""
-    from fastapi.testclient import TestClient
     from claudlobby.plane.owner_access import OwnerAccess
-    from claudlobby.plane.owner_browser import create_owner_browser_app
     from claudlobby.plane.owner_source import inspect_owner_setup
-    from tests.test_plane_owner_browser import ORIGIN, OWNER, _pair_locally, _post
-    from tests.test_plane_two_fleets import _Sampler
+    from tests.connected_session import connect, owner_service, pair
 
     case = Case(tmp_path, monkeypatch, owner="on")
     case.start()
     case.admit()
 
-    async def verify_principal(_scope):
-        return OWNER
-
     # owner_server.serve's own startup checks, then its application.
-    OwnerAccess(case.root).current_grant()
+    access = OwnerAccess(case.root)
+    access.current_grant()
     assert inspect_owner_setup(case.root) == case.host_uid
-    app = create_owner_browser_app(
-        case.root,
-        verify_principal=verify_principal,
-        expected_origin=ORIGIN,
-        sampler=_Sampler([]),
-        package=case.package(case.target),
-    )
-    client = TestClient(app, base_url=ORIGIN)
-    _pair_locally(client, OwnerAccess(case.root))
-    assert _post(client, "login").status_code == 200
-    for path in ("/api/owner/status", "/api/fleets", "/api/tasks"):
-        response = client.get(path)
+    _, client, _ = owner_service(case.root, case.package(case.target), connect(access, pair(access)).reader)
+    for path in ("status", "read/fleets", "read/tasks"):
+        response = client.get("/api/owner/connected/" + path)
         assert response.status_code == 200, (path, response.text)

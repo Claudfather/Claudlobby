@@ -6,7 +6,7 @@ Prepare one managed Git checkout and Python environment, then prepare the first 
 
 Use a local operator terminal outside a bot or managed-service context. Choose the OS user deliberately: bots inherit its files, credentials and permissions. Read the [safety model](../README.md#safety-model).
 
-Provision Git, CPython 3.10 or newer with working `venv` and `ssl`, `tmux`, `jq`, Claude Code, and a working native **user** manager (launchd on macOS or systemd user services on Linux). On Debian, creating a venv may require the administrator-provided `python3-venv` package. Unattended Linux operation also needs administrator-configured user lingering. Setup installs none of those prerequisites and never invokes `sudo`.
+Provision Git, CPython 3.10 or newer with working `venv` and `ssl`, `tmux`, `jq`, Claude Code, and a working native **user** manager (launchd on macOS or systemd user services on Linux). On Debian, creating a venv may require the administrator-provided `python3-venv` package. Unattended Linux operation also needs administrator-configured user lingering. Setup installs none of those prerequisites and never invokes `sudo`. If setup stops, or macOS asks a question, see [Help with setup](runbooks/setup-troubleshooting.md).
 
 ### Prove the Python executable once
 
@@ -49,18 +49,18 @@ CLI="$INSTALL/bin/claudlobby"
   --remote "$REMOTE" --ref "$REF" --interpreter "$PYTHON" --json
 ```
 
-This is the same preparation helper, plus the public host prerequisite/native catalog check. Choose the native installation directory from its observed `install_directories`; do not guess a replacement if the manager is unavailable.
+This is the same preparation helper, plus the public host prerequisite/native catalog check. The native installation directory is `$HOME/.config/systemd/user` on Linux and `$HOME/Library/LaunchAgents` on macOS. Check that the observed `install_directories` name it; do not guess a replacement if the manager is unavailable. The first folder in systemd's list is another one, `user.control`. Keepalive never looks there, and `fleet setup` refuses it. Preparing the first fleet makes the installation directory when it is missing.
 
 On macOS, also retain the observed native domain. A logged-in desktop terminal and an SSH/background session can select different domains (`gui/UID` and `user/UID`). Prepare new updates from the original domain. Continuing an interrupted update keeps its recorded domain, including when continuing a GUI-bound operation from a background session; it never moves the services implicitly. Preparation does not prove the agents will be available after a reboot: verify that separately in the intended login/session arrangement.
 
-**Credential gate:** stop here until provider sign-in and the intended project/tool access are independently verified for this OS user. Preparation is not authentication or proof of agent readiness. Keep secrets in the appropriate private `.env` tiers, never in Git or command arguments. Teams without channels need no Telegram credentials. The optional `fleet.yaml.seed` is for an operator who explicitly chooses Telegram; complete its placeholders and channel prerequisites before using it.
+**Credential gate:** stop here until provider sign-in and the intended project/tool access are independently verified for this OS user. Signing in with `claude auth login` is not enough on its own: afterwards, open `claude` once in a terminal, keep the text style it offers, and press Enter past the security notes. If it then asks whether to trust the folder, you can choose `No, exit`. No bot gets ready until a person has done this once, because a bot can't answer those first screens. Preparation is not authentication or proof of agent readiness. Keep secrets in the appropriate private `.env` tiers, never in Git or command arguments. A key that the team needs from its first start goes into the team's own file before you continue in step 3: `$DATA/local/<fleet>/.env`, here `$DATA/local/example/.env`, with a line `export NAME='VALUE'` for each. Create the folder if needed, and `chmod 600` the file, so it is for your user only. Once the team is set up, [a command](#keys) writes the lines for you. Teams without channels need no Telegram credentials. The optional `fleet.yaml.seed` is for an operator who explicitly chooses Telegram; complete its placeholders and channel prerequisites before using it.
 
 ## 2. Prepare the first fleet
 
-Provide an authored `fleet.yaml` whose `fleet.name` matches `--fleet`. See the [schema](fleet-yaml-schema.md). Set `NATIVE_DIRECTORY` to the exact observed directory and `CONFIG` to your reviewed authored file.
+Provide an authored `fleet.yaml` whose `fleet.name` matches `--fleet`. See the [schema](fleet-yaml-schema.md). Set `NATIVE_DIRECTORY` to the native installation directory from step 1 and `CONFIG` to your reviewed authored file. To add more bots to that file with `bot create` before the fleet starts, put it at `$DATA/local/<fleet>/fleet.yaml`, here `$DATA/local/example/fleet.yaml`: that is where the command looks for it.
 
 ```bash
-NATIVE_DIRECTORY="/absolute/observed/user-unit-directory"
+NATIVE_DIRECTORY="$HOME/.config/systemd/user"  # macOS: "$HOME/Library/LaunchAgents"
 CONFIG="/absolute/private/fleet.yaml"
 "$CLI" --root "$DATA" --fleet example fleet setup --config "$CONFIG" \
   --install-directory "$NATIVE_DIRECTORY" --plan-only --json
@@ -70,15 +70,73 @@ Alternatively, the [first-team template](first-team-setup.md) creates a lead, en
 
 `--plan-only` prepares the real update record, candidate configuration and dependencies. It requires the native directory and starts no native updater or agents. Review the returned request ID, target revision, configuration fingerprint, candidate configuration and consumer scope. This is a retained operation, not a disposable preview. Do not rerun fleet setup to replace it.
 
+The terminal also lists what the check of the configuration warned about, with missing credentials first. For example, `[env-unset] example/lead: TELEGRAM_BOT_TOKEN_LEAD: a required var resolves to no value at any .env tier` means that the bot `lead` can't reach Telegram yet. No warning stops the setup. Save a missing token in the team's `.env` file, as step 1 says, before you continue: a bot reads that file when it starts, so nothing has to be prepared again.
+
 **Agent-start gate:** stop before the next command until you approve the reviewed scope and possible provider usage. A prepared result is not an active or healthy fleet.
 
 ## 3. Continue the original operation
 
 ```bash
 "$CLI" --root "$DATA" host update status --json
-"$CLI" --root "$DATA" host update continue --json
+"$CLI" --root "$DATA" host update continue
 ```
 
-Continue uses the original request. It may enroll native services, initialize the fleet recorder, publish the committed configuration and start approved consumers. After a timeout or lost response, inspect status and continue that same operation; unknown effects are not permission to create another request or resend work.
+Continue uses the original request. At a terminal it stays until the end and says how it went. Once it says that a job of its own does the work, Ctrl-C ends only the watching. It may enroll native services, initialize the fleet recorder, publish the committed configuration and start approved consumers. After a timeout or lost response, inspect status and continue that same operation; unknown effects are not permission to create another request or resend work.
 
-Check `host doctor`, `fleet status`, and meaningful bot/provider behavior separately. A committed configuration or successful dispatch does not prove startup health. Later source/configuration changes use `host update apply FULL_COMMIT`; preserve pending operations before requesting another target. Existing-host migration and browser first-team cold-start acceptance remain separate work, not outcomes established by this walkthrough.
+Check `host doctor`, `fleet status`, and meaningful bot/provider behavior separately. A committed configuration or successful dispatch does not prove startup health. Later changes to your settings or to the version of Claudlobby use `host update apply`, with a full commit after it when you choose the version yourself; preserve pending operations before requesting another target. Existing-host migration and browser first-team cold-start acceptance remain separate work, not outcomes established by this walkthrough.
+
+### Keys
+
+Keep key and credential files out of a Claudron vault: `host doctor` names one that is committed in the vault's repository, that is staged there or announced with `git add -N`, or that git does not ignore there; `.env.test`, `.env.defaults`, `.env.dist` and `.env.schema` count as files that only show what belongs in an `.env`.
+
+Once the configuration is committed, see which keys the team's bots need and which of them have no value:
+
+```bash
+"$CLI" --root "$DATA" --fleet example connector keys list
+```
+
+A key without a value says `Not set`, with the command that sets it. Type `"$CLI"` where that says `claudlobby`. That command asks for the value at your own terminal, and tests it with the provider where there is a test for it. It saves the key when you answer `yes`, and offers to restart the bots that need it. To put a new key in the place of an old one, follow [Replace a key](runbooks/replace-a-key.md).
+
+## 4. Write to your lead
+
+Your lead is the bot that `fleet.yaml` names as `manager`; `lead` below stands for its name. Look at the team first:
+
+```bash
+"$CLI" --root "$DATA" --fleet example fleet status
+```
+
+Each bot has a line, and the last line counts how many are up. Your lead is up when its own line shows `up` under `SVC` and no `down` under `TMUX`. Once it is, send it a first message that only asks a question:
+
+```bash
+"$CLI" --root "$DATA" --fleet example message send --to lead \
+  --text "Tell me what you can do, and which bots you lead. Send your answer as a message reply."
+```
+
+Type `yes` when it asks you to confirm. It then prints the message's ID, which begins with `msg_`, and `delivery=received`. If instead it ends with an error and a line that begins `Inspect`, don't send the message again: the command on that line shows what became of it.
+
+When that command shows `transport=failed`, the message was not sent, and a new send to your lead is refused while the old one is still pending. Once your lead is up, list the pending sends, then give that one up, with the long reference at the end of its line in place of `REF`:
+
+```bash
+"$CLI" --root "$DATA" request pending
+"$CLI" --root "$DATA" request pending --dismiss REF
+```
+
+Type `yes` when it asks, then send your message again. [Send a message and recover it](key-commands.md#send-a-message-and-recover-it) says more about pending sends.
+
+Wait for the answer, with your message's ID in place of `msg_...`:
+
+```bash
+"$CLI" --root "$DATA" --fleet example message wait msg_... --for reply --timeout 60
+```
+
+One wait lasts at most 60 seconds. `direct reply not observed` means that no reply has come yet: run the command again. If `fleet status` shows your lead idle and there is still no reply, write to it again and ask it to reply to your message.
+
+Once a reply has come, the command prints it. The first line has two IDs, your message's and the reply's. The second says who wrote the reply and to whom, and ends in `captured` when the text is complete. The text follows.
+
+A message is not a task. To see your team's open tasks:
+
+```bash
+"$CLI" --root "$DATA" --fleet example task list
+```
+
+With none open, it prints `No open tasks in fleet example.` With `--state all`, the list has the finished tasks too.

@@ -10,6 +10,8 @@ from .command_result import CommandFailure
 from .request_ids import canonical_request_id
 from .task_operations import UNSPECIFIED_ASSIGNMENT
 
+_RECEIPT_WAIT_S = 10
+
 
 def _reference(value: str, field: str) -> str:
     # The scoped task reader identifies wrong-kind and historical references
@@ -40,7 +42,8 @@ def _committed_notification(ctx, route, package, result, envelope, *, send_on_re
     from .message_operations import (RenderedNativeEnvelope, read_recipient_box,
                                       repair_held_delivery, send_committed_native_attempt)
     from .message_queries import receipt as observe_receipt
-    from .request_receipts import ReceiptConflict, locked_request
+    from .message_transport import typed_unconfirmed
+    from .request_receipts import ReceiptConflict, locked_request, same_native_route
 
     data = {"message_id": result.message_id, "recipient_uid": result.recipient_uid,
             "notification": "unknown", "transport": "unknown", "transport_reason": None,
@@ -53,7 +56,8 @@ def _committed_notification(ctx, route, package, result, envelope, *, send_on_re
         # released. This is the same request lock, never a nested one.
         with locked_request(ctx.root, ctx.fleet_uid, result.request_id) as store:
             frozen = store.load()
-            if (frozen is None or frozen.intent.route != route.receipt_binding()
+            if (frozen is None
+                    or not same_native_route(frozen.intent.route, route.receipt_binding(), frozen.intent.operation)
                     or frozen.intent.message_id != result.message_id
                     or frozen.intent.task_id != result.task_id
                     or frozen.intent.assignment_id != result.assignment_id
@@ -82,6 +86,9 @@ def _committed_notification(ctx, route, package, result, envelope, *, send_on_re
                     RenderedNativeEnvelope(result.message_id, envelope),
                     request_id=result.request_id, retry_uncertain=retry_uncertain,
                     idle_only=retry_uncertain)
+                if attempt.replayed:
+                    # This run sent nothing, so there is no box "just before its send".
+                    box_before = None
                 data.update(transport=attempt.delivery,
                             notification=attempt.delivery,
                             transport_reason=attempt.observation.reason if attempt.observation else None,
@@ -89,14 +96,14 @@ def _committed_notification(ctx, route, package, result, envelope, *, send_on_re
                             request_persisted=attempt.request_persisted)
                 native_returncode = (attempt.observation.native_returncode
                                      if attempt.observation else None)
-        # A fresh submission, or rc 3 (#1236: the transport withheld its Enter
-        # because the box never showed the payload), waits for its receipt; a
+        # A fresh submission waits for its receipt, and so does a send that typed
+        # its text and cannot say that it was submitted (typed_unconfirmed); a
         # held box then gets the owner's Enter repair (#2105).
         waits = ((data["transport"] == "submitted"
-                  or (data["transport"] == "unknown" and native_returncode == 3))
+                  or typed_unconfirmed(data["transport"], native_returncode))
                  and (not result.replayed or send_on_replay))
         observed = observe_receipt(ctx, result.message_id, destination=route.peer.alias,
-                                   wait=10 if waits else 0)
+                                   wait=_RECEIPT_WAIT_S if waits else 0)
         if waits and allow_enter_repair:
             repair, observed = repair_held_delivery(
                 route, package, result.message_id, first=observed, box_before=box_before,
@@ -125,6 +132,11 @@ def _committed_notification(ctx, route, package, result, envelope, *, send_on_re
         # reservation or native send may already have happened; never retry it.
         data["notification"] = "unknown"
     return data
+
+
+def _notification_code(data):
+    # Refused, damaged or not attempted: it failed. In any other case the command can't tell: it may have arrived.
+    return "notification_failed" if data["notification"] in ("failed", "pending") else "notification_unverified"
 
 
 def _recording_failure(exc, *, fleet_name, release_id, notification=False):
@@ -226,7 +238,7 @@ def feedback_bound_task(ctx, route, package, *, request_id, task_id, body,
             "recording": result.recording, "outcome": "unchanged" if result.replayed else "committed",
             "replayed": result.replayed, **notification, **runtime_provenance(route)}
     if data["notification"] != "received" or data["request_persisted"] is not True:
-        raise CommandFailure("notification_failed",
+        raise CommandFailure(_notification_code(data),
             "feedback recording committed; lead notification is unverified; inspect the original request",
             data=data, release_id=route.release_id)
     return ApplicationOutcome(data, release_id=route.release_id)
@@ -244,8 +256,9 @@ def task_outcome(result, *, fleet_name, release_id, notification_data=None, prov
     if notification_data is not None:
         data.update(notification_data)
         if data["notification"] != "received" or data["request_persisted"] is not True:
-            raise CommandFailure("notification_failed",
+            from .application_messages import _repeat_hint
+            raise CommandFailure(_notification_code(data),
                                  "task recording committed; manager notification is unverified; "
                                  "inspect the request and message receipt",
-                                 data=data, release_id=release_id)
+                                 data=data, release_id=release_id, hint=_repeat_hint(data))
     return ApplicationOutcome(data, release_id=release_id)

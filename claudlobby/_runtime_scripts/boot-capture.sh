@@ -55,9 +55,9 @@
 # ── Where the record goes ───────────────────────────────────────────────────
 # The plane, through emit_fleet_event — the shipped door. Since the F18 closure
 # the plane is the ONLY recorder, and a bespoke ledger here would fork the
-# surface that closure removed. Durability is checked, not assumed: retention
-# DELETEs metric_samples and nothing else (claudlobby/plane/retention.py), so a
-# system event is never pruned. data/events/*.jsonl is dead on this branch and
+# surface that closure removed. Durability is checked, not assumed: of the
+# system events, retention deletes two named types and nothing else
+# (claudlobby/plane/retention.py), so this one is never pruned. data/events/*.jsonl is dead on this branch and
 # would have been the wrong answer anyway.
 #
 # The local state directory under runtime/_host/boot-capture/ is per-boot
@@ -125,6 +125,7 @@ esac
 unset FLEET_NAME CLAUDLOBBY_FLEET
 BOUND_S="${BOOT_CAPTURE_BOUND_S:-900}"
 case "$BOUND_S" in ""|*[!0-9]*) BOUND_S=900 ;; esac
+BOUND_S=$((10#$BOUND_S))
 
 NOW="$(date +%s)"
 BOOT_EPOCH="$(resolve_boot_epoch)"

@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import shutil
 import socketserver
+import sqlite3
 import tempfile
 import threading
 from types import SimpleNamespace
@@ -31,6 +32,7 @@ from claudlobby.installation import _runtime_lock
 from claudlobby.paths import Paths
 from claudlobby.plane.owner_access import OwnerAccess
 from claudlobby.plane.owner_source import start_state
+from tests.connected_session import CHANGES, approve_signin, change_connection, pair
 from tests.no_team_start import Case, _commit
 from tests.test_plane_owner_start import OWNER, _paired
 from tests.test_plane_owner_workspace import ISSUER, ORIGIN, proposed
@@ -314,7 +316,9 @@ def test_a_failed_start_is_reported_with_cores_line_and_continued_only_by_its_re
         computer.run()
     assert refused.value.code == "start_failed"
     assert refused.value.data["request_id"] == first.data["request_id"]
-    assert f"host update {first.data['request_id']} did not finish" in refused.value.data["line"]
+    line = refused.value.data["line"]
+    assert "The recorder (plane-daemon) of this computer was started, but it does not answer" in line
+    assert f"claudlobby host update continue --expected-request {first.data['request_id']} " in line
     assert computer.channel.cards == [] and case.dispatches == [first.data["request_id"]]
     # Continued over the account channel by its own request id, never by a guide run.
     updater.apply_or_continue(case.installation, expected_request_id=first.data["request_id"])
@@ -337,21 +341,42 @@ def test_a_computer_run_after_an_earlier_one_asks_only_what_is_left(tmp_path, mo
     assert result.data["state"] == "computer_starting" and len(computer.listeners) == 2
 
 
-def test_a_started_computer_whose_service_does_not_answer_is_start_failed(tmp_path, monkeypatch):
+def test_a_started_computer_whose_service_does_not_answer_has_a_code_of_its_own(tmp_path, monkeypatch):
     computer = Computer(tmp_path, monkeypatch)
-    first = computer.run()
+    computer.run()
     computer.case.run_job()
     monkeypatch.setattr(guide, "READY_SECONDS", 0)
     with pytest.raises(StdioRefused) as refused:
         computer.run()
-    assert refused.value.code == "start_failed"
-    assert refused.value.data == {"line": guide._NOT_READY, "request_id": first.data["request_id"]}
+    assert refused.value.code == "service_silent" and not refused.value.data
     # And when the address native Tailscale reads is no longer the one the service serves.
     with lasting_service(computer) as requests:
         computer.profile.origin = lambda: "https://renamed.example.test"
-        with pytest.raises(StdioRefused, match="start_failed"):
+        with pytest.raises(StdioRefused, match="^service_silent$"):
             computer.run()
     assert requests == [] and computer.channel.cards == []
+
+
+@pytest.mark.parametrize("link", ["ended", "an earlier pairing's", "another website's"])
+def test_a_link_that_is_not_this_one_has_a_code_of_its_own_and_stays(tmp_path, monkeypatch, link):
+    computer = Computer(tmp_path, monkeypatch)
+    with pytest.raises(StdioRefused, match="declined"):
+        computer.run(decline={"start_workspace"})
+    if link == "another website's":
+        monkeypatch.setattr(guide, "_WORKSPACE_ORIGINS", ("https://other.example.test", ORIGIN))
+    if link == "an earlier pairing's":
+        computer.access.revoke_owner(expected_revision=computer.access.local_status()[0].revision)
+        pair(computer.access, OWNER)
+    with sqlite3.connect(computer.access.path) as conn:
+        if link == "ended":
+            conn.execute("UPDATE workspace_bindings SET active=0")
+        kept = conn.execute("SELECT * FROM workspace_bindings").fetchall()
+    with pytest.raises(StdioRefused) as refused:
+        computer.run()
+    assert refused.value.code == "workspace_link_differs" and not refused.value.data
+    assert computer.channel.cards == [] and read_update(computer.case.installation) is None
+    with sqlite3.connect(computer.access.path) as conn:
+        assert conn.execute("SELECT * FROM workspace_bindings").fetchall() == kept
 
 
 @pytest.mark.parametrize("retained", ["allowed", "other"])
@@ -507,6 +532,22 @@ def test_a_start_read_as_under_way_that_has_finished_is_computer_ready(tmp_path,
     assert computer.channel.cards == [] and computer.case.dispatches == [first.data["request_id"]]
 
 
+@pytest.mark.parametrize("where", ["local/web-app", "local/system/web-app", "."])
+def test_a_team_file_no_start_has_taken_in_is_named_before_any_card(tmp_path, monkeypatch, where):
+    computer = Computer(tmp_path, monkeypatch)
+    waiting = computer.case.root / where / "fleet.yaml"
+    waiting.parent.mkdir(parents=True, exist_ok=True)
+    waiting.write_text("# somebody's own team\n")
+    with pytest.raises(StdioRefused) as refused:
+        computer.run()
+    assert refused.value.code == "start_failed" and refused.value.data["request_id"] is None
+    assert str(waiting) in refused.value.data["line"]
+    assert computer.channel.cards == [] and computer.channel.states == [] and not computer.listeners
+    assert not os.path.lexists(computer.access.path) and read_update(computer.case.installation) is None
+    waiting.rename(tmp_path / "kept.yaml")
+    assert computer.run().data["state"] == "computer_starting" and computer.channel.cards == CARDS
+
+
 def test_a_fresh_run_whose_computer_was_started_meanwhile_is_unavailable(tmp_path, monkeypatch):
     computer = Computer(tmp_path, monkeypatch)
     first = computer.run()
@@ -577,7 +618,7 @@ def test_waiting_for_the_started_service_stops_when_the_client_leaves(tmp_path, 
     computer.run()
     computer.case.run_job()
     with pytest.raises(StdioRefused) as refused:
-        computer.run(cancel=True)  # Nothing answers; the full wait would end in start_failed.
+        computer.run(cancel=True)  # Nothing answers; the full wait would end in service_silent.
     assert refused.value.code == "disconnected" and computer.channel.cancel_checks == 1
 
 
@@ -670,7 +711,7 @@ def test_computer_run_after_link_still_ready(tmp_path, monkeypatch):
     scope = {"binary": str(tmp_path / "provider/claude"), "sha256": digest, "version": "2.1.325",
              "home": str(tmp_path / "home"), "account_directory": str(tmp_path / "home/.claude"),
              "environment": str(computer.case.root / ".env")}
-    approval = provider_signin.LinkStore(computer.access).write(scope)
+    approval = approve_signin(provider_signin.LinkStore(computer.access), scope)
     with computer.access._connection() as conn:
         assert provider_signin.LinkStore._read(conn) == approval
     assert OwnerSetup(computer.access).retained_state().state == "absent"
@@ -766,9 +807,9 @@ class LinkComputer:
         monkeypatch.setattr(operator_context, "require_operator_context", lambda root=None: self.gates.append(root))
         write = provider_signin.LinkStore.write
 
-        def recorded(store, scope):
+        def recorded(store, scope, **kwargs):
             self.writes.append([event for event in computer.channel.events])
-            return write(store, scope)
+            return write(store, scope, **kwargs)
         monkeypatch.setattr(provider_signin.LinkStore, "write", recorded)
         profile = computer.profile
         if installed and started:
@@ -974,6 +1015,33 @@ def test_link_approval_written_only_after_yes(tmp_path, monkeypatch):
     assert seen == [("link_provider", [])], "nothing was written while the card was open"
     assert link.writes == [[("card", "link_provider")]], "written once, after the yes"
     assert len(_link_rows(computer.access)) == 1 and result.data["state"] == "link_ready"
+
+
+@pytest.mark.parametrize("change", CHANGES)
+@pytest.mark.parametrize("card", ["install_provider", "link_provider"])
+def test_a_connection_that_changes_while_a_signin_card_is_open_stores_no_approval(tmp_path, monkeypatch, card, change):
+    link = LinkComputer(tmp_path, monkeypatch, installed=card == "link_provider")
+    computer = link.computer
+    approve = Channel.approve
+
+    def shown(self, action, scope, **kwargs):
+        if action == card:
+            change_connection(computer.access, change)
+        return approve(self, action, scope, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(Channel, "approve", shown)
+        with pytest.raises(StdioRefused, match="^setup_denied$" if card == "link_provider" else "^installed_setup_denied$"):
+            link.run()
+    assert computer.channel.cards == ["install_provider", "link_provider"][card == "link_provider":]
+    assert _link_rows(computer.access) == []
+
+
+def test_a_computer_whose_connection_ended_shows_no_signin_card(tmp_path, monkeypatch):
+    link = LinkComputer(tmp_path, monkeypatch, installed=False)
+    change_connection(link.computer.access, "ended")
+    with pytest.raises(StdioRefused, match="^setup_denied$"):
+        link.run()
+    assert link.computer.channel.cards == [] and link.writes == [] and _link_rows(link.computer.access) == []
 
 
 def test_link_admitted_after_update(tmp_path, monkeypatch):
@@ -1286,6 +1354,10 @@ def _routed(tmp_path, monkeypatch):
         seen.append((state, project, ssh))
         return CommandOutput({"state": "projects_changing", "request_id": "33333333-3333-4333-8333-333333333333"})
     monkeypatch.setattr(guide, "_project_run", project_run)
+    monkeypatch.setattr(guide, "_team_running_run", project_run)
+    monkeypatch.setattr(guide, "_settings_run", project_run)
+    monkeypatch.setattr(guide, "_bot_run", project_run)
+    monkeypatch.setattr(guide, "_lead_run", project_run)
     monkeypatch.setattr(guide, "_answer_run", lambda *a, **k: pytest.fail("routed to the answer run"))
     monkeypatch.setattr(guide, "_team_run", lambda *a, **k: pytest.fail("routed to the team run"))
 
@@ -1307,7 +1379,60 @@ def test_the_project_intent_goes_to_its_own_run(tmp_path, monkeypatch):
     assert len(seen) == 1
 
 
-@pytest.mark.parametrize("other", [{"link_claude": True}, {"start_team": {}},
+RUNNING = {"fleet": "web-app", "do": "stop"}
+
+
+def test_the_running_team_intent_goes_to_its_own_run_also_intent_first(tmp_path, monkeypatch):
+    computer, seen, run = _routed(tmp_path, monkeypatch)
+    monkeypatch.setattr(guide, "_project_run", lambda *a, **k: pytest.fail("routed to the project run"))
+    run(run_team=RUNNING)
+    with lasting_service(computer):
+        run(run_team=RUNNING, intent_first=True)
+        assert run(run_team=True).data["state"] == "computer_ready"  # no intent: the plain run
+    assert seen == [("started", RUNNING, None)] * 2 and computer.channel.cards == []
+
+
+SETTINGS = {"fleet": "web-app", "target": "team", "set": {"mission": "Sell tea."}}
+
+
+def test_the_settings_intent_goes_to_its_own_run_also_intent_first(tmp_path, monkeypatch):
+    computer, seen, run = _routed(tmp_path, monkeypatch)
+    monkeypatch.setattr(guide, "_project_run", lambda *a, **k: pytest.fail("routed to the project run"))
+    run(settings=SETTINGS)
+    with lasting_service(computer):
+        run(settings=SETTINGS, intent_first=True)
+        assert run(settings=True).data["state"] == "computer_ready"  # no intent: the plain run
+    assert seen == [("started", SETTINGS, None)] * 2 and computer.channel.cards == []
+
+
+MORE = {"fleet": "web-app", "bot": {"from": "cast.sol", "name": "Sol", "voice": None, "model": "sonnet", "job": ""}}
+
+
+def test_the_new_bot_intent_goes_to_its_own_run_also_intent_first(tmp_path, monkeypatch):
+    computer, seen, run = _routed(tmp_path, monkeypatch)
+    monkeypatch.setattr(guide, "_settings_run", lambda *a, **k: pytest.fail("routed to the settings run"))
+    run(add_bot=MORE)
+    with lasting_service(computer):
+        run(add_bot=MORE, intent_first=True)
+        assert run(add_bot=True).data["state"] == "computer_ready"  # no intent: the plain run
+    assert seen == [("started", MORE, None)] * 2 and computer.channel.cards == []
+
+
+LEADS = {"fleet": "web-app", "lead": "engineer"}
+
+
+def test_the_lead_intent_goes_to_its_own_run_also_intent_first(tmp_path, monkeypatch):
+    computer, seen, run = _routed(tmp_path, monkeypatch)
+    monkeypatch.setattr(guide, "_bot_run", lambda *a, **k: pytest.fail("routed to the new-bot run"))
+    run(set_lead=LEADS)
+    with lasting_service(computer):
+        run(set_lead=LEADS, intent_first=True)
+        assert run(set_lead=True).data["state"] == "computer_ready"  # no intent: the plain run
+    assert seen == [("started", LEADS, None)] * 2 and computer.channel.cards == []
+
+
+@pytest.mark.parametrize("other", [{"link_claude": True}, {"start_team": {}}, {"run_team": RUNNING}, {"settings": SETTINGS}, {"add_bot": MORE},
+                                   {"set_lead": LEADS},
                                    {"answer": {"permission_id": "perm_" + "0" * 32, "decision": "approve"}}])
 def test_the_project_intent_never_goes_with_another(tmp_path, monkeypatch, other):
     computer, seen, run = _routed(tmp_path, monkeypatch)

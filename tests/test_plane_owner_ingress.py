@@ -54,6 +54,20 @@ async def until(condition):
         await loop.run_in_executor(None, time.sleep, .01)
 
 
+def test_own_origin_needs_a_signed_in_online_computer_with_an_official_name():
+    own = {'Online': True, 'DNSName': 'computer.example-net.ts.net.'}
+    assert owner_ingress.own_origin({'BackendState': 'Running', 'Self': own}) == 'https://computer.example-net.ts.net'
+    for state, changes in (('NeedsLogin', {}), (None, {}), ('Running', {'Online': False}), ('Running', {'Online': 1}),
+                           ('Running', {'Expired': True}), ('Running', {'DNSName': None}), ('Running', {'DNSName': ''}),
+                           ('Running', {'DNSName': 'computer.example-net.ts.net'}),
+                           ('Running', {'DNSName': 'computer.example.test.'}), ('Running', {'DNSName': '.ts.net.'}),
+                           ('Running', {'DNSName': 'Computer.example-net.ts.net.'}),
+                           ('Running', {'DNSName': 'a/b.example-net.ts.net.'}),
+                           ('Running', {'DNSName': 'computer.example-net.ts.net.\n'})):
+        assert owner_ingress.own_origin({'BackendState': state, 'Self': {**own, **changes}}) is None, (state, changes)
+    assert owner_ingress.own_origin({'BackendState': 'Running'}) is None
+
+
 def test_verified_numeric_human_uses_fixed_namespace_and_checks_realm_each_admission(monkeypatch):
     verify, calls = verifier(monkeypatch, [PREFS, WHOIS, PREFS] * 2)
     async def run():
@@ -470,24 +484,19 @@ time.sleep(60)
                 pass
 
 
-def test_tagged_node_classified_only_by_connected_serve_lookup(monkeypatch):
-    from claudlobby.plane.owner_connector import ConnectorPeer
-
+@pytest.mark.parametrize("extra", [[], [(b"x-claudlobby-workspace-binding", b"any")]], ids=["plain", "binding-header"])
+def test_a_tagged_node_is_never_an_identity(monkeypatch, extra):
+    """Whatever it sends, a node that is no person's own is refused."""
     tagged = {**WHOIS, "Node": {**WHOIS["Node"], "Tags": ["tag:service"], "StableID": "nSyntheticConnector"}}
-    verify, calls = verifier(monkeypatch, [PREFS, tagged, PREFS, PREFS, tagged])
-    assert asyncio.run(verify.connected_peer(scope())) == ConnectorPeer("nSyntheticConnector")
+    verify, calls = verifier(monkeypatch, [PREFS, tagged])
     with pytest.raises(AccessDenied, match="owner_identity_not_human"):
-        asyncio.run(verify(scope()))
-    assert calls[:3] == [('debug', 'prefs'), ('whois', '--json', '--proto=tcp', SOURCE), ('debug', 'prefs')]
+        asyncio.run(verify(scope(headers=[(b"x-forwarded-for", SOURCE.encode()), *extra])))
+    assert calls == [('debug', 'prefs'), ('whois', '--json', '--proto=tcp', SOURCE)]
 
 
-@pytest.mark.parametrize("mutation", [
-    {"StableID": ""}, {"StableID": 123}, {"Tags": "tag:service"}, {"Tags": [None]},
-    {"Expired": True}, {"Addresses": [SOURCE.rsplit(".", 1)[0] + ".0/32"]},
-])
-def test_connected_serve_rejects_unverified_connector_node(monkeypatch, mutation):
-    tagged = {**WHOIS, "Node": {**WHOIS["Node"], "Tags": ["tag:service"],
-                              "StableID": "nSyntheticConnector", **mutation}}
-    verify, _ = verifier(monkeypatch, [PREFS, tagged])
-    with pytest.raises(AccessDenied):
-        asyncio.run(verify.connected_peer(scope()))
+def test_no_header_changes_who_a_person_s_own_node_is(monkeypatch):
+    own = {**WHOIS, "Node": {**WHOIS["Node"], "StableID": "nSyntheticMember"}}
+    verify, _ = verifier(monkeypatch, [PREFS, own, PREFS])
+    headers = [(b"x-forwarded-for", SOURCE.encode()), (b"x-claudlobby-workspace-binding", b"any")]
+    assert asyncio.run(verify(scope(headers=headers))) == PrincipalRef(
+        "tailscale:controlplane.tailscale.com", "123456789")

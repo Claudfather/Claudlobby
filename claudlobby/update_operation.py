@@ -8,30 +8,47 @@ existing database migrations remain outside this operation.
 from __future__ import annotations
 
 import ast
+import base64
 import hashlib
 import os
+import re
+import socket
 import stat
+import subprocess
 import sys
 import tempfile
+import threading
+import time
 import platform
-from contextlib import ExitStack
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import ExitStack, closing, contextmanager
+from copy import copy
+from dataclasses import replace
+from itertools import groupby
 from pathlib import Path
 
 from .active_config import context_from_plan, read_current_config, snapshot_from_plan, publish_current_config
 from .activation_identity import (read_registry_identity_bindings, identity_bindings_from_registry,
-                                  preflight_registry_scan, scan_registry)
-from .config_install import prepare_publication, apply_publication, verify_authored_publication
+                                  preflight_registry_scan, registry_rows_behind, require_registered, scan_registry)
+from .config_install import (prepare_publication, apply_publication, check_publication_targets,
+                             PublicationConflict, verify_authored_publication, verify_publication)
 from .config_plan import ConfigInputChanged, read_rendered
 from .config_units import UnitDriftError
-from .git_update import (MissionConflict, UpdateError, _git, _head, _sync, record_progress_wait,
-                         assert_conversion_retired, record_coverage, unconsented_candidate)
-from .installation import install_launcher, install_updater
+from .git_update import (MissionConflict, SourceChanged, UpdateError, _epoch, _git, _head, _reason, _said, _say, _sync, added_bot,
+                         can_end, changed_words, failed_words, record_progress_wait, assert_conversion_retired,
+                         left_running, record_coverage, stops_begun, this_run, unconsented_candidate, undivided,
+                         untouched_update, waited_words)
+from .installation import RuntimeInUse, _runtime_lock, install_launcher, install_updater
 from .plane.db import db_file, connect_ro
 from .runtime_versions import SQL_SCHEMA_VERSION
 from .supervision_inventory import _catalog
+from .supervision_runtime import RuntimeEvidenceError
 from .update_services import (
+    bots_that_went_down, past_finishing,
     freeze_service_intent, bind_native_parking, consumer_scope, validate_candidate_consumers,
-    quiesce_consumer, mark_session_gone, observe_quiet, restore_consumer, native_state_matches,
+    quiesce_consumer, mark_session_gone, session_gone, observe_quiet, restore_consumer, native_state_matches,
+    NoTelegramToken, WaitsAtFirstUse, added_is_down, service_is_back, STARTED_SINCE, ask_again, asks_first, boot_delay,
+    unload_again,
 )
 
 
@@ -165,9 +182,9 @@ def conversion_baseline(store, package, *, require_authored=True):
 
 
 def _prepare_initial_unit_directory(directory, manager, directories):
-    """Create only the catalog-confirmed persistent Linux user placement."""
-    if manager != "Linux" or directory not in directories:
-        return
+    """Create only the account's own persistent placement, and only where the catalog confirms it."""
+    if directory not in directories or (manager == "Darwin" and directory.is_dir()):
+        return  # A Mac's folder that is already there keeps the rights that other programs gave it.
     import pwd
 
     uid = os.getuid()
@@ -177,8 +194,10 @@ def _prepare_initial_unit_directory(directory, manager, directories):
         raise UpdateError("initial native directory requires a registered local home") from exc
     # The shell's XDG setting can differ from the running manager's catalog.
     config = Path(os.environ.get("XDG_CONFIG_HOME", ""))
-    if (home.anchor != "/" or home == Path("/")
-            or directory not in (home / ".config/systemd/user", config / "systemd/user")
+    # A new Mac account has no LaunchAgents folder until some program makes one.
+    persistent = {"Linux": (home / ".config/systemd/user", config / "systemd/user"),
+                  "Darwin": (home / "Library/LaunchAgents",)}
+    if (home.anchor != "/" or home == Path("/") or directory not in persistent.get(manager, ())
             or not directory.is_relative_to(home) or ".." in directory.parts):
         return
 
@@ -209,6 +228,189 @@ def _prepare_initial_unit_directory(directory, manager, directories):
         raise UpdateError("initial native directory could not be safely prepared") from exc
 
 
+def _added_fleets(record, rendered, current, package):
+    """The teams whose names this record registers: an addition's new ones, exactly its approved files and
+    none that is committed, or the committed team that gains exactly the approved bot. That one runs the team only where the
+    approved change names the bot that did, with its number."""
+    bot = added_bot(record)
+    if bot is not None:
+        team = (context_from_plan(rendered, bot["fleet"], package=package).fleet
+                if bot["fleet"] in rendered.fleets else None)
+        known = (current["identities"] or {"fleets": {}})["fleets"].get(bot["fleet"], {"bots": {}})
+        before = known["bots"]
+        if (team is None or set(rendered.fleets) != set(current["fleets"]) or bot["name"] in before
+                or set(team.bots) != {*before, bot["name"]}):
+            raise UpdateError("only the approved new bot may join its team")
+        led = (known.get("manager"), known.get("manager_uid"))
+        if (team.manager, *led) != ((bot["name"], bot["was"], bot["was_uid"]) if "was" in bot else (led[0], *led)):
+            raise UpdateError("the team's lead differs from the approved change")
+        return [bot["fleet"]]
+    manifests = record["addition_scope"]["manifests"]
+    added = {name for name, path in rendered.effects["fleet_manifests"].items() if path in manifests}
+    if len(added) != len(manifests) or added & set(current["fleets"]) or (
+            set(rendered.fleets) != added | set(current["fleets"])):
+        raise UpdateError("an addition brings only its own new teams beside the committed ones")
+    return sorted(added)
+
+
+def _left_running(rows, edit, rendered, root, *, approved):
+    """``(rows, stays)``: what this update stops, and the running bots that it leaves alone, as the record keeps them.
+
+    The approval of a change of a team's settings named every bot that restarts for it. Here it is asked once more, before
+    anything stops: a change that needs another one to restart is refused, for nobody was told of that. ``approved``: it
+    was asked by an earlier run of this same update."""
+    named = (edit or {}).get("restarts")
+    if named is None:
+        return rows, {}
+    stays = {row["target"]: {"intent": row} for row in rows
+             if row["bot_binding"] and row["disposition"] == "running" and row.get("kind") != "added"
+             and _name(row) not in named}
+    if stays and not approved:
+        from .stays_up import that_restart
+        if more := that_restart(rendered, root).intersection(_name(item["intent"]) for item in stays.values()):
+            raise MissionConflict(f"the change needs {', '.join(sorted(more))} to restart too, which its approval doesn't say")
+    return [row for row in rows if row["target"] not in stays], stays
+
+
+def _check_selection(record, rendered, current, candidate):
+    """An approval covers one purpose and one published generation."""
+    from .config_evidence import TAKE_THE_VERSION, compare_settings
+
+    intent, basis = record["update_intent"], record.get("publication_basis")
+    if (rendered.effects.get("update_intent") != intent or not isinstance(basis, dict)
+            or basis.get("publication") != current["fingerprint"]
+            or basis.get("revision") != current["revision"] or record["before"] != current["revision"]
+            or current["supervision"] != candidate["supervision"]):
+        raise UpdateError("the update differs from its selected publication")
+    if intent == "software":
+        if (rendered.effects.get("published_review") != basis
+                or rendered.effects["restart_notice"] is not basis["restart_notice"]
+                or any(current[key] != candidate[key] for key in ("fleets", "identities"))
+                or _enrolled(current["units"]) != _enrolled(candidate["units"])):
+            raise UpdateError("a software update must keep the published settings and native enrollment. "
+                              + TAKE_THE_VERSION)
+        compare_settings(basis["settings"], rendered.effects.get("settings_proof"), require_same=True)
+    elif intent != "settings" or "published_review" in rendered.effects or rendered.revision != current["revision"]:
+        raise UpdateError("a settings update must use this revision and the reviewed settings")
+    check_publication_targets(rendered, current)
+
+
+def _require_published_declarations(rendered, current):
+    """`host update apply` takes in no edit of a team's own files. The updater counted them before Git fetched, so ask
+    again of the files this preparation read, which are looked at once more before any stop."""
+    def on_disk(source):
+        node = rendered.inputs[source["path"]]["state"]["node"]
+        while node["kind"] == "symlink":
+            node = node["content"]
+        return node.get("sha256", node["kind"])
+
+    read = {name: {key: on_disk(source) for key, source in sources.items()}
+            for name, sources in rendered.effects["fleet_sources"].items()}
+    published = {name: {key: "absent" if team[key] is None else hashlib.sha256(team[key].encode()).hexdigest()
+                        for key in ("fleet", "projects")} for name, team in current["fleets"].items()}
+    if read != published:
+        raise UpdateError("pending declarations: use claudlobby update or claudlobby config apply")
+
+
+def _enrolled(units):
+    """Which services and jobs a publication brings, without the text of their files, which is the version's own."""
+    return [[unit[key] for key in ("source", "scope", "phase", "fleet", "bot", "enroll", "service", "platform")]
+            for unit in units]
+
+
+def _settings_review(record, current, candidate, rendered, rows, package):
+    """Project only public choices. The declarations and generated files stay in the protected render."""
+    from .active_config import snapshot_context
+    from .composer import effective_permission_mode
+    from .config_evidence import account_settings_digest, compare_settings, named_proof, open_settings
+    from .config_install import change_effect, missing_review_output
+    from .known_values import KNOWN_EFFORTS, is_known_model
+
+    basis = record["publication_basis"]
+    comparison = compare_settings(basis["settings"], named_proof(rendered.effects["settings_proof"],
+                                                                 rendered.effects.get("settings_gaps", {})))
+    if unknown := [key for key, value in comparison.items() if value == "unknown"]:
+        raise UpdateError("cannot verify all settings for review: " + ", ".join(unknown))
+    categories = [k for k, value in comparison.items() if value == "changed"]
+    gaps = open_settings(rendered, basis)
+    review = {"gaps": gaps} if gaps else {}
+    if basis.get("account_settings") != account_settings_digest(rendered, package):
+        review["hold"] = "account_review_required"
+    elif missing_review_output(rendered, current):
+        review["hold"] = "output_review_required"
+    if "hold" in review:
+        categories.append(review["hold"])
+    if rendered.effects["restart_notice"] != basis["restart_notice"]:
+        categories.append("restart_notice")
+        after = rendered.effects["restart_notice"]
+        review["restart_notice"] = dict(before=basis["restart_notice"], after=after,
+                                        after_restore="enroll" if after else "remove")
+    if current["fleets"].keys() != candidate["fleets"].keys() or current["identities"] != candidate["identities"]:
+        raise UpdateError("use team and member setup for roster changes")
+    changes, leads = [], {}
+    for fleet, previous in sorted(current["fleets"].items()):
+        old = snapshot_context(rendered.data_root, fleet, previous, bot=None, package=package).fleet
+        new = context_from_plan(rendered, fleet, package=package).fleet
+        leads[fleet] = old.manager
+        if old.bots.keys() != new.bots.keys():
+            raise UpdateError("use member setup for roster changes")
+        for name, before in sorted(old.bots.items()):
+            after = new.bots[name]
+            public = {"model", "effort", "guardrails", "permissions", "tool_permissions",
+                      "permission_mode", "dangerously_skip_permissions"}
+
+            def show(key, left, right, *, count=False):
+                if left != right:
+                    if count:
+                        left, right = len(left), len(right)
+                    changes.append(dict(fleet=fleet, bot=name, setting=key, before=left, after=right))
+
+            if any(bot.effort and bot.effort not in KNOWN_EFFORTS for bot in (before, after)):
+                raise UpdateError("cannot verify effort for review")
+            show("model", *("a name this version doesn't know" if bot.model and not is_known_model(bot.model) else bot.model
+                            for bot in (before, after)))
+            show("effort", before.effort, after.effort)
+            show("permission_mode", effective_permission_mode(before) or "--dangerously-skip-permissions",
+                 effective_permission_mode(after) or "--dangerously-skip-permissions")
+            for key in ("guardrails", "permissions"):
+                show(key, getattr(before, key), getattr(after, key), count=True)
+            for key in ("allow", "deny"):
+                show(key, getattr(before.tool_permissions, key), getattr(after.tool_permissions, key), count=True)
+            if any(getattr(before, key) != getattr(after, key) for key in vars(before).keys() - public):
+                changes.append(dict(fleet=fleet, bot=name, setting="private"))
+        if previous != candidate["fleets"][fleet]:
+            changes.append(dict(fleet=fleet, setting="declarations"))
+    if any(r.get("switch") or r.get("kind") == "added" for r in rows):
+        categories.append("enrollment")
+    if not categories and not changes and any(
+            Path(c.target).name != "composed.json" and c.after["kind"] != "directory"
+            and change_effect(c) != "unchanged" for c in rendered.changes):
+        categories.append("output_drift")
+    services = [dict(unit=r["target"], state=r["disposition"], switch=r.get("switch"),
+                     restore=_restore_turn(r)) for r in sorted(rows, key=lambda r: _stop_order(r["target"], r, leads))]
+    return dict(changes=changes, categories=categories, services=services, **review)
+
+
+def _check_connectors(store, record, rendered):
+    """Read the selected release's launch rules without installing or warming its connectors."""
+    from .config_evidence import verify_connector_selection
+    from .git_update import _candidate_revision
+    from .resources import get_resources
+
+    source = store.work / ("candidate-" + record["request_id"])
+    if record.get("candidate_source") != str(source) or source.resolve() != source:
+        raise UpdateError("candidate source ownership changed")
+    _candidate_revision(store, source)
+    verify_connector_selection(rendered, get_resources(installation=store.installation, checkout=source, limit=None))
+
+
+def _check_declarations(store, rendered):
+    from .paths import unnamed_team_files
+
+    if unnamed_team_files(store.root, rendered.effects["fleet_manifests"].values()):
+        raise ConfigInputChanged("fleet declarations changed during review")
+
+
 def prepare_operation(store, rendered, adapter, install_directory, interpreter, request_id, *, initialize=False):
     """Prepare immutable inputs/dependencies; explicit initialization writes no schema here."""
     store._assert_locked()
@@ -225,28 +427,63 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
             return _operation(store)
     elif initialize and existing is not None:
         raise UpdateError("initialization refuses prior update recovery evidence")
-    try:
-        rendered.check_inputs()
-    except ConfigInputChanged as exc:
-        if not existing or not existing.get("mission_edit") or not unconsented_candidate(existing):
-            raise
-        raise MissionConflict(str(exc)) from exc
+    # Finalized before and stopped short of its next phase: what is asked of the `.env` levels was
+    # asked then, and no later change of a switch refuses what was approved (#3401).
+    approved = existing is not None and existing["phase"] == "prepare" and existing.get("finalized", True)
+    typed = existing is not None and existing["phase"] == "prepare" and "update_intent" in existing
+    if typed and (initialize or any(existing.get(key) is not None for key in
+                                   ("mission_edit", "addition_scope", "conversion_scope"))):
+        raise UpdateError("an update cannot combine a settings choice with another operation")
+
+    def check_inputs(*, final=False):
+        try:
+            rendered.check_inputs()
+            if typed or existing and existing.get("awaiting_review"):
+                from .config import host_override_path
+                from .git_update import _held_switch_moved
+
+                # The file walk excludes switches. The switch check only knows the held fleets.
+                if final and not approved and _held_switch_moved(store, existing):
+                    if existing.pop("awaiting_review", None):
+                        store.save(existing)
+                    if existing.get("mission_edit") is not None:
+                        raise MissionConflict("a switch changed during review; preview the change again")
+                    raise UpdateError("a switch changed during review; continue to render again")
+                if os.path.abspath(host_override_path()) != rendered.effects.get("host_policy_path"):
+                    raise UpdateError("select the original host policy in effects.host_policy_path or decline the render")
+                if typed:
+                    _check_connectors(store, existing, rendered)
+                _check_declarations(store, rendered)
+                if typed and final:
+                    if read_current_config(store.root, installation=store.installation) != current:
+                        raise ConfigInputChanged("the selected publication changed during preparation")
+                    rendered.check_inputs()
+        except ConfigInputChanged as exc:
+            if existing and existing.pop("awaiting_review", None):
+                store.save(existing)
+            if not existing or not existing.get("mission_edit") or not unconsented_candidate(existing):
+                raise
+            raise MissionConflict(str(exc)) from exc
+
+    check_inputs()
     baseline = conversion_baseline(store, adapter.package) if existing is not None and existing.get('conversion_scope') else None
     if baseline is not None and initialize:
         raise UpdateError('sealed conversion cannot initialize existing storage')
-    addition = existing is not None and existing.get("addition_scope") is not None
+    addition = existing is not None and (existing.get("addition_scope") is not None or added_bot(existing) is not None)
     if initialize or addition:
-        # A first install, or the first team on a computer started with no team: no identities exist
-        # yet. They are scanned at publication (_initialize_identities); an empty roster has none.
+        # A first install, a new team or a new bot: its identities do not exist yet. They are scanned at
+        # publication (_initialize_identities); an empty roster has none. Until then the candidate
+        # binds none, and the committed teams' are proven unchanged here and again there.
         if initialize:
             _fresh_root(store)
-            current = None
+            current, added = None, rendered.fleets
         else:
             current = read_current_config(store.root, installation=store.installation)
-            if current["fleets"] or current["identities"] is not None:
-                raise UpdateError("an addition adds the first team to a computer started with no team")
-        preflight_registry_scan(context_from_plan(rendered, fleet, package=adapter.package)
-                                for fleet in rendered.fleets)
+            added = _added_fleets(existing, rendered, current, adapter.package)
+            require_registered(rendered, current["identities"], package=adapter.package, added=added_bot(existing))
+        preflight_registry_scan((context_from_plan(rendered, fleet, package=adapter.package)
+                                 for fleet in added), approved=approved,
+                                adding=None if initialize else "bot" if added_bot(existing) else "team")
         identities = None
     elif baseline is not None:
         current = None
@@ -264,6 +501,8 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
             raise UpdateError('sealed conversion cannot change existing identities')
     else:
         current = read_current_config(store.root, installation=store.installation)
+        if existing is not None and existing.get("require_clean"):
+            _require_published_declarations(rendered, current)
         identities = read_registry_identity_bindings(rendered, package=adapter.package)
     manager, domain, directories, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
     if manager != platform.system():
@@ -276,16 +515,37 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
         raise UpdateError("native install directory differs from committed placement")
     candidate = snapshot_from_plan(rendered, store.installation, rendered.revision,
                                    identities=identities, supervision=placement)
-    if existing and (existing.get("mission_edit") or {}).get("kind") == "projects":
-        from .projects_edit import check_candidate
-        check_candidate(current, candidate, rendered, existing["mission_edit"], package=adapter.package,
-                        candidate_source=existing.get("candidate_source"))
-    elif existing and existing.get("mission_edit"):
+    if typed:
+        _check_selection(existing, rendered, current, candidate)
+    # The check of a reviewed edit renders again from the levels as they are, so it is asked before approval too.
+    edit = existing.get("mission_edit") if existing and not approved else None
+    if edit and edit.get("kind") in {"projects", "settings", "bot", "lead"}:
+        if edit["kind"] == "projects":
+            from .projects_edit import check_candidate
+        elif edit["kind"] == "bot":
+            from .bot_edit import check_candidate
+        elif edit["kind"] == "lead":
+            from .lead_edit import check_candidate
+        else:
+            from .settings_edit import check_candidate
+        try:
+            check_candidate(current, candidate, rendered, edit, package=adapter.package,
+                            candidate_source=existing.get("candidate_source"))
+        except MissionConflict:
+            # A re-render can see a changed switch before the final approval check.
+            # Invalidate a stale hold even when this proof refuses the edit first.
+            if existing.get("awaiting_review"):
+                check_inputs(final=True)
+            raise
+    elif edit:
         from .mission_edit import check_candidate
-        check_candidate(current, candidate, rendered, existing["mission_edit"])
+        check_candidate(current, candidate, rendered, edit)
     validate_candidate_consumers(current, candidate, platform.system(), baseline=baseline)
-    if current is not None and current["identities"] != candidate["identities"]:
-        raise UpdateError("identity changes require an explicit configuration scope")
+    if not addition and current is not None:
+        from .lead_edit import identities_with
+        # The approved change of a team's lead is in the record also once its candidate was checked.
+        if identities_with(current["identities"], (existing or {}).get("mission_edit")) != candidate["identities"]:
+            raise UpdateError("identity changes require an explicit configuration scope")
     schema = _schema(store, rendered.revision, initialize=True) if initialize else _schema(store, rendered.revision)
     previous = current["fingerprint"] if current is not None else None
     if existing is not None and existing["phase"] == "prepare" and "consumers" in existing:
@@ -305,11 +565,28 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
         if existing is not None and existing["phase"] == "prepare" and existing.get("finalized", True):
             frozen_scope = existing["scope"]
         rows = bind_native_parking(rows, request_id, frozen_scope=frozen_scope)
+        review = {}
+        if typed and existing["update_intent"] == "settings":
+            review["review_activity"] = _review_schedules(existing, rows)
+        rows, stays = _left_running(rows, existing.get("mission_edit") if existing else None, rendered, store.root,
+                                    approved=approved)
         scope = consumer_scope(rows)
-        record = store.prepare(rendered.revision, config_fingerprint=rendered.fingerprint,
-                               scope=scope, request_id=request_id)
+        if typed and existing["update_intent"] == "software" and any(
+                row.get("kind") == "added" or row.get("switch") for row in rows):
+            raise UpdateError("a software update cannot change native enrollment")
+        if typed or existing and existing.get("awaiting_review"):
+            # The held request already owns its target. Check the inputs again after the inventory.
+            if existing.get("update_intent") == "settings":
+                review["settings_review"] = _settings_review(existing, current, candidate, rendered, rows, adapter.package)
+            record = store.finalize_prepare(config_fingerprint=rendered.fingerprint, scope=scope,
+                                            check_review_inputs=check_inputs, **review)
+        else:
+            record = store.prepare(rendered.revision, config_fingerprint=rendered.fingerprint,
+                                   scope=scope, request_id=request_id)
+        record.pop("review_activity", None)  # The verified observations now live in consumers.
         record.update(candidate_config=candidate, previous_config=previous, initialize=initialize,
-                      sql_schema=schema, consumers={row["target"]: {"intent": row} for row in rows})
+                      sql_schema=schema, consumers={row["target"]: {"intent": row} for row in rows},
+                      **({"stays": stays} if stays else {}))
         store.save(record)
     prepare_publication(rendered, store)
     store.prepare_dependencies(interpreter=interpreter)
@@ -328,8 +605,26 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
     if stops:
         record["coverage"]["stops"] = stops
     record["phase"] = "quiesce"
+    # The parent can be interrupted just after this write. Once quiescence
+    # begins it will never enter prepare again to clear a prior refusal.
+    if (record.get("stage_error") or {}).get("stage") == "prepare":
+        del record["stage_error"]
     store.save(record)
     return record
+
+
+def _stop_order(key, row, managers):
+    declaration = row.get("declaration") or {}
+    lead = managers.get(declaration.get("fleet")) == declaration.get("bot")
+    return (0 if _schedule(row) else 1 if row["scheduled"] else 2 if row["bot_binding"] else
+            5 if _recorder(row) else 4 if _owner(row) else 3, not lead, key)
+
+
+def _restore_turn(row):
+    if row.get("switch") == "off":  # after all running units, timer before its service
+        return 5 if row["target"].endswith(".timer") else 6
+    return (4 if _schedule(row) else _BOTS if row["bot_binding"] else 0 if _recorder(row)
+            else 1 if _owner(row) else 2)
 
 
 def _schedule(row):
@@ -353,7 +648,7 @@ def _owner(row):
             and Path(str(declaration.get("source", ""))).stem.endswith("-plane-owner"))
 
 
-def _checkpoint(store, key, adapter):
+def _checkpoint(store, key, adapter, give_way=None):
     from .bot_operations import save_planned_checkpoint
     record = store.load()
     progress = record["consumers"][key]
@@ -369,12 +664,22 @@ def _checkpoint(store, key, adapter):
         record_progress_wait(record)
         store.save(record)
     directory, label, tmpdir = row["bot_binding"]
+    busy_since = None
 
     def on_busy(started_at, started, limit_s):
+        nonlocal busy_since
+        busy_since = started
         progress["checkpoint_state"] = "waiting_for_native_idle"
         record_progress_wait(record, "native_idle", unit=key, limit=limit_s,
                              started={"at": started_at, "monotonic": started})
         store.save(record)
+
+    def times(record):
+        """The bot's own times on this record, with what this pass has waited for it: a wait that ran out counts too."""
+        noted = record["consumers"][key].setdefault("times", {})
+        if busy_since is not None:
+            noted["waited_s"] = noted.get("waited_s", 0) + round(time.monotonic() - busy_since)
+        return noted
 
     options = {}
     if record.get("conversion_scope") is not None:
@@ -383,14 +688,43 @@ def _checkpoint(store, key, adapter):
         declaration = row["declaration"]
         options["context"] = context_from_plan(baseline.plan, declaration["fleet"],
                                                bot=declaration["bot"], package=adapter.package)
-    proof = save_planned_checkpoint(Path(directory), label, tmpdir, adapter,
-                                    operation_id=progress["checkpoint_operation"], on_busy=on_busy, **options)
+    try:
+        proof = save_planned_checkpoint(Path(directory), label, tmpdir, adapter,
+                                        operation_id=progress["checkpoint_operation"], on_busy=on_busy,
+                                        give_way=give_way, **options)
+    except (OSError, ValueError, RuntimeError):
+        if busy_since is not None:
+            try:
+                record = store.load()
+                times(record)
+                store.save(record)
+            except Exception as exc:  # why the wait ended still stands
+                _say(f"claudlobby update: the wait for {key} was not recorded: {type(exc).__name__}")
+        raise
     # Interrupted observation resumes the same operation without model sends.
     record = store.load()
     record["consumers"][key]["checkpoint"] = proof
     record["consumers"][key]["checkpoint_state"] = "native_session_verified"
+    times(record)
     record_progress_wait(record)
     store.save(record)
+
+
+def _note_stopped(store, key):
+    """When a bot was down. A stop that was cut off goes on in the next pass, so the first time of both ends stays."""
+    record = store.load()
+    times = record["consumers"][key].get("times", {})
+    if "stopping" in times and "stopped" not in times:
+        times["stopped"] = _epoch()
+        store.save(record)
+
+
+def _note_start(progress, before, starting, ready):
+    """When this update started a bot that it had stopped, and when that one was ready. Right before a start the bot
+    gets a new readiness fence. A try without one only looked at an earlier start, or left the bot to somebody else, and
+    can't tell since when the bot is back."""
+    if "stopping" in progress.get("times", {}) and progress.get("readiness") != before.get("readiness"):
+        progress["times"].update(starting=starting, ready=ready)
 
 
 def check_conversion_before_retirement(store, adapter):
@@ -401,29 +735,118 @@ def check_conversion_before_retirement(store, adapter):
     rendered.check_inputs()
     rows = freeze_service_intent(None, adapter, Path(record["native_install_directory"]),
                                  candidate_snapshot=record["candidate_config"], rendered=rendered, baseline=baseline)
+    _verify_native_scope(record, rows, "sealed conversion native intent changed since preview; original selector retained")
+
+
+# systemd appends the last invocation to ExecStart. A timer tick can change
+# this suffix during the idle wait without changing the approved command.
+_LAST_RUN = re.compile(
+    r" ; start_time=\[[^\]\n]*\] ; stop_time=\[[^\]\n]*\] ; pid=\d+ ; code=[\w()]+ ; status=[\w/+-]+ \}\Z")
+
+
+def _scheduled_command(value):
+    return _LAST_RUN.sub(" ; [last invocation omitted] }", value)
+
+
+def _review_schedules(record, rows):
+    """Keep the first real observation across a review, as during the idle wait."""
+    activity = {}
+    previous = record.get("review_activity") or {}
+    for row in rows:
+        if not row["scheduled"] or not row.get("saved_native"):
+            continue  # New services have only absence evidence.
+        saved = previous.get(row["target"], row["saved_native"])
+        if not native_state_matches(dict(row, saved_native=saved), row["saved_native"]):
+            continue  # Enrollment drift must change the digest.
+        activity[row["target"]] = row["saved_native"] = saved
+        if row["manager"] == "Darwin":
+            row["restore_native"] = saved
+        row["properties"] = [
+            (key, saved.split()[2] if key == "ActiveState" else
+             _scheduled_command(value) if key == "ExecStart" and row["manager"] == "Linux" else value)
+            for key, value in row["properties"]]
+    return activity
+
+
+def _verify_native_scope(record, rows, refusal):
     # Scheduled one-shots can finish while legacy EX drains. Use exactly the
     # stop owner's state rule, then compare every other binding byte unchanged.
     from copy import deepcopy
+    changed = ConfigInputChanged if "update_intent" in record else UpdateError
     rows = deepcopy(rows)
     for row in rows:
         original = record["consumers"].get(row["target"], {}).get("intent")
-        if original is not None and original.get("scheduled") and row.get("scheduled"):
+        if (original is not None and original.get("scheduled") and row.get("scheduled")
+                and original.get("saved_native") and row.get("saved_native")):
             if not native_state_matches(original, row["saved_native"]):
-                raise UpdateError("sealed conversion native intent changed since preview; original selector retained")
+                raise changed(refusal)
             row["saved_native"] = original["saved_native"]
             row["restore_native"] = original["restore_native"]
-            row["properties"] = [(key, dict(original["properties"])[key] if key == "ActiveState" else value)
-                                 for key, value in row["properties"]]
+            previous = dict(original["properties"])
+            row["properties"] = list(row["properties"])
+            for index, (key, value) in enumerate(row["properties"]):
+                if key == "ActiveState" or (
+                        key == "ExecStart" and row.get("manager") == "Linux" and "update_intent" in record
+                        and key in previous and _scheduled_command(previous[key]) == _scheduled_command(value)):
+                    row["properties"][index] = (key, previous[key])
     rows = bind_native_parking(rows, record["request_id"], frozen_scope=record["scope"])
-    if consumer_scope(rows) != record["scope"]:
-        raise UpdateError("sealed conversion native intent changed since preview; original selector retained")
+    if consumer_scope(rows) != record["scope"] or (
+            "update_intent" in record and [row["target"] for row in rows] != record["service_order"]):
+        raise changed(refusal)
+
+
+def verify_prepared_update(store, adapter):
+    """Recheck the frozen choice before dispatch and again after the common idle wait."""
+    try:
+        _verify_prepared_update(store, adapter)
+    except (ConfigInputChanged, UnitDriftError, PublicationConflict, SourceChanged):
+        from .git_update import _note_closing
+        record = store.load()
+        if record.get("update_intent") and untouched_update(record, dispatched="job_dispatch" in record):
+            _note_closing(store, record, "Reviewed inputs changed before stopping services.", refused=True)
+        raise
+
+
+def _verify_prepared_update(store, adapter):
+    record = _operation(store, "quiesce")
+    if "update_intent" not in record:
+        return
+    rendered = read_rendered(store.root, record["config_fingerprint"])
+    current = read_current_config(store.root, installation=store.installation, revision=record["before"])
+    candidate, placement = record["candidate_config"], current["supervision"]
+    _check_selection(record, rendered, current, candidate)
+    if not stops_begun(record):
+        manager, domain, *_ = _catalog(adapter.read("svc_inventory_catalog"))
+        if (manager, domain) != (placement["manager"], placement["domain"]):
+            raise ConfigInputChanged("native manager differs from the reviewed placement")
+        rows = freeze_service_intent(current, adapter, Path(placement["directory"]),
+                                     candidate_snapshot=candidate, rendered=rendered)
+        _verify_native_scope(record, rows, "native service intent changed since approval")
+    if read_registry_identity_bindings(rendered, package=adapter.package) != candidate["identities"]:
+        raise ConfigInputChanged("registered identities changed since approval")
+    store.verify_dependencies()
+    _check_connectors(store, record, rendered)
+    verify_publication(rendered, store, applied=False)
+    if not stops_begun(record):
+        from .update_job import observe_restart_notice
+        enrolled = observe_restart_notice(store.installation, adapter, Path(placement["directory"]))
+        if enrolled is not record["publication_basis"]["restart_notice"]:
+            raise ConfigInputChanged("restart notice enrollment changed since review")
+        # A pending launch or idle wait can outlast the original source receipt.
+        from .git_update import _source_receipt
+        _source_receipt(store.installation, expected=record["source_receipt"])
+        _check_declarations(store, rendered)
+        rendered.check_inputs()
+        if untouched_update(record):
+            from .git_update import _check_dispatch_decision
+            _check_dispatch_decision(store, record)
 
 
 def _fleets(root, record, package):
-    """Each fleet with a bot in this update, as the active configuration reads it."""
+    """Each fleet with a bot in this update, one that it leaves running among them, as the active configuration reads it."""
     from .active_config import resolve_active_context
-    fleets = {(item["intent"].get("declaration") or {}).get("fleet") for item in record["consumers"].values()
-              if item["intent"]["bot_binding"]}
+    fleets = {(item["intent"].get("declaration") or {}).get("fleet")
+              for item in [*record["consumers"].values(), *record.get("stays", {}).values()] if item["intent"]["bot_binding"]}
     managers = {}
     for fleet in fleets - {None}:
         try:
@@ -433,11 +856,25 @@ def _fleets(root, record, package):
     return managers
 
 
-def _restarting(record):
+def _restarting_units(record):
     """The bots this update stops to bring back: those running now, not ones it adds or retires."""
-    return [Path(item["intent"]["bot_binding"][0]) for item in record["consumers"].values()
+    return [key for key, item in sorted(record["consumers"].items())
             if item["intent"]["bot_binding"] and item["intent"].get("kind") != "added"
             and item["intent"]["disposition"] == "running"]
+
+
+def _restarting(record):
+    return [Path(record["consumers"][key]["intent"]["bot_binding"][0]) for key in _restarting_units(record)]
+
+
+def _restarts_of(record, fleet):
+    """The bots of this team that restart, by name, when an update leaves some of the computer's bots running; None for
+    the whole team."""
+    if not record.get("stays"):
+        return None
+    rows = [record["consumers"][key]["intent"]["declaration"] for key in _restarting_units(record)]
+    bots = [row["bot"] for row in rows if row["fleet"] == fleet]
+    return bots if not bots or any(name.startswith(fleet + "/") for name in left_running(record)) else None
 
 
 def _mark_restarting(record):
@@ -457,8 +894,8 @@ def _mark_restarting(record):
 
 
 def _resume_restarted(store, record, package):
-    """After every bot is back: clear the markers (so nothing is held again), deliver what was
-    held once, in order, and tell each lead in one plain line."""
+    """After every bot was tried: clear the markers (so nothing is held again), deliver what was
+    held once, in order, and tell each lead in one plain line, which names the team's bots that are not back."""
     from contextlib import suppress
     from .planned_restart import clear_marker, deliver_held, lead_notice, restart_reason
     for bot_dir in _restarting(record):
@@ -471,15 +908,65 @@ def _resume_restarted(store, record, package):
         report = {}
     for fleet, context in sorted(_fleets(store.root, record, package).items()):
         outcome = report.get(fleet, {"delivered": [], "undelivered": []})
-        notice = lead_notice(len(outcome["delivered"]), len(outcome["undelivered"]),
-                             reason=restart_reason(record))
+        bots, down = _restarts_of(record, fleet), " ".join(failed_words(record, team=fleet))
+        if bots == [] and not down and not outcome["undelivered"]:
+            continue  # nothing of this team restarted, and nothing that it sent meanwhile was lost
+        notice = lead_notice(len(outcome["delivered"]), len(outcome["undelivered"]), reason=restart_reason(record),
+                             down=down, bots=bots, lead=context.fleet.manager)
+        if (led := _led_from_now(record)) and led["fleet"] == fleet:
+            notice = f"{_new_lead(store, record, led)} {notice}"
         try:
             _notify_lead(context, package, notice, record["request_id"])
         except Exception as exc:
             print(f"held-messages: the lead notice was not sent ({type(exc).__name__})", file=sys.stderr, flush=True)
+    _tell_the_one_that_led(store, record, package)
 
 
-def _notify_lead(context, package, notice, request_id):
+def _led_from_now(record):
+    """``{"fleet", "lead", "was", "joined"}`` of the team that this update gives another lead: one of its bots, or one that
+    ``joined`` with it. None for any other update."""
+    edit = record.get("mission_edit") or {}
+    joined = edit.get("kind") == "bot"
+    if not joined and edit.get("kind") != "lead" or "was" not in edit:
+        return None
+    return {"fleet": edit["fleet"], "lead": edit["name" if joined else "lead"], "was": edit["was"], "joined": joined}
+
+
+def _new_lead(store, record, led):
+    """What the bot that leads from now on reads first: that it does, and how much work is open. ``led`` is
+    ``_led_from_now``. Without the record of the work, only the first."""
+    from .lead_edit import open_work
+    from .planned_restart import first_lead, new_lead
+    says = first_lead if led["joined"] else new_lead
+    try:
+        team = record["candidate_config"]["identities"]["fleets"][led["fleet"]]
+        with closing(connect_ro(db_file(store.root))) as conn:
+            return says(led["was"], open_work(conn, team["fleet_uid"], team["bots"][led["lead"]], team["bots"][led["was"]]))
+    except Exception as exc:
+        print(f"held-messages: the open work was not read ({type(exc).__name__})", file=sys.stderr, flush=True)
+        return says(led["was"], None)
+
+
+def _tell_the_one_that_led(store, record, package):
+    """One line to the bot that led a team until this update, if it restarted: its old conversation says that it leads."""
+    from .planned_restart import led_until_now, worked_alone
+    led = _led_from_now(record)
+    if led is None:
+        return
+    restarted = [record["consumers"][key]["intent"].get("declaration") or {} for key in _restarting_units(record)]
+    if (led["fleet"], led["was"]) not in {(row.get("fleet"), row.get("bot")) for row in restarted}:
+        return
+    try:
+        context = _fleets(store.root, record, package)[led["fleet"]]
+        team = copy(context.fleet)
+        team.manager = led["was"]  # a line of this kind goes to the bot that the team's configuration names
+        says = worked_alone if led["joined"] else led_until_now
+        _notify_lead(replace(context, fleet=team), package, says(led["lead"]), record["request_id"])
+    except Exception as exc:
+        print(f"held-messages: the notice to the earlier lead was not sent ({type(exc).__name__})", file=sys.stderr, flush=True)
+
+
+def _notify_lead(context, package, notice, request_id, event="team_restarted"):
     """The manager's pane only: the owner's phone does not hear about a routine restart."""
     from datetime import datetime, timezone
     from .env_tiers import resolve
@@ -488,13 +975,410 @@ def _notify_lead(context, package, notice, request_id):
     manager = context.fleet.manager
     tiers = resolve(context.paths, bot_name=manager, fleet_name=context.fleet.name)
     send_fleet_notification(context, package, _transport(context, manager), message=notice,
-                            event="team_restarted", request_id=request_id, at=datetime.now(timezone.utc),
+                            event=event, request_id=request_id, at=datetime.now(timezone.utc),
                             trusted_tiers={key: tiers[key].value for key in _TIER_KEYS if key in tiers},
                             channels=("manager",))
 
 
+def note_changed_input(store, adapter):
+    """Keep on the record which file changed since the update was prepared, or that none did; returns the
+    error that says so, or None."""
+    record, error = store.load(), None
+    try:
+        read_rendered(store.root, record["config_fingerprint"]).check_inputs()
+    except ConfigInputChanged as exc:
+        error = exc
+    note = None
+    if error is not None and error.path is not None:
+        if record.get("mission_edit") is not None:
+            note = _may_close(store, record, adapter)
+        else:  # a bot that went down meanwhile is started again only by this update: a new one would take it as stopped
+            down = bots_that_went_down(record, adapter)
+            note = {"down": down, "can_close": not down and can_end(store, record)}
+        note["path"] = str(error.path)
+    if record.get("changed_input") != note:
+        record["changed_input"] = note
+        store.save(record)
+    return error
+
+
+def look_again(store, adapter):
+    """What holds now for an update that touched nothing and whose job has ended. An answer that its job kept can be
+    old: when the computer went down since, so did the bots."""
+    record = store.load()
+    out, edits = record.get("waited_out"), record.get("mission_edit") is not None
+    if out or edits:
+        now = _may_close(store, record, adapter)
+        if out:
+            record["waited_out"] = {**out, **now}
+        if edits:  # whatever ended its run
+            record["looked"] = now
+        store.save(record)
+        if now["can_close"]:
+            return  # it is closed now, whatever the files say
+    note_changed_input(store, adapter)
+
+
+def _refuse_a_change(store, adapter):
+    changed = note_changed_input(store, adapter)
+    if changed is not None:
+        if words := changed_words(store.load()):
+            raise UpdateError(words) from changed
+        raise changed
+
+
+def _settle(store, adapter):
+    """What must hold before the first stop: no file changed since the update was prepared, and nobody is at work. The
+    wait can take a while, so the files are looked at again after it: later, a change is found with every bot down."""
+    _refuse_a_change(store, adapter)
+    if _wait_for_all(store, adapter):
+        _refuse_a_change(store, adapter)
+    if left_running(store.load()) and _wait_for_commands(store, adapter):
+        _refuse_a_change(store, adapter)
+
+
+#: Seconds that an update which leaves bots running looks for a moment without any claudlobby command. Most commands end
+#: in an instant, but a bot also waits with one for an answer, up to a minute at a time.
+_COMMANDS_S = 180
+
+
+def _wait_for_commands(store, adapter):
+    """To put its files in place, an update needs a moment in which no claudlobby command runs. Once every bot is down that
+    comes by itself. A bot that keeps running can hold it back with a long command, and the others stay down meanwhile. So
+    the moment is looked for once now, while nobody is down. For a command that begins later the update waits. True when
+    there was one to wait for."""
+    until, waited = time.monotonic() + _COMMANDS_S, False
+    while True:
+        try:
+            os.close(_runtime_lock(store.installation, exclusive=True))
+            return waited
+        except RuntimeInUse:
+            waited = True
+            if time.monotonic() >= until:
+                _give_up(store, adapter, command=True, limit_s=_COMMANDS_S)
+            time.sleep(0.05)
+
+
+#: Seconds an update waits for one look that finds every bot idle. All of them together take longer to end their turns
+#: than the one bot that is waited for at its own stop (``_HANDOFF_CAPTURE_WAIT_S``).
+_ALL_IDLE_WAIT_S = 1800
+
+
+def _wait_for_all(store, adapter):
+    """Wait until one look finds every bot idle that this update restarts. True when there was somebody to wait for.
+
+    Nothing has been stopped by then, and no timer touched: a scheduled job turns away by itself while the update is at
+    this phase. So a wait that runs out leaves nothing to put back, and neither does a bot that can't be looked at. The
+    record keeps who it was, and the job closes the update for it, unless it adds something (``git_update.waited_words``).
+    A bot that takes up work between the last look and its own stop is waited for there (``_checkpoint``)."""
+    from .bot_operations import _HANDOFF_CAPTURE_POLL_S
+    record, limit = store.load(), _ALL_IDLE_WAIT_S
+    everybody = _restarting_units(record)
+    busy = _at_work(store, record, everybody, adapter)
+    if not busy:
+        return False
+    if not record.get("leads_told"):
+        _tell_leads(store, adapter)
+    waited, shown = dict.fromkeys(everybody, 0), None
+    started_at, started = _epoch(), time.monotonic()
+    looked = started
+    while busy and looked - started < limit:
+        if busy[0] != shown:
+            shown, record = busy[0], store.load()
+            record_progress_wait(record, "native_idle", unit=shown, limit=limit,
+                                 started={"at": started_at, "monotonic": started})
+            store.save(record)
+        time.sleep(_HANDOFF_CAPTURE_POLL_S)
+        now = time.monotonic()
+        for key in busy:
+            waited[key] += now - looked
+        looked = now
+        busy = (_at_work(store, record, busy, adapter, patient=True)
+                or _at_work(store, record, everybody, adapter, patient=True))
+    record = store.load()
+    for key, seconds in waited.items():
+        if seconds:
+            times = record["consumers"][key].setdefault("times", {})
+            times["waited_s"] = times.get("waited_s", 0) + round(seconds)
+    record_progress_wait(record, settled=True)
+    store.save(record)
+    # The last look names everybody at work.
+    if not busy or not (busy := _at_work(store, record, everybody, adapter)):
+        return True
+    _give_up(store, adapter, busy=[_name(record["consumers"][key]["intent"]) for key in busy], limit_s=limit)
+
+
+def _give_up(store, adapter, **why):
+    """End the update before its first stop. The record keeps why, and whether the update may close itself."""
+    record = store.load()
+    record["waited_out"] = {**why, **_may_close(store, record, adapter)}
+    store.save(record)
+    raise UpdateError(waited_words(record))
+
+
+def _may_close(store, record, adapter):
+    """Whether an update that gave up before its first stop may close itself, and the bots that went down since. While
+    only their sessions are gone, this update can start them again, and a new one would take them as stopped, so it
+    stays. Once their units are down too, closing it lets them start without a person (``past_finishing``). An addition
+    never closes itself: its name and its files are reserved. A mission or project change does: the person who approved
+    it is told that nothing was changed, and open it would hold back every approval, stop and other change. That
+    nobody was stopped is asked of the service manager too, for every bot: where it can't tell, the change stays."""
+    try:
+        down = bots_that_went_down(record, adapter)
+        asks = bool(down) or record.get("mission_edit") is not None
+        finished = asks and past_finishing(record, adapter)
+        stays = bool(down) and not finished
+    except _UNREAD:
+        down, stays = [], True
+    return {"down": down, "can_close": (not stays and untouched_update(record) and record.get("addition_scope") is None
+                                        and can_end(store, record))}
+
+
+def _name(row):
+    return f"{row['declaration']['fleet']}/{row['declaration']['bot']}"
+
+
+#: What a look at a bot raises when the bot can't be looked at.
+_UNREAD = (ValueError, OSError, subprocess.SubprocessError, RuntimeEvidenceError)
+
+
+def _at_work(store, record, units, adapter, *, patient=False):
+    """Those of these bots whose session is not idle now. One that can't be looked at ends the update. During a long
+    wait (``patient``) it counts as at work instead: one look that fails must not end it, and the last look decides."""
+    busy = []
+    for key in units:
+        row = record["consumers"][key]["intent"]
+        try:
+            idle = _idle(row, key, adapter)
+        except _UNREAD as exc:
+            if not patient:
+                _give_up(store, adapter, unread=_name(row), why=_said(exc))
+            idle = False
+        if not idle:
+            busy.append(key)
+    return busy
+
+
+def _idle(row, key, adapter):
+    """Whether this bot's session is idle now. A bot whose session is gone has no turn to end."""
+    from .native_session import NativeSessionError, observe
+    directory, label, tmpdir = row["bot_binding"]
+    try:
+        return observe(adapter, Path(directory), label, tmpdir)["idle"]
+    except NativeSessionError:
+        if session_gone(row, key, adapter):
+            return True
+        raise
+
+
+def _tell_leads(store, adapter, *, off=False):
+    """Each team's lead hears once that the restart is near, and once more if it does not come after all."""
+    from .planned_restart import lead_warning, restart_reason
+    record, package = store.load(), getattr(adapter, "package", None)
+    record["leads_told"] = not off
+    store.save(record)
+    # The same words to the same session are sent once in some hours. The event tells this run's from an earlier one's.
+    event = "_".join(("restart", "off" if off else "near", record["request_id"].replace("-", "_"),
+                      str(record["job_dispatch"]["attempt"])))
+    for fleet, context in sorted(_fleets(store.root, record, package).items()):
+        bots = _restarts_of(record, fleet)
+        if bots == []:
+            continue  # nothing of this team restarts
+        try:
+            _notify_lead(context, package, lead_warning(reason=restart_reason(record), off=off, bots=bots,
+                                                        lead=context.fleet.manager),
+                         record["request_id"], event)
+        except Exception as exc:
+            _say(f"claudlobby update: the lead of {fleet} was not told: {type(exc).__name__}")
+
+
+def clear_restarting_marks(store):
+    """Take this update's own planned-restart marks off bots it never stopped."""
+    from .planned_restart import clear_marker, marker_path
+    from .stop_record import read_line
+    record = store.load()
+    for bot_dir in _restarting(record):
+        if (read_line(marker_path(bot_dir)) or {}).get("request_id") == record["request_id"]:
+            clear_marker(bot_dir)
+
+
+def _call_off(store, adapter):
+    """The update ends before it stopped anything: a lead that heard of a restart hears that it does not come."""
+    try:
+        record = store.load() or {}
+        if record.get("leads_told") and not stops_begun(record):
+            _tell_leads(store, adapter, off=True)
+    except Exception as exc:  # why the update stopped still stands
+        _say(f"claudlobby update: the leads were not told that no restart comes: {type(exc).__name__}")
+
+
+#: Bots that an update stops at the same time. Most of a stop is waiting until the session has ended.
+_STOPS_AT_ONCE = 4
+#: Seconds until the pass looks again whether the last bot's unit is masked.
+_LOOK_AGAIN_S = 0.5
+
+
+class _OneStop:
+    """The update's record for one of several stops that run at the same time. Each works on a copy of its own, so a
+    save takes over only what belongs to its own unit, into the newest record."""
+
+    def __init__(self, store, key, lock, waits):
+        self._store, self._key, self._lock, self._waits = store, key, lock, waits
+
+    def __getattr__(self, name):
+        return getattr(self._store, name)
+
+    def load(self):
+        with self._lock:
+            return self._store.load()
+
+    def save(self, record):
+        key = self._key
+        with self._lock:
+            newest = self._store.load()
+            newest["consumers"][key] = record["consumers"][key]
+            if key in record.get("quiet", {}):
+                newest["quiet"][key] = record["quiet"][key]
+            units = (record.get("coverage") or {}).get("units", {})
+            if key in units:
+                newest["coverage"]["units"][key] = units[key]
+            # The record holds one wait, the one a watch shows. With several, that is the first that still goes on.
+            shown = (record.get("runner_progress") or {}).get("wait")
+            if shown is not None and shown["unit"] == key:
+                self._waits[key] = shown
+            else:
+                self._waits.pop(key, None)
+            if self._waits:
+                newest["runner_progress"]["wait"] = next(iter(self._waits.values()))
+            else:
+                record_progress_wait(newest)
+            self._store.save(newest)
+
+
+def _has_a_session(store, key, adapter):
+    """Whether this is a running bot that was not asked to stop yet, with its session still there. One whose session is
+    gone is marked."""
+    progress = store.load()["consumers"][key]
+    row = progress["intent"]
+    return bool(row.get("kind") != "added" and row["bot_binding"] and row["disposition"] == "running"
+                and progress.get("stop") is None and not mark_session_gone(store, key, adapter))
+
+
+def _before_its_stop(store, key, adapter, give_way=None):
+    """A running bot's conversation is saved before its stop."""
+    if _has_a_session(store, key, adapter):
+        _checkpoint(store, key, adapter, give_way)
+
+
+def _stop_in_turn(store, key, adapter):
+    """This bot's turn has come. One that took up work while it stood in line is not stopped, and has to go back to its
+    wait. Whether it was stopped."""
+    if _has_a_session(store, key, adapter):
+        record = store.load()
+        progress = record["consumers"][key]
+        if not _idle(progress["intent"], key, adapter):
+            return False
+        progress.setdefault("times", {})["stopping"] = _epoch()
+        store.save(record)
+    _stop(store, key, adapter)
+    return True
+
+
+def _stop(store, key, adapter, *, bot=True):
+    with undivided():
+        quiesce_consumer(store, key, adapter)
+        if bot:
+            _note_stopped(store, key)
+
+
+def _stop_together(store, keys, adapter):
+    """Stop these bots, up to ``_STOPS_AT_ONCE`` at a time: as soon as one is down, the next one begins.
+
+    The stops begin one after the other: the next one once the last one's unit is masked. systemd reads all units again
+    whenever it masks one, and a bot whose file is parked but not masked yet would then read as not found. So a bot can
+    stand in line after its look, and is looked at once more when its turn comes.
+
+    When a stop fails, or the stage is ended, no other begins, and those under way go on to their end: one cut off
+    halfway is never asked for again (``undivided``). Only a bot that is still at work is let go at once.
+    """
+    rows = store.load()["consumers"]
+    lock, waits, failed = threading.Lock(), {}, []
+    left, ready, saving, stopping, last = list(keys), [], {}, {}, None
+
+    def over():
+        return bool(ended or failed)
+
+    def give_way():
+        if over():
+            raise UpdateError("the update stopped before this bot did")
+
+    def last_is_masked():
+        return last not in stopping or _is_masked(rows[stopping[last]]["intent"], stopping[last], adapter)
+
+    def view(key):
+        return _OneStop(store, key, lock, waits)
+
+    with undivided() as ended, ThreadPoolExecutor(_STOPS_AT_ONCE) as pool:
+        try:
+            while saving or stopping or not over() and (left or ready):
+                while left and not over() and len(saving) + len(ready) + len(stopping) < _STOPS_AT_ONCE:
+                    key = left.pop(0)
+                    saving[pool.submit(_before_its_stop, view(key), key, adapter, give_way)] = key
+                if ready and not over() and last_is_masked():
+                    key = ready.pop(0)
+                    last = pool.submit(_stop_in_turn, view(key), key, adapter)
+                    stopping[last] = key
+                # It wakes by itself, because Python runs a signal's handler only in this thread.
+                done, _ = wait([*saving, *stopping], _LOOK_AGAIN_S if ready else 1, FIRST_COMPLETED)
+                for future in done:
+                    at_stop = future in stopping
+                    key = (stopping if at_stop else saving).pop(future)
+                    if error := future.exception():
+                        failed.append((key, error))
+                    elif not at_stop:
+                        ready.append(key)
+                    elif not future.result():  # at work again
+                        left.insert(0, key)
+        except BaseException as error:  # the pool waits for all that is under way, so a bot at work has to be let go
+            failed.append((None, error))
+            raise
+
+    def name(key):
+        row = rows[key]["intent"]
+        return _name(row) if (row.get("declaration") or {}).get("bot") else key
+
+    def why(error):  # a native call's own words quote its whole command
+        return _said(error) if isinstance(error, subprocess.SubprocessError) else error
+    for key, error in failed[1:]:
+        _say(f"claudlobby update: {name(key)} did not stop either: {why(error)}")
+    if failed:
+        key, error = failed[0]
+        if not isinstance(error, (OSError, ValueError, RuntimeError, subprocess.SubprocessError)):
+            raise error  # a fault in the program: its traceback is shown
+        raise UpdateError(f"{name(key)} did not stop: {why(error)}") from error  # the alert quotes this line only
+
+
+def _is_masked(row, key, adapter):
+    """Whether systemd has this unit masked by now. launchd has no such step, and a unit without a file none to park."""
+    if row["manager"] != "Linux" or not row.get("installed"):
+        return True
+    try:
+        state = adapter.call("svc_inventory_state", row["installed"][0]["path"], key).stdout.split()
+    except (OSError, subprocess.SubprocessError):
+        return False  # its stop ends in any case, and that counts too
+    return state[1:2] == ["masked"]
+
+
 def quiesce_operation(store, adapter):
-    """Schedules first; keep the recorder available until all bots save/stop."""
+    """Wait for every bot, then schedules first; keep the recorder available until all bots save/stop."""
+    try:
+        return _quiesce(store, adapter)
+    except Exception:
+        _call_off(store, adapter)
+        raise
+
+
+def _quiesce(store, adapter):
     record = _operation(store, "quiesce")
     store.verify_dependencies()
     if record.get("initialize", False):
@@ -505,8 +1389,20 @@ def quiesce_operation(store, adapter):
             conversion_baseline(store, adapter.package)
     elif read_current_config(store.root, installation=store.installation)["fingerprint"] != record["previous_config"]:
         raise UpdateError("effective configuration changed before quiescence")
-    if not any(item.get("stop") for item in record["consumers"].values()):
-        read_rendered(store.root, record["config_fingerprint"]).check_inputs()
+    if "update_intent" in record:
+        # An observed change permanently invalidates this approval, even if
+        # the original bytes are put back before the next continuation.
+        verify_prepared_update(store, adapter)
+        if not stops_begun(record):
+            _wait_for_all(store, adapter)
+            # The first look probes every bot, even when none was busy.
+            verify_prepared_update(store, adapter)
+    elif not stops_begun(record):
+        # A first install has no bot to wait for, and a conversion's bots still run the older version.
+        if record.get("initialize", False) or record.get("conversion_scope") is not None:
+            _refuse_a_change(store, adapter)
+        else:
+            _settle(store, adapter)
     managers = {fleet: context.fleet.manager
                 for fleet, context in _fleets(store.root, record, getattr(adapter, "package", None)).items()}
     # Every running bot is told before any stops: a send that finds a
@@ -515,20 +1411,19 @@ def quiesce_operation(store, adapter):
     # that dispatches and escalates never watches its teammates go one by one.
     _mark_restarting(record)
     def order(key):
-        row = record["consumers"][key]["intent"]
-        declaration = row.get("declaration") or {}
-        lead = managers.get(declaration.get("fleet")) == declaration.get("bot")
-        return (0 if _schedule(row) else 1 if row["scheduled"] else 2 if row["bot_binding"] else
-                5 if _recorder(row) else 4 if _owner(row) else 3, not lead, key)
-    for key in sorted(record["consumers"], key=order):
-        progress = store.load()["consumers"][key]
-        row = progress["intent"]
-        if progress.get("stop") == "done":
+        return _stop_order(key, record["consumers"][key]["intent"], managers)
+    # What an earlier run stopped stays stopped, except on a Mac that has started again since.
+    for key in sorted((key for key, item in store.load()["consumers"].items()
+                       if item.get("stop") and item["intent"].get("manager") == "Darwin"), key=order):
+        unload_again(store, key, adapter)
+    left = sorted((key for key, item in store.load()["consumers"].items() if item.get("stop") != "done"), key=order)
+    for (turn, _not_lead), keys in groupby(left, key=lambda key: order(key)[:2]):
+        if turn == 2:  # the bots: all leads are down before the first of the others stops
+            _stop_together(store, list(keys), adapter)
             continue
-        if (row.get("kind") != "added" and row["bot_binding"] and row["disposition"] == "running"
-                and progress.get("stop") is None and not mark_session_gone(store, key, adapter)):
-            _checkpoint(store, key, adapter)
-        quiesce_consumer(store, key, adapter)
+        for key in keys:
+            _before_its_stop(store, key, adapter)
+            _stop(store, key, adapter, bot=bool(record["consumers"][key]["intent"]["bot_binding"]))
     return store.load()
 
 
@@ -618,37 +1513,56 @@ def _initialize_database(store):
         raise UpdateError("initialized Plane schema changed")
 
 
-def _initialize_identities(store, rendered):
-    """A pending scan is re-observed, never blindly sent again after interruption."""
+def _initialize_identities(store, rendered, *, current=None):
+    """Register the new teams' names; after an interruption, register them again.
+
+    The only writer was this step, under the update lock with every recorder stopped, and it has
+    ended. The names alone don't prove that its scan finished (the rest of the team's entries come
+    after them), so it is sent whole again: the registry writes no second row for an unchanged entry.
+
+    ``current`` is the committed configuration an addition builds on: only the new teams are
+    registered, and every other team must keep exactly the identities it has."""
     from .resources import get_resources
-    from .operation_context import OperationContextError
-    from .activation_state import ActivationError
     from .plane.registry_emit import RegistryScanError
     from .plane.ids import ensure_host_uid
     record = store.load()
     progress = record["initialization"].get("registry")
     if progress is not None and progress.get("state") == "complete":
         return
-    package = get_resources(installation=store.installation)
-    if progress is None:
-        # Existing owner preparation may already own the host UID. The canonical
-        # minter validates/preserves it; this coordinator never creates IDs itself.
-        ensure_host_uid(store.root / "state")
-        record["initialization"]["registry"] = {"state": "pending"}
-        store.save(record)
-        try:
-            rows = scan_registry(rendered, package=package)
-        except RegistryScanError as exc:
-            record = store.load()
-            record["initialization"]["registry"]["summary"] = exc.summary
+    package = get_resources(installation=store.installation, limit=None)
+    # Existing owner preparation may already own the host UID. The canonical
+    # minter validates/preserves it; this coordinator never creates IDs itself.
+    ensure_host_uid(store.root / "state")
+    record["initialization"]["registry"] = {"state": "pending"}
+    try:
+        with undivided():
             store.save(record)
-            raise
+            if current is None:
+                rows = scan_registry(rendered, package=package)
+            else:
+                scan_registry(rendered, package=package, fleets=_added_fleets(record, rendered, current, package))
+    except RegistryScanError as exc:
+        record = store.load()
+        record["initialization"]["registry"]["summary"] = exc.summary
+        store.save(record)
+        raise
+    if current is None:
         identities = identity_bindings_from_registry(rendered, rows, package=package)
     else:
-        try:
-            identities = read_registry_identity_bindings(rendered, package=package)
-        except (ActivationError, OperationContextError) as exc:
-            raise UpdateError("initial registry scan remains unverified; original unknown scan is not resent") from exc
+        identities = read_registry_identity_bindings(rendered, package=package)
+    if current is not None and current["identities"] is not None:
+        kept = {name: item for name, item in identities["fleets"].items() if name in current["fleets"]}
+        if bot := added_bot(record):
+            team = kept[bot["fleet"]]
+            before = {name: uid for name, uid in team["bots"].items() if name != bot["name"]}
+            if "was" in bot:
+                # The approved new lead stands in the registry now, where the bot that worked alone stood.
+                if (team["manager"], team["manager_uid"]) != (bot["name"], team["bots"][bot["name"]]):
+                    raise UpdateError("the registered lead differs from the approved change")
+                team = {**team, "manager": bot["was"], "manager_uid": before.get(bot["was"])}
+            kept[bot["fleet"]] = {**team, "bots": before}
+        if {**identities, "fleets": kept} != current["identities"]:
+            raise UpdateError("registering the new names changed identities this computer already had")
     candidate = snapshot_from_plan(rendered, store.installation, record["target"], identities=identities,
                                    supervision=record["candidate_config"]["supervision"])
     # Identity capture alone may refine the prepared snapshot after schema creation.
@@ -712,13 +1626,21 @@ def _drop_mode_bits(top, mask):
                 os.close(fd)
 
 
+def _check_committed(store, record):
+    current = read_current_config(store.root, installation=store.installation, revision=record["target"])
+    if current != record["candidate_config"]:
+        raise UpdateError("committed configuration differs from update")
+    if "update_intent" in record:
+        rendered = read_rendered(store.root, record["config_fingerprint"])
+        verify_publication(rendered, store, applied=True)
+    return current
+
+
 def publish_operation(store):
     """Commit the effective snapshot before native restoration is admitted."""
     record = _operation(store, "environment", "publish", "commit", "restore")
     if record["phase"] == "restore":
-        current = read_current_config(store.root, installation=store.installation, revision=record["target"])
-        if current != record["candidate_config"]:
-            raise UpdateError("committed configuration differs from update")
+        _check_committed(store, record)
         return record
     if (not record["maintenance"] or not record["git_complete"]
             or not record["dependencies"].get("environment_complete")
@@ -734,6 +1656,19 @@ def publish_operation(store):
     if record.get('conversion_scope') is not None:
         assert_conversion_retired(store)
     rendered = read_rendered(store.root, record['config_fingerprint'])
+    typed = "update_intent" in record
+    if typed:
+        store.verify_dependencies()
+        _check_connectors(store, record, rendered)
+        current = read_current_config(store.root, installation=store.installation)
+        candidate = record["candidate_config"]
+        if snapshot_from_plan(rendered, store.installation, record["target"], identities=current["identities"],
+                              supervision=current["supervision"]) != candidate:
+            raise UpdateError("the update no longer matches its approved configuration")
+        if record["phase"] == "commit":
+            verify_publication(rendered, store, applied=True)
+        if current != candidate or record["phase"] != "commit":
+            _check_selection(record, rendered, current, candidate)
     if record['phase'] in {'environment', 'publish'}:
         record["phase"] = "publish"
         store.save(record)
@@ -750,19 +1685,35 @@ def publish_operation(store):
         complete_first_fleet_source(store.root)
         _initialize_identities(store, rendered)
         record = store.load()
-    elif record.get("addition_scope") is not None:
-        # The started computer's database exists: only the new team's identities are scanned.
+    elif record.get("addition_scope") is not None or added_bot(record) is not None:
+        # This computer's database exists: only the new names are registered.
         record.setdefault("initialization", {})
         store.save(record)
-        _initialize_identities(store, rendered)
+        current = None
+        if record["initialization"].get("registry", {}).get("state") != "complete":
+            current = read_current_config(store.root, installation=store.installation)
+            if current["fingerprint"] != record["previous_config"]:
+                raise UpdateError("effective configuration changed before the new names were registered")
+        _initialize_identities(store, rendered, current=current)
         record = store.load()
     interpreter = Path(record["host_interpreter"])
     restore_private_modes(store.installation)
     install_launcher(store.installation, interpreter=interpreter)
     install_updater(store.installation, interpreter=interpreter)
-    verify = (lambda: verify_authored_publication(rendered, store)) if record.get("mission_edit") else None
+
+    def verify():
+        if typed:
+            verify_publication(rendered, store, applied=True)
+        else:
+            verify_authored_publication(rendered, store)
+
+    edited = record.get("mission_edit") or added_bot(record)
     publish_current_config(record["candidate_config"], installation=store.installation,
-                           expected_previous=record["previous_config"], before_replace=verify)
+                           expected_previous=record["previous_config"], before_replace=verify if typed or edited else None)
+    if typed:
+        # An interrupted replace may already have committed the snapshot. The idempotent
+        # return skips before_replace, so prove the live generation before lifting the fence.
+        _check_committed(store, record)
     record = store.load()
     record.update(phase="restore", maintenance=False, config_committed=True)
     record_coverage(record, "committed")
@@ -770,45 +1721,349 @@ def publish_operation(store):
     return record
 
 
+def _asked_to_stop(store, key, package):
+    """Right before this update would start a bot again: a stop on record leaves it down. The
+    stop has begun then, so the every-minute job finishes it once the update is done."""
+    from . import stop_request
+    from .bot_stop import team_goes
+    if not stop_request.any_on_record(store.root):
+        return
+    record = store.load()
+    progress = record["consumers"][key]
+    row = progress["intent"]
+    if (not row["bot_binding"] or row["disposition"] != "running" or row.get("kind") == "added"
+            or progress.get("restore") not in (None, "files")):
+        return
+    label = row["bot_binding"][1]
+    try:
+        standing = stop_request.read_request(store.root, label)
+        if standing is None:
+            return
+        if standing.team and not standing.begun:
+            # A team that cannot be read cannot say that it runs on: its lead stays down, as asked.
+            context = _fleets(store.root, record, package).get(row["declaration"]["fleet"])
+            if (context is not None and team_goes(context) is None
+                    and stop_request.leave_team_stop(store.root, label, by="operator", asked_ns=standing.asked_ns)):
+                return
+        if stop_request.begin(store.root, label, request_id=standing.request_id, mode=standing.mode) is None:
+            return  # taken back meanwhile
+    except Exception as exc:  # never holds an update up: a stop still on record is carried out after it
+        print(f"stop-requests: a stop was not looked at ({type(exc).__name__})", file=sys.stderr, flush=True)
+        return
+    progress["stop_asked"] = True
+    store.save(record)
+
+
+def _restore_errors(record):
+    return {key: item["restore_error"] for key, item in record["consumers"].items() if "restore_error" in item}
+
+
+def _save_tried(store, record, key):
+    """Save what became of one unit, and that this run has tried it, which the stage's watch and the schedules go by.
+
+    In an update that is done, the list of what is down is saved with it. A `continue` that is cut off then leaves a
+    list that is true, and one that is cut off after it brought the last unit back leaves a finished update (#2737).
+    """
+    record["consumers"][key]["tried"] = this_run(record)
+    if record.get("phase") == "done":
+        record["health_errors"] = _restore_errors(record)
+    store.save(record)
+
+
+def _restore_one(store, key, adapter, current, progress, *, ask=False, asked=None):
+    """Put one unit back, and save what became of it.
+
+    With `ask`, a bot is only asked to start, and what the watch of that start has to know is returned: hand it in as
+    `asked` when the bot's turn comes. None is returned when it is settled already, because it failed or runs.
+    """
+    before, starting = asked or (progress, _epoch())
+    ready = None
+    try:
+        # A bot this update left paused stays a health error until it runs
+        # again or its stop is recorded, so every pass reads it again (#2699).
+        if progress.get("restore") != "done" or progress["intent"].get("preserved_mask"):
+            restore_consumer(store, key, adapter, current, **({"ask": True} if ask else {}))
+        now, proof = store.load()["consumers"][key], progress.get("checkpoint")
+        if ask and now.get("restore") != "done":
+            return before, starting
+        ready = _epoch()
+        # Of a bot left down this update resumed no session; one started since may have a new one.
+        resumed = now.get("outcome") != STARTED_SINCE and (not now.get("stop_asked") or (
+            proof is not None and proof.get("kind") != "native-session-v1"))
+        if proof is not None and resumed:
+            from .bot_operations import retire_planned_checkpoint
+            retire_planned_checkpoint(Path(progress["intent"]["bot_binding"][0]), proof)
+    except (OSError, ValueError, RuntimeError) as exc:
+        latest = store.load()
+        # What a person is told is made from these three, and never from the error's text (git_update.failed_words).
+        # The folder is left out: a path goes into no alert, so `own_account` only says that there is one.
+        seen = exc.seen if isinstance(exc, WaitsAtFirstUse) else None
+        latest["consumers"][key].update(restore_error=str(exc), no_token=isinstance(exc, NoTelegramToken),
+                                        first_use=seen and {"screen": seen.screen, "own_account": bool(seen.folder)},
+                                        service_back=service_is_back(adapter, latest["consumers"][key]))
+        _note_start(latest["consumers"][key], before, starting, ready)
+        _save_tried(store, latest, key)
+    else:
+        latest = store.load()
+        for said in ("restore_error", "no_token", "first_use", "service_back"):
+            latest["consumers"][key].pop(said, None)
+        _note_start(latest["consumers"][key], before, starting, ready)
+        if latest.get("phase") == "done" and _is_asked(latest, progress["intent"]):  # It has not answered yet.
+            latest["consumers"][key]["restore_error"] = _SILENT
+        _save_tried(store, latest, key)
+
+
+#: How long a service gets to answer after a first start. One that keeps stopping is down for 5 seconds each time.
+ANSWER_SECONDS = 15
+_SILENT = "it was started, but it does not answer"
+
+
+def _is_asked(record, row):
+    """Whether `_ask_first_services` asks this unit: the recorder or the owner service, added by a computer's own first
+    start on Linux. A start with a team and one on a Mac are left out: "Start again" doesn't remove those, and no update
+    goes past a health error."""
+    scope = record.get("initialization_scope")
+    return (scope is not None and not scope["manifests"] and row["manager"] == "Linux"
+            and row.get("kind") == "added" and row["enroll"] and row["enabled"] and (_recorder(row) or _owner(row)))
+
+
+def _not_asked_yet(store):
+    """Before a finished first start is tried again: what is asked counts as silent until all have answered, so that a
+    try that is cut off never reads as finished."""
+    record = store.load()
+    for item in record["consumers"].values():
+        if item.get("restore") == "done" and _is_asked(record, item["intent"]):
+            item["restore_error"] = _SILENT
+            item["tried"] = this_run(record)
+    record["health_errors"] = _restore_errors(record)
+    store.save(record)
+
+
+def _owner_answers(service):
+    from .commands.host_owner_setup import _ready
+    settings, path = service
+    if settings.get("origin"):
+        return _ready(path, settings["origin"])
+    try:  # It takes its address from Tailscale, and listens once it has one.
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            connection.settimeout(0.2)
+            connection.connect(str(path))
+            return True
+    except OSError:
+        return False
+
+
+def _ask_first_services(store, adapter, current):
+    """The end of a computer's own first start: do the recorder and the owner service answer?
+
+    The service manager calls a service started before it can answer, also one that ends right after and is started
+    again and again. One without an answer is a health error, and only its answer takes that back. An owner service
+    without an address in its settings waits for this computer's name on Tailscale before it listens. That is no
+    error while it keeps running.
+    """
+    from .plane.daemon import probe_daemon, socket_path
+    from .plane.owner_service import enrolled
+    record = store.load()
+    asked = {key: item["intent"] for key, item in record["consumers"].items()
+             if item.get("restore") == "done" and _is_asked(record, item["intent"])}
+    if not asked:
+        return
+    silent, wrong, service = set(asked), {}, None
+    for key in filter(lambda key: _owner(asked[key]), asked):
+        try:
+            service = enrolled(current, "Linux")
+            if service is None:
+                raise UpdateError("the committed configuration has no owner service")
+        except (OSError, ValueError, RuntimeError) as exc:
+            silent.remove(key)
+            wrong[key] = f"it was started, but its settings can't be read: {exc}"
+    waits = service is not None and not service[0].get("origin")
+    ran = stopped = down = False
+    deadline = time.monotonic() + ANSWER_SECONDS
+    while True:
+        for key in sorted(silent):
+            if _recorder(asked[key]):
+                answers = probe_daemon(socket_path(store.root))
+            else:
+                answers = _owner_answers(service)
+                if waits and not answers:
+                    down = added_is_down(adapter, asked[key])
+                    ran, stopped = ran or not down, stopped or ran and down
+            if answers:
+                silent.remove(key)
+        if not silent or time.monotonic() >= deadline:
+            break
+        time.sleep(0.25)
+    record = store.load()
+    for key, row in asked.items():
+        item = record["consumers"][key]
+        item["tried"] = this_run(record)
+        item.pop("restore_error", None)
+        if key in silent and (_recorder(row) or not waits or stopped or down):
+            item["restore_error"] = _SILENT
+        elif key in wrong:
+            item["restore_error"] = wrong[key]
+    if record["phase"] == "done":
+        record["health_errors"] = _restore_errors(record)
+    store.save(record)
+
+
+def _record_changed_teams(store, record, current):
+    """The update's last step: registry scans for the rows that it left behind.
+
+    A scan covers its team's own rows and those that other teams have too: the computer, the library, often a vault.
+    So the team with the most rows behind goes first, and another follows only for a row that no finished scan has
+    brought in.
+
+    The registry itself says what is behind, so nothing is remembered between two runs: an update that was cut
+    off and goes on finds a team it recorded up to date, and any other still behind. Nobody needs these rows to
+    work. So every service was tried before this step, and a scan that fails doesn't fail the update: `registry_scans`
+    on the record says why. (A new bot does need its row: `_initialize_identities` records it before it starts.)
+    """
+    from .resources import get_resources
+
+    def note(fleet, said):
+        record.setdefault("registry_scans", {})[fleet] = said
+        store.save(record)
+
+    @contextmanager
+    def kept(fleet):
+        try:
+            yield
+        except Exception as exc:
+            note(fleet, _reason(record, exc))
+
+    rendered = package = None
+    behind = {}
+    for fleet in sorted(current["fleets"]):
+        with kept(fleet):
+            rendered = rendered or read_rendered(store.root, record["config_fingerprint"])
+            package = package or get_resources(installation=store.installation, limit=None)
+            rows = registry_rows_behind(rendered, fleet, package=package)
+            if rows:
+                behind[fleet] = rows
+            elif rows is None:
+                note(fleet, "switched off")
+    brought_in, scanned = set(), []
+    for fleet in sorted(behind, key=lambda fleet: len(behind[fleet]), reverse=True):
+        if behind[fleet] <= brought_in:
+            continue
+        scanned.append(fleet)
+        with kept(fleet), undivided():  # cut in two, a scan can leave a removal that nothing confirms later
+            scan_registry(rendered, package=package, fleets=[fleet])
+            brought_in |= behind[fleet]
+            for each in scanned:  # also one whose own scan failed, once others have brought all its rows in
+                if behind[each] <= brought_in:
+                    note(each, "recorded")
+
+
+#: The bots' turn in the order of a restore: after every service, and before the timed jobs.
+_BOTS = 3
+
+
+def _finish(store, record, adapter):
+    """Save that the update is done. Then put the notice of a restart in, or take it away, as this computer's settings
+    said when the update was prepared.
+
+    Only once everything is back: a first start that left something down can be started over, which refuses every
+    unit that the start's record doesn't name. `host update continue` or the next update does it then. And only after
+    "done" is saved, so that no cut leaves the job beside an unfinished start. A cut in between leaves a finished
+    update without its change to the job, and the record says so.
+
+    No bot needs this job. So a failure doesn't fail the update: the record says why, and the next update tries
+    again."""
+    record["phase"], wanted = "done", record.get("restart_notice")
+    if wanted is None or record["health_errors"]:  # None: prepared by a version without it
+        store.save(record)
+        return
+    record["restart_notice"] = {**wanted, "job": "failed: the update was cut off before that"}
+    store.save(record)
+    from .update_job import set_restart_notice
+    try:
+        said = set_restart_notice(store.installation, adapter, Path(record["native_install_directory"]),
+                                  on=wanted["on"], preserve=record.get("update_intent") == "software")
+    except Exception as exc:  # noqa: BLE001 - named in the record
+        said = "failed: " + _reason(record, exc)
+    record["restart_notice"] = {**wanted, "job": said}
+    store.save(record)
+
+
+def _place(key, row):
+    """How long a bot's unit waits before it starts: a team's leads come first. The one that starts first is also the
+    first to be watched, so the times on the record are close to those at which each was back, unless one before it
+    doesn't come up."""
+    unit = row.get("candidate") or row.get("generated")
+    if not row["bot_binding"] or not unit:
+        return 0
+    try:
+        return boot_delay(key, base64.b64decode(unit["content"]["base64"]))
+    except (KeyError, ValueError, RuntimeError):
+        return 0  # its own turn says what is wrong with it
+
+
+def _ask_bots(store, adapter, current, keys):
+    """On Linux, ask for the start of every bot that is to run before the first one is waited for (`asks_first`).
+
+    Each unit waits its own few seconds before it starts, so they come up one shortly after the other, as after a
+    restart of the computer. One start after the other would add up all of these waits, and each bot's own time.
+
+    What an update that is cut off here has asked for stays "pending", so `continue` watches it and asks for the rest,
+    and for one that is neither up nor on its way by then (`ask_again`).
+    """
+    asked = {}
+    for key in keys:
+        ask_again(store, key, adapter)
+        if not asks_first(store.load()["consumers"][key]):
+            continue
+        with undivided():
+            _asked_to_stop(store, key, getattr(adapter, "package", None))
+            progress = store.load()["consumers"][key]
+            if asks_first(progress):
+                asked[key] = _restore_one(store, key, adapter, current, progress, ask=True)
+    return asked
+
+
 def restore_operation(store, adapter):
     """Record per-consumer health without revoking the committed cutover."""
     record = _operation(store, "restore", "done")
-    current = read_current_config(store.root, installation=store.installation, revision=record["target"])
-    if not record.get("config_committed") or current != record["candidate_config"]:
+    if not record.get("config_committed"):
         raise UpdateError("restore requires the exact committed configuration")
+    current = _check_committed(store, record)
     if record["phase"] == "done" and not record.get("health_errors"):
         return record
-    def order(key):
-        row = record["consumers"][key]["intent"]
-        return (4 if _schedule(row) else 3 if row["bot_binding"] else 0 if _recorder(row)
-                else 1 if _owner(row) else 2, key)
-    for key in sorted(record["consumers"], key=order):
-        progress = store.load()["consumers"][key]
-        if progress.get("restore") == "done" and not progress.get("restore_error"):
-            continue
-        try:
-            # A bot this update left paused stays a health error until it runs
-            # again or its stop is recorded, so every pass reads it again (#2699).
-            if progress.get("restore") != "done" or progress["intent"].get("preserved_mask"):
-                restore_consumer(store, key, adapter, current)
-            if progress.get("checkpoint") is not None:
-                from .bot_operations import retire_planned_checkpoint
-                retire_planned_checkpoint(Path(progress["intent"]["bot_binding"][0]), progress["checkpoint"])
-        except (OSError, ValueError, RuntimeError) as exc:
-            latest = store.load()
-            latest["consumers"][key]["restore_error"] = str(exc)
-            store.save(latest)
-        else:
-            latest = store.load()
-            latest["consumers"][key].pop("restore_error", None)
-            store.save(latest)
+    if record["phase"] == "done":
+        if record.get("update_intent"):
+            # Re-enter native admission checks before retrying a failed start.
+            record["phase"] = "restore"
+            store.save(record)
+        _not_asked_yet(store)
+    def turn(key):
+        return _restore_turn(record["consumers"][key]["intent"])
+    keys = sorted(record["consumers"], key=lambda key: (turn(key), _place(key, record["consumers"][key]["intent"]), key))
+    for which, keys in groupby(keys, key=turn):
+        keys = list(keys)
+        asked = _ask_bots(store, adapter, current, keys) if which == _BOTS else {}
+        for key in keys:
+            progress = store.load()["consumers"][key]
+            if progress.get("restore") == "done" and not progress.get("restore_error"):
+                continue
+            if progress.get("restore") == "done" and _is_asked(record, progress["intent"]):
+                continue  # below
+            if key in asked and asked[key] is None:
+                continue  # settled when it was asked for
+            with undivided():
+                _asked_to_stop(store, key, getattr(adapter, "package", None))
+                _restore_one(store, key, adapter, current, progress, asked=asked.get(key))
+    _ask_first_services(store, adapter, current)
     record = store.load()
-    record["health_errors"] = {key: item["restore_error"] for key, item in record["consumers"].items()
-                               if "restore_error" in item}
+    record["health_errors"] = _restore_errors(record)
     if not record.get("restarted_notified"):
         # Once per update, before "done", so a crash here repeats only this step.
         _resume_restarted(store, record, getattr(adapter, "package", None))
         record["restarted_notified"] = True
-    record["phase"] = "done"
-    store.save(record)
+        store.save(record)  # the step below can be cut off as well, and they are told once
+    _record_changed_teams(store, record, current)
+    if record.get("update_intent"):
+        _check_committed(store, record)
+    _finish(store, record, adapter)
     return record

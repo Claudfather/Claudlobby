@@ -212,6 +212,18 @@ svc_start_cause_note() {
     return 0
 }
 
+# svc_bot_start_loop <unit>: one word for this unit's start, for the Python readers (host doctor). It is
+# service_is_crash_looping's (lib-common.sh), and `overdue` where that says `starting` and
+# service_is_starting no longer does: a start past its time. The watchdogs ask both. Reads only.
+svc_bot_start_loop() (
+    . "$_SUPERVISOR_LIB_DIR/lib-common.sh" || return 3
+    service_is_crash_looping "$1" || true
+    if [ "$CRASH_LOOP_VERDICT" = starting ] && ! service_is_starting "$1"; then
+        CRASH_LOOP_VERDICT=overdue
+    fi
+    printf '%s\n' "$CRASH_LOOP_VERDICT"
+)
+
 # The note itself, in a subshell that loads lib-common.sh (a no-op where it is
 # already loaded). Every refusal is said here and returns 0, so a nonzero rc
 # means the load itself failed: lib-common.sh exits when it cannot start.
@@ -287,17 +299,20 @@ svc_host_job_run_exact() {
 # Fixed independent updater only. The Python owner verifies exact installed
 # bytes and native overrides first. Neither verb enables, replaces or bounces
 # a service; the updater must live outside the owner service process group.
+# With "restart" as $3 it is the installation's other fixed job, the notice of
+# a restart during an update: neither name ever passes for the other.
 _svc_update_job_exact() {
-    local file="$1" target="$2" label="${2##*/}"
+    local file="$1" target="$2" label="${2##*/}" own='^com\.claudlobby\.update\.[0-9a-f]{16}'
+    [ "${3:-}" != restart ] || own='^com\.claudlobby\.update\.restart\.[0-9a-f]{16}'
     case "$file" in /*) ;; *) return 3 ;; esac
     [ -f "$file" ] && [ ! -L "$file" ] || return 3
     case "$_OS" in
         Linux)
-            [[ "$target" =~ ^com\.claudlobby\.update\.[0-9a-f]{16}\.service$ ]] || return 3
+            [[ "$target" =~ $own\.service$ ]] || return 3
             [ "${file##*/}" = "$target" ] || return 3
             ;;
         Darwin)
-            [[ "$label" =~ ^com\.claudlobby\.update\.[0-9a-f]{16}$ ]] || return 3
+            [[ "$label" =~ $own$ ]] || return 3
             [ "${file##*/}" = "$label.plist" ] || return 3
             _svc_inventory_domain "${target%/*}" || return 3
             ;;
@@ -310,7 +325,7 @@ _svc_update_job_exact() {
 svc_update_job_exec() {
     local file="$1" target="$2" object
     [ "$_OS" = Linux ] || return 3
-    _svc_update_job_exact "$file" "$target" || return 3
+    _svc_update_job_exact "$file" "$target" || _svc_update_job_exact "$file" "$target" restart || return 3
     object="/org/freedesktop/systemd1/unit/${target//./_2e}"
     busctl --user --json=short --auto-start=no --allow-interactive-authorization=no --timeout=20 \
         get-property org.freedesktop.systemd1 "$object" org.freedesktop.systemd1.Service ExecStart
@@ -347,6 +362,41 @@ svc_update_job_enroll_exact() {
             printf 'enrolled\n'
             ;;
     esac
+}
+
+# The notice of a restart: the end of an update puts it in or takes it away. It
+# starts with the computer, so the first verb starts nothing on Linux; launchd
+# runs a job it takes in once, and that run finds no restart. The second one
+# removes the installed file, whose exact bytes the Python owner has checked.
+svc_restart_notice_enable_exact() {
+    local file="$1" target="$2"
+    _svc_update_job_exact "$file" "$target" restart || return 3
+    case "$_OS" in
+        Linux)
+            systemctl --user daemon-reload || return $?
+            systemctl --user enable "$target" >&2 || return $?
+            ;;
+        Darwin)
+            _svc_activation_read "$file" "$target" || return 3
+            [ "$SVC_ACT_LOAD" = loaded ] || launchctl bootstrap "${target%/*}" "$file" || return $?
+            ;;
+    esac
+    printf 'enabled\n'
+}
+
+svc_restart_notice_remove_exact() {
+    local file="$1" target="$2"
+    _svc_update_job_exact "$file" "$target" restart || return 3
+    case "$_OS" in
+        Linux) systemctl --user disable --now "$target" >&2 || return $? ;;
+        Darwin)
+            _svc_activation_read "$file" "$target" || return 3
+            [ "$SVC_ACT_LOAD" != loaded ] || launchctl bootout "$target" || return $?
+            ;;
+    esac
+    rm -f -- "$file" || return $?
+    [ "$_OS" != Linux ] || systemctl --user daemon-reload || return $?
+    printf 'removed\n'
 }
 
 svc_update_job_run_exact() {
@@ -452,10 +502,11 @@ svc_disenroll() {
 # saved installed placement and target from the active activation journal after
 # checking the complete native inventory. These verbs never discover a label
 # from mutable bot.conf and never remove a differently owned definition.
-# SOURCE INSTALLED TARGET [BOT_DIR CAUSE]: the call that starts the unit notes
-# CAUSE for its start-bot.sh (_svc_noted_start).
+# SOURCE INSTALLED TARGET [BOT_DIR CAUSE [ask]]: the call that starts the unit notes
+# CAUSE for its start-bot.sh (_svc_noted_start). With "ask", on Linux, systemd takes
+# the start and answers at once: the unit may still wait out its delay.
 svc_bot_enroll_exact() {
-    local source="$1" installed="$2" target="$3" bot_dir="${4:-}" cause="${5:-}" state
+    local source="$1" installed="$2" target="$3" bot_dir="${4:-}" cause="${5:-}" ask="${6:-}" state
     case "$source" in /*) ;; *) return 3 ;; esac
     case "$installed" in /*) ;; *) return 3 ;; esac
     [ "${source##*/}" = "${installed##*/}" ] || return 3
@@ -478,14 +529,14 @@ svc_bot_enroll_exact() {
     case "$_OS:$state" in
         Linux:*' loaded active')
             systemctl --user enable "$target" || return $?
-            _svc_noted_start "$bot_dir" "$cause" systemctl --user restart "$target" || return $?
+            _svc_noted_start "$bot_dir" "$cause" systemctl --user restart ${ask:+--no-block} "$target" || return $?
             ;;
         Linux:*' loaded inactive')
-            _svc_noted_start "$bot_dir" "$cause" systemctl --user enable --now "$target" || return $?
+            _svc_noted_start "$bot_dir" "$cause" systemctl --user enable --now ${ask:+--no-block} "$target" || return $?
             ;;
         Linux:*' loaded failed')
             systemctl --user reset-failed "$target" || return $?
-            _svc_noted_start "$bot_dir" "$cause" systemctl --user enable --now "$target" || return $?
+            _svc_noted_start "$bot_dir" "$cause" systemctl --user enable --now ${ask:+--no-block} "$target" || return $?
             ;;
         Darwin:'unchanged unloaded inactive')
             _svc_noted_start "$bot_dir" "$cause" launchctl bootstrap "${target%/*}" "$installed" || return $? ;;
@@ -501,6 +552,53 @@ _svc_bot_definition_matches() {
     [ -d "${installed%/*}" ] && [ ! -L "${installed%/*}" ] || return 3
     [ -f "$source" ] && [ ! -L "$source" ] || return 3
     [ -f "$installed" ] && [ ! -L "$installed" ] && cmp -s "$source" "$installed" || return 3
+}
+
+# End the bot's private tmux server if its socket is there: BOT_DIR SOCKET TMPDIR.
+_svc_bot_stop_private_server() {
+    [ ! -S "$3/tmux-$(id -u)/$2" ] || svc_activation_stop_private_server "$1" "$2" "$3" retired || return 3
+}
+
+# FILE TARGET GROUP BOT_DIR SOCKET TMPDIR: after its stop a unit must read
+# inactive before its file is removed. systemd keeps a failed unit even without
+# its file, so that no later start or stop accepts it: reset a failed one here.
+# A stop in the start delay leaves one, and so does a unit that had failed
+# before the stop. No ExecStop runs for that one, so its session can still be
+# running: end its tmux server first. All of it gets 10 s to settle, well inside
+# the 30 s that the caller gives the whole stop. What is still left then, or
+# cannot be read, refuses on stdout and keeps the file, so that the stop can be
+# run again. With no stop on record, as in bot start --fresh, keepalive starts a
+# bot that has its file and no session, so a unit can read activating here.
+_svc_bot_settle_stopped() {
+    local file="$1" target="$2" known="$3" settle=10 deadline ended="" pids why
+    shift 3
+    deadline=$((SECONDS + settle + 1))
+    while :; do
+        why=""
+        if ! _svc_activation_read "$file" "$target"; then
+            why='its state cannot be read'
+        elif [ "$SVC_ACT_ACTIVE" = inactive ]; then
+            return 0
+        elif [ "$SVC_ACT_ACTIVE" != failed ]; then
+            why="it reads $SVC_ACT_ACTIVE"
+        elif [ -z "$ended" ] && ! { _svc_bot_stop_private_server "$@" && ended=1; }; then
+            why='its tmux server cannot be ended'
+        elif ! pids=$(_svc_stopped_members "$known"); then
+            why='its processes cannot be read'
+        else
+            pids=$(printf '%s\n' "$SVC_ACT_MAIN_PID" "$SVC_ACT_CONTROL_PID" "$pids" \
+                | awk '$1 > 0 && !seen[$1]++ { printf "%s%s", sep, $1; sep = " " }')
+            [ -z "$pids" ] || why="it still has processes: $pids"
+        fi
+        [ -n "$why" ] || break
+        [ "$SECONDS" -lt "$deadline" ] || {
+            printf 'refused: %s was stopped, but %s s later %s; its unit file is kept\n' \
+                "$target" "$settle" "$why"
+            return 3
+        }
+        sleep 0.25
+    done
+    systemctl --user reset-failed "$target"
 }
 
 svc_bot_disenroll_exact() {
@@ -536,9 +634,7 @@ svc_bot_disenroll_exact() {
             fi
             printf 'effect-attempted\n'
             systemctl --user disable --now "$target" || return $?
-            if [ "${state##* }" = failed ]; then
-                systemctl --user reset-failed "$target" || return $?
-            fi
+            _svc_bot_settle_stopped "$installed" "$target" "$SVC_ACT_GROUP" "$bot_dir" "$socket" "$tmpdir" || return $?
             rm -f "$installed" "$link" || return $?
             systemctl --user daemon-reload || return $?
             ;;
@@ -558,9 +654,7 @@ svc_bot_disenroll_exact() {
     # text for this socket is a stale file from a clean exit. A live matching
     # server is still stopped; any other answer refuses. The caller's
     # quiescence check then probes the socket independently.
-    if [ -S "$tmpdir/tmux-$(id -u)/$socket" ]; then
-        svc_activation_stop_private_server "$bot_dir" "$socket" "$tmpdir" retired || return 3
-    fi
+    _svc_bot_stop_private_server "$bot_dir" "$socket" "$tmpdir" || return 3
     rm -f "$bot_dir/.tmux-env" || return $?
 }
 
@@ -617,6 +711,197 @@ svc_bot_session_observe() (
     case "$state" in up|no_handle|no_token) printf 'ready\n' ;; *) printf 'unknown\n' ;; esac
 )
 
+# svc_bot_first_use <bot_dir> <tmpdir>
+# bot_first_use's line for a bot that runs, nothing for a window that shows none of
+# the screens. claudlobby/first_use.py asks, and only of a launch whose session has not
+# reported its start.
+svc_bot_first_use() (
+    case "$1:$2" in /*:/*) ;; *) return 3 ;; esac
+    export TMUX_TMPDIR="$2"
+    . "$_SUPERVISOR_LIB_DIR/lib-common.sh" || return 3
+    bot_first_use "$1" || return 0
+)
+
+# svc_bot_fresh_handoff <bot_dir> <handoff file>
+# What a start of this bot would do with that handoff in a fresh session:
+# fresh_handoff_verdict's word and the handoff's age in seconds, tab between.
+# By the bot's own settings, read as start-bot.sh reads them: bot.conf, then the
+# .env files. bot.conf keeps a value that is there already, so the caller's are
+# put aside: a manager's session carries its own.
+svc_bot_fresh_handoff() (
+    case "$1:$2" in /*:/*) ;; *) return 3 ;; esac
+    unset RESUME_MAX_AGE_S SESSION_RESUME_COMMAND CLAUDE_CONFIG_DIR CLAUDE_CODE_PLUGIN_DIRS
+    . "$_SUPERVISOR_LIB_DIR/lib-common.sh" || return 3
+    BOT_DIR="$1"
+    load_bot_conf "$1" >/dev/null || return 3
+    source_env_tiered 2>/dev/null || true
+    fresh_handoff_verdict "$2" "$1"
+    printf '%s\t%s\n' "$_FRESH_HANDOFF" "$_FRESH_HANDOFF_AGE"
+)
+
+# svc_refused <bot_dir>
+# Has Claude refused this bot's sign-in, with no tool call since? A tool call
+# means Claude answered (claudlobby/claude_signin.py reads the record the same way).
+svc_refused() {
+    [ -f "$1/data/.signed-out" ] && [ ! "$1/data/.last-tool-call" -nt "$1/data/.signed-out" ]
+}
+
+# What Claude Code counts under the box while a command or a helper runs in the
+# background ("1 shell", "2 background tasks").
+_SVC_BACKGROUND_RE='(^|[^0-9])[0-9]+ ((background )?(shell|agent|task|monitor|command)s?|[a-z]+ still running)([^a-z]|$)'
+
+# _svc_counts_background <text under the box>
+# Does Claude Code count work of this session there? The item with the left arrow
+# ("← 1 agent") is no such work: it counts the background sessions of the whole login
+# that wait for their person, so every bot shows it, for as long as they wait.
+_svc_counts_background() {
+    local under="$1"
+    if [[ "$under" =~ '← '[0-9]+' agent's? ]]; then under=${under/"${BASH_REMATCH[0]}"/}; fi
+    [[ "$under" =~ $_SVC_BACKGROUND_RE ]]
+}
+
+# svc_refused_box_empty <bot_dir> <pane_text>
+# Is a bot Claude refused at an empty box, with nothing running? Its box holds a
+# hint ("Once fixed, send a message"), not the bare prompt pane_is_idle looks
+# for, so this asks for more: the refusal on record, the turn hooks' word that
+# the last turn ended and none is open, and a screen with no running turn, menu,
+# typed or queued text, and no background work, which Claude Code counts under
+# the box ("1 shell"). The box must be that one line, with its bottom rule right
+# under it: a draft can start with an empty line. The prompt itself is looked for last and the same way as
+# the rest, so a look that cannot be made reads as not idle. Reads lib-common.sh's
+# pane helpers, so load that first.
+svc_refused_box_empty() {
+    local data="$1/data" text="$2" region
+    svc_refused "$1" && [ -f "$data/.turn-ended" ] && [ ! -e "$data/.turn-open" ] || return 1
+    _pane_utf8_locale || return 1
+    local -x LC_ALL="$_PANE_UTF8_LOCALE"
+    region=$(pane_input_region "$text")
+    [ -n "$region" ] || return 1
+    if pane_is_busy "$text" || pane_is_menu "$text" || pane_is_held "$text" || pane_box_end_held "$text"; then return 1; fi
+    if [[ "$text" == *'Press up to edit queued messages'* ]] || _svc_counts_background "$region" \
+        || [[ "$region" =~ '· '[0-9]+' '[a-z] ]]; then
+        return 1
+    fi
+    grep -qE '^[[:space:]]*─' <<<"$(trap - ERR; sed -n 2p <<<"$region")" || return 1
+    grep -qE '^[[:space:]]*(❯|>)' <<<"$region"
+}
+
+# svc_stop_look <bot_dir> <label> <tmpdir>
+# The look a stop takes before it stops a bot that may be in the middle of a step
+# (claudlobby/bot_stop.py). Prints `none` when nothing is running, or the one thing
+# the stop waits for: step, queued_message, background_command (then a tab and the
+# program's name, when one is known), compaction, unsent_message, unreadable_screen.
+#
+# The turn marks decide, and the screen can only add a reason to wait: a hint in the
+# box, a menu, a refused sign-in and a usage limit are all bots doing nothing, and a
+# stop that insisted on an idle screen would wait on them for ever. A session that is
+# gone runs nothing, whatever its marks say.
+#
+# The stop is on record before this runs, and every Claudlobby sender checks for it
+# under the pane's send lock (lib-common.sh), so once this has held that lock, no
+# message of ours can start a turn behind it.
+svc_stop_look() (
+    local bot_dir="$1" expected="$2" tmpdir="$3" session said ended settle wait out rc=0
+    case "$bot_dir:$tmpdir" in /*:/*) ;; *) return 3 ;; esac
+    case "$expected" in ''|*[!a-zA-Z0-9_.-]*) return 3 ;; esac
+    export TMUX_TMPDIR="$tmpdir"
+    . "$_SUPERVISOR_LIB_DIR/lib-common.sh" || return 3
+    [ "$(tmux_socket_for_bot "$bot_dir")" = "$expected" ] || return 3
+    session=$(tmux_session_name "$bot_dir") || return 3
+    if ! said=$(bot_tmux "$expected" has-session -t "=$session" 2>&1); then
+        case "$said" in
+            *'no server running'*|*"can't find session"*|*'No such file or directory'*) printf 'none\n' ;;
+            *) printf 'unreadable_screen\n' ;;
+        esac
+        return 0
+    fi
+    # Between a turn's end and the start of one queued behind it there can be a moment
+    # with no mark: let it pass, as compact_tick does. A bot that never had a turn, or
+    # whose mark is in the future, waits for nothing.
+    settle="${COMPACT_TURN_SETTLE_S:-10}"
+    case "$settle" in ''|*[!0-9]*) settle=10 ;; esac
+    settle=$((10#$settle))
+    ended=$(stat_mtime "$bot_dir/data/.turn-ended" 2>/dev/null) || ended=0
+    wait=$(( ended + settle - $(date +%s) ))
+    if [ "$wait" -gt 0 ] && [ "$wait" -le "$settle" ] && [ ! -e "$bot_dir/data/.turn-open" ]; then
+        sleep "$wait"
+    fi
+    out=$(_pane_with_send_lock look 5 "$expected" "$session" _svc_stop_look_locked "$bot_dir" "$expected" "$session") || rc=$?
+    case "$rc" in
+        0) printf '%s\n' "$out" ;;
+        75) printf 'unsent_message\n' ;; # a sender is typing into the box now
+        *) return 3 ;;
+    esac
+)
+
+_svc_stop_look_locked() {
+    local bot_dir="$1" socket="$2" session="$3" frame region fleet pid
+    fleet=$(bot_conf_get "$bot_dir" FLEET_NAME "${FLEET_NAME:-}")
+    if compaction_lease_left "$fleet" "$session" >/dev/null 2>&1; then printf 'compaction'; return 0; fi
+    if [ -e "$bot_dir/data/.turn-open" ]; then printf 'step'; return 0; fi
+    frame=$(pane_capture "$socket" "=$session:" 2>/dev/null) || frame=""
+    if [ -z "${frame//[[:space:]]/}" ]; then printf 'unreadable_screen'; return 0; fi
+    if LC_ALL=C grep -qE $'^([\xc2-\xdf][\x80-\xbf]|[\xe0-\xef][\x80-\xbf]{2}|[\xf0-\xf4][\x80-\xbf]{3}) +Compacting conversation' <<<"$frame"; then
+        printf 'compaction'; return 0
+    fi
+    # The second test is an activity line of several words, as a task's own name gives
+    # it, told from an answer by its elapsed time.
+    if pane_is_busy "$frame" || LC_ALL=C grep -qE $'^[\xc2-\xf4][\x80-\xbf]+ +[^ ].*\xe2\x80\xa6 \\((running |[0-9]+[hms])' <<<"$frame"; then
+        printf 'step'; return 0
+    fi
+    region=$(pane_input_region "$frame")
+    case "${region%%$'\n'*}" in
+        *'Press up to edit queued messages'*) printf 'queued_message'; return 0 ;;
+    esac
+    if pane_is_held "$frame" || pane_box_end_held "$frame"; then printf 'unsent_message'; return 0; fi
+    # Under the box only: a hint in it may count tasks too.
+    case "$region" in *$'\n'*) region="${region#*$'\n'}" ;; *) region="" ;; esac
+    if _svc_counts_background "$region"; then
+        pid=$(bot_tmux "$socket" list-panes -t "=$session:" -F '#{pane_pid}' 2>/dev/null) || pid=""
+        printf 'background_command\t%s' "$(svc_background_name "$pid")"
+        return 0
+    fi
+    printf 'none'
+}
+
+# svc_background_name <pane_pid>
+# The name of the program a bot left running in the background, or nothing when that
+# is not one name.
+svc_background_name() {
+    svc_background_command "$1" || true
+}
+
+# svc_background_command <pane_pid>
+# Does a command that Claude Code started still run in this session? 0 when one does,
+# with the name of its program, or with nothing when that is not one name; 1 when none
+# does; 2 when the processes cannot be read. Claude Code runs a command in a shell that
+# loads its own snapshot file; the program is that shell's child. Only the name is
+# printed, never the arguments, which can hold a secret: some programs put them in
+# their title, so it is the first word. A path with a space in it may be a folder name
+# or a path and its arguments: nobody can tell, so that program has no name.
+svc_background_command() {
+    case "$1" in ''|*[!0-9]*) return 2 ;; esac
+    { ps -axwwo pid=,ppid=,args= && echo '--' && ps -axo pid=,comm= && echo '=='; } 2>/dev/null | LC_ALL=C awk -v root="$1" '
+        function below(at) {
+            for (; at in up && at != root && at > 1; at = up[at]) ;
+            return at == root
+        }
+        $0 == "--" { names = 1; next }
+        $0 == "==" { whole = 1; next }
+        !names { up[$1] = $2; if (index($0, "/shell-snapshots/")) shell[$1] = 1; next }
+        { pid = $1; sub(/^ *[0-9]+ +/, ""); sub(/ +$/, ""); if (/^\/.* /) $0 = ""; sub(/ .*/, ""); sub(/^.*\//, ""); name[pid] = $0 }
+        END {
+            if (!whole) exit 2
+            for (pid in shell) if (below(pid)) runs = 1
+            for (pid in up) {
+                if (!(up[pid] in shell) || pid in shell) continue
+                if (below(pid) && name[pid] ~ /^[A-Za-z0-9._+-]+$/ && length(name[pid]) <= 64 && !seen[name[pid]]++) { n++; one = name[pid] }
+            }
+            if (n == 1) printf "%s", one
+            exit !runs
+        }'
+}
+
 # Exact native-session generation; hooks additionally prove their nearest
 # Claude ancestor is this pane, so headless/subagent hooks cannot replace it.
 svc_bot_native_session() (
@@ -633,10 +918,10 @@ svc_bot_native_session() (
         actual=$("$_SUPERVISOR_LIB_DIR/claude-session-pid.sh" --from "$caller") || return 3
         [ "$actual" = "$pane" ] || return 3
     fi
-    text=$(bot_tmux "$expected" capture-pane -t "$session" -p -S -80) || return 3
+    text=$(pane_capture "$expected" "$session" -S -80) || return 3
     region=$(pane_input_region "$text")
     if [ -n "$region" ] && ! pane_is_busy "$text" && ! pane_is_menu "$text" \
-            && pane_is_idle "$text" && ! pane_is_held "$text" \
+            && { pane_is_idle "$text" || svc_refused_box_empty "$bot_dir" "$text"; } && ! pane_is_held "$text" \
             && [[ "$text" != *'Press up to edit queued messages'* ]]; then
         idle=idle
     fi
@@ -758,6 +1043,37 @@ svc_activation_clear_runtime_mask() {
     fi
     _svc_activation_read "$file" "$target" || return 3
     [ "$SVC_ACT_FILE_STATE $SVC_ACT_LOAD" = "$SVC_ACT_OLD_FILE $SVC_ACT_OLD_LOAD" ]
+}
+
+# svc_activation_retire FILE TARGET: end the pause of a unit whose definition the
+# caller has removed for good, and prove that nothing is left of it. On Linux it
+# removes only this user's exact runtime mask for TARGET; a restart may have
+# taken that already. It also clears what systemd keeps of a last run that failed,
+# once no process is left. It never starts or stops anything.
+svc_activation_retire() {
+    local file="$1" target="$2" link
+    [ ! -e "$file" ] && [ ! -L "$file" ] || { _svc_activation_unknown "$target still has a definition"; return 3; }
+    case "$_OS" in
+        Linux)
+            _svc_activation_linux_target "$file" "$target" || return 3
+            link="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/systemd/user/$target"
+            if [ -e "$link" ] || [ -L "$link" ]; then
+                _svc_activation_runtime_mask "$link" "$target" || { _svc_activation_unknown "$target runtime node is not a mask"; return 3; }
+                systemctl --user unmask --runtime "$target" || return $?
+            fi
+            systemctl --user daemon-reload || return $?
+            _svc_activation_read "$file" "$target" || return 3
+            # systemd keeps a failed unit after its file is gone until this command clears it.
+            if [ "$SVC_ACT_LOAD:$SVC_ACT_ACTIVE:${SVC_ACT_MAIN_PID:-0}:${SVC_ACT_CONTROL_PID:-0}:$SVC_ACT_GROUP" = not-found:failed:0:0: ]; then
+                systemctl --user reset-failed "$target" || return $?
+            fi
+            ;;
+    esac
+    _svc_activation_read "$file" "$target" || return 3
+    case "$_OS:$SVC_ACT_LOAD:$SVC_ACT_ACTIVE" in
+        Linux:not-found:inactive|Darwin:unloaded:inactive) return 0 ;;
+    esac
+    _svc_activation_unknown "$target is still there"
 }
 
 # The names a Linux activation read asks the manager about; anything else
@@ -909,7 +1225,7 @@ svc_activation_stop_private_server() (
     . "$_SUPERVISOR_LIB_DIR/lib-common.sh" || return 3
     [ "$(tmux_socket_for_bot "$bot_dir")" = "$expected" ] || return 3
     session=$(tmux_session_name "$bot_dir") || return 3
-    if ! sessions=$(LC_ALL=C bot_tmux "$expected" list-sessions -F '#{session_name}' 2>&1); then
+    if ! sessions=$(trap - ERR; LC_ALL=C bot_tmux "$expected" list-sessions -F '#{session_name}' 2>&1); then
         # Diagnostics classify the exact endpoint; they do not prove absence.
         # A full live-server backlog can also print no-server text.
         case "$absent" in retired|retired-purge) ;; *) return 3 ;; esac
@@ -926,7 +1242,7 @@ svc_activation_stop_private_server() (
                 # Same named-socket proof as activation quiescence: lstat must
                 # prove absence, or an owned socket must refuse a bounded
                 # connection. Never unlink it or infer a host-wide quiet state.
-                "${CLAUDLOBBY_NATIVE_PYTHON-python3}" - "$tmpdir/tmux-$(id -u)/$expected" <<'PY'
+                "${CLAUDLOBBY_NATIVE_PYTHON-python3}" -I -B - "$tmpdir/tmux-$(id -u)/$expected" <<'PY'
 import os
 import socket
 import stat
@@ -1186,14 +1502,9 @@ svc_activation_pause() {
                         && [ "$SVC_ACT_LOAD:$SVC_ACT_ACTIVE:$SVC_ACT_MAIN_PID:$SVC_ACT_CONTROL_PID" = masked:failed:0:0 ]; then
                     printf 'activation parking: %s raw state masked failed MainPID=0 ControlPID=0\n' "$target" >&2
                     if [ "$owner" = bot-owned ]; then
-                        # Retain the pre-stop group even after systemd collects
-                        # it. Unknown or remaining children cannot be reset.
-                        [ -z "$SVC_ACT_GROUP" ] || [ -z "$bot_group" ] || [ "$bot_group" = "$SVC_ACT_GROUP" ] || return 3
-                        [ -n "$bot_group" ] || bot_group="$SVC_ACT_GROUP"
-                        if [ -n "$bot_group" ]; then
-                            members=$(_svc_cgroup_members "$bot_group") || return 3
-                            [ -z "$members" ] || { _svc_activation_unknown "$target failed unit has remaining cgroup members"; return 3; }
-                        fi
+                        # Unknown or remaining children cannot be reset.
+                        members=$(_svc_stopped_members "$bot_group") || return 3
+                        [ -z "$members" ] || { _svc_activation_unknown "$target failed unit has remaining cgroup members"; return 3; }
                     fi
                     systemctl --user reset-failed "$target" || return $?
                     reset=1
@@ -1222,10 +1533,11 @@ svc_activation_pause() {
     case "$_OS:$SVC_ACT_LOAD" in Linux:masked|Darwin:unloaded) return 0 ;; *) return 3 ;; esac
 }
 
-# FILE TARGET SAVED [BOT_DIR CAUSE]: the call that starts a bot's unit notes
-# CAUSE for its start-bot.sh (_svc_noted_start).
+# FILE TARGET SAVED [BOT_DIR CAUSE [ask]]: the call that starts a bot's unit notes
+# CAUSE for its start-bot.sh (_svc_noted_start). With `ask`, Linux is asked for
+# that start and it is not waited for: the unit's boot delay goes by meanwhile.
 svc_activation_resume() {
-    local file="$1" target="$2" saved="$3" bot_dir="${4:-}" cause="${5:-}"
+    local file="$1" target="$2" saved="$3" bot_dir="${4:-}" cause="${5:-}" ask="${6:-}"
     [ -f "$file" ] || { _svc_activation_unknown "restore installed file before resume: $file"; return 3; }
     _svc_activation_saved "$saved" || return 3
     _svc_activation_read "$file" "$target" || return 3
@@ -1237,7 +1549,7 @@ svc_activation_resume() {
             _svc_activation_read "$file" "$target" || return 3
             [ "$SVC_ACT_FILE_STATE $SVC_ACT_LOAD" = "$SVC_ACT_OLD_FILE $SVC_ACT_OLD_LOAD" ] || return 3
             if [ "$SVC_ACT_OLD_ACTIVE" = active ]; then
-                _svc_noted_start "$bot_dir" "$cause" systemctl --user start "$target" || return $?
+                _svc_noted_start "$bot_dir" "$cause" systemctl --user start ${ask:+--no-block} "$target" || return $?
             fi
             ;;
         Darwin)
@@ -1248,6 +1560,8 @@ svc_activation_resume() {
     esac
     _svc_activation_read "$file" "$target" || return 3
     [ "$SVC_ACT_LOAD" = "$SVC_ACT_OLD_LOAD" ] || return 3
+    # Nothing can be said yet of a start that was only asked for.
+    [ -z "$ask" ] || return 0
     # Restoring a launchd definition also restores its normal launch policy;
     # the activation owner sequences those starts and owns readiness checks.
     [ "$_OS" = Darwin ] || [ "$SVC_ACT_ACTIVE" = "$SVC_ACT_OLD_ACTIVE" ]
@@ -1256,10 +1570,10 @@ svc_activation_resume() {
 # Exact candidate start after the publication owner verified bytes and quiet
 # ownership. The coordinator holds EX and arms the release-bound unit grant.
 # No enable/install/discovery: timers are started by their exact .timer target.
-# FILE TARGET [BOT_DIR CAUSE]: the call that starts a bot's unit notes CAUSE
-# for its start-bot.sh (_svc_noted_start).
+# FILE TARGET [BOT_DIR CAUSE [ask]]: the call that starts a bot's unit notes CAUSE
+# for its start-bot.sh (_svc_noted_start). `ask` is svc_activation_resume's.
 svc_activation_start() {
-    local file="$1" target="$2" bot_dir="${3:-}" cause="${4:-}"
+    local file="$1" target="$2" bot_dir="${3:-}" cause="${4:-}" ask="${5:-}"
     [ -f "$file" ] || { _svc_activation_unknown "missing candidate: $file"; return 3; }
     case "$_OS" in
         Linux)
@@ -1282,7 +1596,7 @@ svc_activation_start() {
             }
             _svc_activation_read "$file" "$target" || return 3
             [ "$SVC_ACT_LOAD $SVC_ACT_ACTIVE" = 'loaded inactive' ] || return 3
-            _svc_noted_start "$bot_dir" "$cause" systemctl --user start "$target" || return $?
+            _svc_noted_start "$bot_dir" "$cause" systemctl --user start ${ask:+--no-block} "$target" || return $?
             ;;
         Darwin)
             _svc_activation_read "$file" "$target" || return 3
@@ -1320,6 +1634,16 @@ EOF
         return 0
     fi
     [ ! -e "$tree" ] || return 3
+}
+
+# Print the processes left of a stopped unit that _svc_activation_read has just
+# read. GROUP is its cgroup from before the stop, because systemd no longer
+# reports one it has collected; when it is empty, the one reported now counts.
+# rc 3 when the unit now reports another cgroup.
+_svc_stopped_members() {
+    local group="${1:-$SVC_ACT_GROUP}"
+    [ "${SVC_ACT_GROUP:-$group}" = "$group" ] || return 3
+    [ -z "$group" ] || _svc_cgroup_members "$group"
 }
 
 # One reading of the proof below. rc 0 prints the verdict, rc 3 refuses, and
@@ -1420,7 +1744,7 @@ svc_activation_bot_fence() (
 svc_activation_bot_ready() (
     export CLAUDLOBBY_ROOT="$1"
     local bot_dir="$2" ceiling="$3" token="$4" tmpdir="${5:-}" declared_tmpdir socket session outcome=channel handle
-    local started="$SECONDS" confirmation cli
+    local started="$SECONDS" confirmation cli status
     case "$bot_dir:$tmpdir" in /*:/*) ;; *) return 3 ;; esac
     case "$ceiling" in ''|*[!0-9]*) return 3 ;; esac
     [ -n "$token" ] || return 3
@@ -1434,7 +1758,15 @@ svc_activation_bot_ready() (
     elif bot_expects_no_token "$bot_dir"; then
         outcome=expected_no_token
     fi
-    wait_bridge_ready "$bot_dir" "$ceiling" "$token" "$outcome" || return $?
+    wait_bridge_ready "$bot_dir" "$ceiling" "$token" "$outcome" || {
+        status=$?
+        # Answered, and not ready: the caller names the missing token or the screen to the person.
+        case "$WAIT_BRIDGE_READY_OUTCOME" in
+            no_token) printf 'no-token\n'; return 0 ;;
+            first-use*) printf '%s\n' "$WAIT_BRIDGE_READY_OUTCOME"; return 0 ;;
+        esac
+        return "$status"
+    }
     socket=$(tmux_socket_for_bot "$bot_dir") || return 3
     [ -n "$socket" ] || return 3
     session=$(tmux_session_name "$bot_dir") || return 3
@@ -1445,7 +1777,9 @@ svc_activation_bot_ready() (
         "$cli" --root "$CLAUDLOBBY_ROOT" _native-session confirm "$bot_dir" "$socket" "$tmpdir" || confirmation=$?
         case "$confirmation" in
             0) break ;;
-            75) ;; # Only a retained launch waiting for its SessionStart hook.
+            # Only a retained launch waiting for its SessionStart hook, which Claude
+            # does not run before its first-use screens are past.
+            75) ! bot_first_use "$bot_dir" || return 0 ;;
             *) return 3 ;;
         esac
         # Share the original readiness ceiling, including the bridge wait.
@@ -1470,7 +1804,7 @@ svc_inventory_catalog() {
             # Ask the running manager, not caller-dependent XDG defaults.
             # UnitPath is a space-separated property; unsupported escaping or
             # multiline output must refuse rather than hide a search directory.
-            output=$(systemctl --user show --property=UnitPath --value) || return 3
+            output=$(trap - ERR; systemctl --user show --property=UnitPath --value) || return 3
             case "$output" in ''|*$'\n'*|*$'\r'*|*$'\t'*|*\\*) return 3 ;; esac
             local -a unit_paths
             IFS=' ' read -r -a unit_paths <<< "$output"
@@ -1486,13 +1820,13 @@ svc_inventory_catalog() {
             for name in "$@"; do
                 [[ "$name" =~ ^[a-zA-Z0-9_.][a-zA-Z0-9_.@:-]*\.service$ ]] || return 3
             done
-            output=$(systemctl --user list-unit-files --no-legend --no-pager --plain "$@") || return 3
+            output=$(trap - ERR; systemctl --user list-unit-files --no-legend --no-pager --plain "$@") || return 3
             while read -r name rest; do
                 [ -z "$name" ] || printf 'installed\t%s\n' "$name"
             done <<EOF
 $output
 EOF
-            output=$(systemctl --user list-units --all --no-legend --no-pager --plain "$@") || return 3
+            output=$(trap - ERR; systemctl --user list-units --all --no-legend --no-pager --plain "$@") || return 3
             while read -r name rest; do
                 [ -z "$name" ] || printf 'loaded\t%s\n' "$name"
             done <<EOF
@@ -1500,13 +1834,16 @@ $output
 EOF
             ;;
         Darwin)
-            uid=$(launchctl manageruid) || return 3
+            uid=$(trap - ERR; launchctl manageruid) || return 3
             case "$uid" in ''|*[!0-9]*) return 3 ;; esac
-            manager=$(launchctl managername) || return 3
+            manager=$(trap - ERR; launchctl managername) || return 3
             case "$manager" in Aqua) domain="gui/$uid" ;; Background) domain="user/$uid" ;; *) return 3 ;; esac
             printf 'domain\t%s\n' "$domain"
             printf 'directory\t%s\n' "$HOME/Library/LaunchAgents" /Library/LaunchAgents /System/Library/LaunchAgents
-            launchctl list || return 3
+            # Its reader takes a carriage return for a line end, which would make one job two.
+            output=$(trap - ERR; launchctl list) || return 3
+            case "$output" in *$'\r'*) return 3 ;; esac
+            printf '%s\n' "$output"
             ;;
         *) return 3 ;;
     esac

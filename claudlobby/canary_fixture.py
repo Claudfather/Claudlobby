@@ -21,24 +21,14 @@ PAIRED = "paired"
 OUTAGE = "outage"
 
 
-def install_fixture(installation: Installation, resources, package: Path, lock: Path, *, empty_mcp=False):
+def install_fixture(installation: Installation, resources, package: Path, lock: Path):
     """Create a history-free fixture commit. Never clone a caller's checkout."""
     source = installation.source
     source.mkdir(parents=True)
     ignored = shutil.ignore_patterns("__pycache__", "_resources", "_artifact.json")
-
-    def exclude(directory, names):
-        # A reload preflights the entire library even with no MCPs selected.
-        # Provide an empty catalog so the offline checks never warm packages.
-        if empty_mcp and Path(directory) == resources.library / "mcp":
-            return names
-        return ignored(directory, names)
-
     for name, path in (("claudlobby", package), ("library", resources.library),
                        ("templates", resources.templates)):
-        shutil.copytree(path, source / name, ignore=exclude)
-    if empty_mcp and any((source / "library/mcp").iterdir()):
-        raise ValueError("reload fixture needs an empty MCP catalog")
+        shutil.copytree(path, source / name, ignore=ignored)
     for name in ("fleet.yaml.seed", "projects.yaml.seed", ".env.seed.example"):
         shutil.copy2(resources.seeds / name, source / name)
     if lock.is_file():
@@ -108,7 +98,7 @@ def _manifest(base, prefix, *, fleet_name=FLEET, worker_activity=None):
                             "guardrails": False, "protocols": False, "skills": False, "resources": False},
         "plugins": {"include_defaults": False},
         "accounts": {name: str(base / "home" / name) for name in BOTS},
-        "defaults": {"channels": [], "mcp": [], "model": "sonnet",
+        "defaults": {"channels": [], "connectors": [], "model": "sonnet",
                      "external_paths": [{"path": str(base / "claude"), "purpose": "Offline fixture agent"}]},
         "bots": {name: {"account": name, "expertise": [expertise],
                         "env": dict(env),
@@ -153,6 +143,7 @@ def _pulse_roster(paths, prefix, base, *, name, missing_units):
 def _env_tiers(paths, base, fleet):
     """Seed a host-only placeholder, a guarded stub and an explicit empty override (#1226)."""
     from .composer import scaffold_env_files
+    from .dotenv import set_key
 
     home = base / "home"
     if Path.home() != home:
@@ -160,17 +151,18 @@ def _env_tiers(paths, base, fleet):
     worker = paths.bot_runtime("worker")
     worker.mkdir(parents=True, exist_ok=True)
     for tier, directory in (("host", home), ("root", paths.root), ("fleet", paths.fleet_dir), ("bot", worker)):
-        with (directory / ".env").open("x") as output:
-            print(f"export CANARY_TIER_{tier.upper()}={tier}", file=output)
-            print(f"export CANARY_TIER_CONTEST={tier}", file=output)
-            if tier == "host":
-                print("export CANARY_TIER_GUARDED=host\nexport CANARY_TIER_BLANK=host", file=output)
-                print(f"export GITHUB_PAT={HOST_PLACEHOLDER}", file=output)
-            if tier == "fleet":
-                print("export CANARY_TIER_GUARDED=", file=output)
+        env = directory / ".env"
+        env.touch(mode=0o600, exist_ok=False)
+        set_key(env, f"CANARY_TIER_{tier.upper()}", tier)
+        set_key(env, "CANARY_TIER_CONTEST", tier)
+        if tier == "host":
+            set_key(env, "CANARY_TIER_GUARDED", "host")
+            set_key(env, "CANARY_TIER_BLANK", "host")
+            set_key(env, "GITHUB_PAT", HOST_PLACEHOLDER)
+        if tier == "fleet":
+            set_key(env, "CANARY_TIER_GUARDED", "")
     scaffold_env_files(fleet, paths)
-    with (paths.fleet_dir / ".env").open("a") as output:
-        print("export CANARY_TIER_BLANK=", file=output)
+    set_key(paths.fleet_dir / ".env", "CANARY_TIER_BLANK", "")
     # Check the compositor's bytes here. Public explain deliberately omits
     # values, and the scenario independently checks what the worker received.
     resolved = paths.env_resolved("worker")
@@ -198,8 +190,8 @@ def _render(paths, prefix, base, *, worker_activity=None, manager_dialog=False, 
     worker = config["fleet"]["bots"]["worker"]
     worker["env"]["CANARY_RECORD_TIERS"] = "1" if with_env_tiers else "0"
     if with_env_tiers:
-        # Use a shipped declaration that also works with the empty MCP
-        # catalog required by the offline reload fixtures.
+        # Declares the key without a server, which would bring a package
+        # for the offline checks to install.
         worker["git_credentials"] = {"example-canary": "GITHUB_PAT"}
     manager = config["fleet"]["bots"]["manager"]
     manager["env"]["CANARY_SLOW_MANAGER"] = "1" if slow_manager else "0"
@@ -224,8 +216,8 @@ def _render(paths, prefix, base, *, worker_activity=None, manager_dialog=False, 
         raise ValueError("activity fixture must be plugin-free")
     rosters = {FLEET: paths}
     if with_legacy_pulse:
-        # Pulse one view per fresh installation. Episode history is shared
-        # by bot name, so alternating views could re-arm a quiet alert.
+        # Pulse one view per fresh installation. Every view sends its alerts
+        # to the one manager's pane, so a second view's would be counted too.
         for name, missing in ((LEGACY, ("worker",)), (PAIRED, ("absent",)), (OUTAGE, ("worker", "absent"))):
             rosters[name] = _pulse_roster(paths, prefix, base, name=name, missing_units=missing)
     builder = ConfigPlanBuilder(paths.root, fleets=tuple(rosters), effects={
@@ -235,6 +227,10 @@ def _render(paths, prefix, base, *, worker_activity=None, manager_dialog=False, 
         builder.effects["fleet_sources"][name] = {
             kind: {"path": str(path), "sha256": builder.input_content(path)}
             for kind, path in (("fleet", roster.fleet_yaml), ("projects", roster.projects_yaml))}
+        if name != FLEET:
+            for member in load_fleet(roster.fleet_yaml)[0].bots:
+                conf = roster.bot_runtime(member) / "bot.conf"
+                builder.file(conf, conf.read_bytes(), mode=conf.stat().st_mode & 0o777)
 
     def family(directory, label, *, scope, phase, bot=None):
         files = {}
@@ -294,8 +290,7 @@ def prepare(base, prefix, resources, placement, *, with_undeclared_dir=False, wo
 
     installation = Installation(base / "install", base / "data")
     package = Path(__file__).resolve().parent
-    install_fixture(installation, resources, package, package.parent / "requirements-runtime.lock",
-                    empty_mcp=bool(worker_activity or manager_dialog))
+    install_fixture(installation, resources, package, package.parent / "requirements-runtime.lock")
     _commit(installation.source)
     selected = get_resources(installation=installation)
     agent = base / "claude"

@@ -330,7 +330,9 @@ def resolve_task_mutation_context(*, root: Path | None = None, fleet: str | None
     # the idempotent alias registry write. A deterministic event ID also makes
     # an uncertain acknowledgment safe to reconcile on the next call.
     root_path = destination.paths.root
-    event_id = derive_uid("ev", f"task-operator-first-contact:v1:{_host_uid(root_path)}:{alias}")
+    # The event names the fleet, and so does its ID: two fleets may hear of one person at the same moment.
+    event_id = derive_uid(
+        "ev", f"task-operator-first-contact:v1:{_host_uid(root_path)}:{destination.fleet.name}:{alias}")
     event = {"event_id": event_id, "event_type": "system", "emitter": "task-operation-context",
              "fleet": destination.fleet.name, "source_ref": f"task-operator-first-contact:{event_id}",
              "payload": {"event": "operator_first_seen", "subject_kind": "actor", "subject": alias}}

@@ -121,8 +121,8 @@ class PairingBootstrapHTTP:
             raise
 
     async def _perform(self, scope, receive):
-        await asyncio.wait_for(_empty_object(receive), 5)
         principal = await self._principal(scope)
+        await asyncio.wait_for(_empty_object(receive), 5)
         before = await self._blocking(self._state)
         challenge = await self._blocking(self.access.begin_pairing, principal)
         current = await self._principal(scope)

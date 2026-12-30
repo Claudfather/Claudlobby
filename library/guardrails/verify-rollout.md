@@ -72,7 +72,7 @@ For `Who: operator only`, escalate that check's task once the commit is live, wi
 claudlobby --json task escalate TASK_ID --question "<repo>#<n> rollout check: look at <X>. PASS looks like <Y>. Reply PASS or FAIL with what you saw." --request-id UUID
 ```
 
-fleet-pulse pages each escalation once. One check per task and one question per escalation keep it to one item per message. When the answer comes, post it on the PR as the verdict, then close the task.
+fleet-pulse pages each escalation once, and the question then waits until it is answered or the task closes. One check per task and one question per escalation keep it to one item per message. When the answer comes, as a message that names the question or in the chat, post it on the PR as the verdict, then close the task.
 
 ### FAIL: stop the merge train
 
