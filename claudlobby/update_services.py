@@ -2,7 +2,7 @@
 
 The coordinator owns save proof, phase order, exclusive maintenance and committed
 configuration. Pending native effects are observed on retry, never resent. The one
-exception is what was asked for together with others (``_TOGETHER``): that is asked
+exception is what was asked for together with others (``_ASKED_TOGETHER``): that is asked
 for once more, for its unit alone.
 """
 from __future__ import annotations
@@ -655,7 +655,7 @@ def _frozen(record, key):
 #: On a unit's progress from right before it is stopped or started together with others until that is seen done. Of a
 #: joint call that was cut off or failed nobody can say which units it reached. So the unit is asked for once more,
 #: by itself, which changes nothing for one that it did reach. Taken off with that second time.
-_TOGETHER = "asked_together"
+_ASKED_TOGETHER = "asked_together"
 
 
 def _each(adapter, function, count, *args, timeout=30):
@@ -668,17 +668,18 @@ def _each(adapter, function, count, *args, timeout=30):
     return lines if len(lines) == count else []
 
 
+def _look_each(adapter, asks):
+    """One look at many units: the answer to each (function, file, target) of ``asks`` that it has one for."""
+    lines = _each(adapter, "svc_activation_look_each", len(asks), *(word for ask in asks for word in ask))
+    return {ask: line[2:] for ask, line in zip(asks, lines) if line.startswith("0\t")}
+
+
 class _OneLook:
-    """``adapter``, with one look at many units taken: each (function, file, target) that it answered is answered once
-    from it, and the list of all units is read once. What it did not answer is asked by itself, as without it."""
+    """``adapter``, with one look at many units taken: what that look answered is answered once from it, and the list of
+    all units is read once. What it did not answer is asked by itself, as without it."""
 
     def __init__(self, adapter, asks):
-        self._adapter, self._list, self.seen = adapter, None, {}
-        for ask, line in zip(asks, _each(adapter, "svc_activation_look_each", len(asks),
-                                         *(word for ask in asks for word in ask))):
-            status, _, answer = line.partition("\t")
-            if status == "0":
-                self.seen[ask] = answer
+        self._adapter, self._list, self.seen = adapter, None, _look_each(adapter, asks)
 
     def __getattr__(self, name):
         return getattr(self._adapter, name)
@@ -698,6 +699,8 @@ class _OneLook:
 
 def _in_one_go(row):
     """Whether the calls for many units take this one: a timer, or a service that one starts, with a file of its own."""
+    if row.get("kind") == "added":
+        return row["manager"] == "Linux" and row["scheduled"] and row["enroll"] and row["enabled"]
     return (row["manager"] == "Linux" and (row["scheduled"] or row["target"].endswith(".timer")) and not row["bot_binding"]
             and not is_unit_template(row["target"]) and not row.get("legacy_parked") and bool(row["installed"])
             and row["restore_native"].split()[1] == "loaded")
@@ -708,7 +711,7 @@ def quiet_look(rows, adapter):
     asks = [("svc_inventory_state", row["destination"], row["target"]) if row.get("kind") == "added"
             else ("svc_activation_quiet", _file(row), row["target"])
             for row in rows if row.get("manager") == "Linux" and not is_unit_template(row["target"])
-            and (row.get("kind") == "added" or row["installed"])]
+            and (row.get("kind") == "added" or row["installed"] and not row.get("preserved_mask"))]
     return _OneLook(adapter, asks) if len(asks) > 1 else adapter
 
 
@@ -1086,17 +1089,17 @@ def _pause_together(store, keys, adapter):
         _check(row["installed"][0])
     if set(_each(adapter, "svc_activation_assert_external_each", len(units), caller, *pairs)) != {"0"}:
         return
-    look = _OneLook(adapter, [("svc_activation_snapshot", _file(row), key) for key, _, row in units])
-    if not all(native_state_matches(row, look.seen.get(("svc_activation_snapshot", _file(row), key), ""), stopping=True)
+    seen = _look_each(adapter, [("svc_activation_snapshot", _file(row), key) for key, _, row in units])
+    if not all(native_state_matches(row, seen.get(("svc_activation_snapshot", _file(row), key), ""), stopping=True)
                for key, _, row in units):
         return
-    for _key, progress, _row in units:
+    for _, progress, _ in units:
         progress["park"] = "pending"
     store.save(record)
-    for (_key, _progress, row), parked in zip(units, places):
+    for (_, _, row), parked in zip(units, places):
         _move_to_parking(row, parked)
-    for key, progress, _row in units:
-        progress.update({"park": "done", "stop": "pending", _TOGETHER: True})
+    for key, progress, _ in units:
+        progress.update({"park": "done", "stop": "pending", _ASKED_TOGETHER: True})
         record_coverage(record, "pausing", key)
     store.save(record)
     paused = _each(adapter, "svc_activation_pause_each", len(units), caller, *pairs, timeout=120)
@@ -1104,7 +1107,7 @@ def _pause_together(store, keys, adapter):
     for (key, progress, row), line in zip(units, paused):
         if line == "0" and ("svc_activation_quiet", _file(row), key) in look.seen:
             _note_quiet(record, key, look)
-            del progress[_TOGETHER]
+            del progress[_ASKED_TOGETHER]
             progress["stop"] = "done"
             record_coverage(record, "quiet", key)
     store.save(record)
@@ -1175,7 +1178,7 @@ def quiesce_consumer(store, key, adapter):
         progress["stop"] = "done"
         store.save(record)
         return progress
-    if progress.get("stop") is None or progress.pop(_TOGETHER, None):
+    if progress.get("stop") is None or progress.pop(_ASKED_TOGETHER, None):
         proof = progress.get("checkpoint")
         if (row["bot_binding"] and proof is not None and not progress.get("session_gone")
                 and proof.get("kind") == "native-session-v1"):
@@ -1361,9 +1364,7 @@ def restore_together(store, keys, adapter, snapshot):
     store._assert_locked()
     record = store.load()
     rows = {key: record["consumers"][key]["intent"] for key in keys if record["consumers"][key].get("restore") is None}
-    chosen = [(key, *_frozen(record, key)) for key, row in rows.items() if row.get("switch") != "off" and (
-        row["manager"] == "Linux" and row["scheduled"] and row["enroll"] and row["enabled"] if row.get("kind") == "added"
-        else _in_one_go(row))]
+    chosen = [(key, *_frozen(record, key)) for key, row in rows.items() if row.get("switch") != "off" and _in_one_go(row)]
     if len(chosen) > 1:
         try:
             _restore_together(store, record, chosen, adapter, snapshot)
@@ -1423,7 +1424,7 @@ def _restore_together(store, record, chosen, adapter, snapshot):
 
     def restored(done):
         for unit in done:
-            unit.progress.pop(_TOGETHER, None)
+            unit.progress.pop(_ASKED_TOGETHER, None)
             unit.progress.update(restore="done", tried=this_run(record))
             record_coverage(record, "restored", unit.key)
         store.save(record)
@@ -1462,7 +1463,7 @@ def _restore_together(store, record, chosen, adapter, snapshot):
         if unit.held:
             record_coverage(record, "hold_loaded", unit.key)
         record_coverage(record, "resuming", unit.key)
-        unit.progress.update({"restore": "pending", _TOGETHER: True})
+        unit.progress.update({"restore": "pending", _ASKED_TOGETHER: True})
         unit.progress.pop("service_back", None)
     store.save(record)
     if not units:
@@ -1472,9 +1473,7 @@ def _restore_together(store, record, chosen, adapter, snapshot):
     back = [unit for unit, answer in zip(units, answers) if answer == "0"]
     restored([unit for unit in back if not unit.held])
     held = [unit for unit in back if unit.held]
-    deadline = time.monotonic() + _HELD_START_WAIT_S
-    while not all(unit.held["mark"].exists() for unit in held) and time.monotonic() < deadline:
-        time.sleep(0.05)
+    _wait_for_marks([unit.held for unit in held])
     if held := [unit for unit in held if _hold_mark(unit.held["mark"])]:
         restored(_release_together(store, record, held, adapter))
 
@@ -1487,7 +1486,7 @@ def _prove_added(units, adapter, snapshot, declarations):
                        adapter=adapter.one_pass(adapter.read("svc_inventory_catalog")) if hasattr(adapter, "one_pass") else adapter,
                        only_names=frozenset(names)).require_complete()
     asks = [("svc_inventory_state", unit.file, unit.key) for unit in units]
-    seen = _OneLook(adapter, asks).seen
+    seen = _look_each(adapter, asks)
     for unit, ask in zip(units, asks):
         unit.desired = seen.get(ask, "")
 
@@ -1624,7 +1623,7 @@ def restore_consumer(store, key, adapter, current_snapshot, *, ask=False):
         desired = " ".join(desired.split()[:2] + ["inactive"])
     held = _held_start(row, key, desired)
     observed = _native(adapter, row, "svc_activation_snapshot", source, key)
-    if progress["restore"] == "pending" and progress.pop(_TOGETHER, None):
+    if progress["restore"] == "pending" and progress.pop(_ASKED_TOGETHER, None):
         if not held or held["timer_hold"].exists() and held["service_hold"].exists():
             # As it reads says too little: its file hides a mask that is still there. A hold that stands is not written
             # anew, which would drop the mark of a start that did come, and none would follow.
@@ -1802,15 +1801,20 @@ def _hold_start(adapter, row, held):
         raise UpdateError("restored timer's service did not load its hold")
 
 
+def _wait_for_marks(held):
+    """Until each of these timers has taken its held start, or for as long as that may take."""
+    deadline = time.monotonic() + _HELD_START_WAIT_S
+    while not all(each["mark"].exists() for each in held) and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+
 def _await_held_elapse(adapter, row, held):
     """The started timer's one elapse, marked by its held service."""
     if _drop_ins(adapter, row, row["target"]) != [str(held["timer_hold"])]:
         raise UpdateError("restored timer has not taken its held start: its hold did not load")
-    deadline = time.monotonic() + _HELD_START_WAIT_S
-    while not held["mark"].exists():
-        if time.monotonic() >= deadline:
-            raise UpdateError("restored timer has not taken its held start; its service stays held")
-        time.sleep(0.05)
+    _wait_for_marks([held])
+    if not held["mark"].exists():
+        raise UpdateError("restored timer has not taken its held start; its service stays held")
 
 
 def _remove_holds(held):
@@ -2008,7 +2012,7 @@ def _restore_added(store, record, progress, row, adapter, snapshot, ask=False):
         store.save(record); return progress
     observed = _native(adapter, row, "svc_inventory_state", installed, row["target"])
     should_start = row["enabled"] and not (row["manager"] == "Linux" and row["scheduled"] and source.suffix != ".timer")
-    if progress["restore"] == "pending" and progress.pop(_TOGETHER, None) and not observed.endswith(" active"):
+    if progress["restore"] == "pending" and progress.pop(_ASKED_TOGETHER, None) and not observed.endswith(" active"):
         progress["restore"] = "files"
     if progress["restore"] == "files":
         if row["bot_binding"] and should_start:

@@ -42,7 +42,8 @@ loaded, active = state["loaded"], state["active"]
 def on_disk(name):
     file, mask, folder = base + "/units/" + name, runtime + "/" + name, runtime + "/" + name + ".d"
     if os.path.lexists(file):
-        load, fragment, enabled = "loaded", file, "enabled" if name.endswith(".timer") else "static"
+        load, fragment = "loaded", file
+        enabled = "disabled" if name in state["disabled"] else "enabled" if name.endswith(".timer") else "static"
     elif os.path.lexists(mask):
         load, fragment, enabled = "masked", mask, "masked-runtime"
     else:
@@ -53,7 +54,7 @@ def on_disk(name):
 
 
 def reload():
-    for name in active:
+    for name in {*active, *(name for name in os.listdir(base + "/units") if not name.endswith(".wants"))}:
         loaded[name] = on_disk(name)
 
 
@@ -83,17 +84,17 @@ def one(name):
     elif verb == "start":
         if loaded[name]["load"] != "loaded" or name in state["does_not_start"]:
             return 1
-        was, active[name] = active[name], "active"
-        if was != "active" and name.endswith(".timer") and (
+        was, active[name] = active.get(name), "active"
+        if was != "active" and name.endswith(".timer") and name not in state["late"] and (
                 name in state["due"] or any("OnActiveSec=" in text for text in loaded[name]["drop_ins"].values())):
             elapse(name)
     return 0
 
 
 def value(name, key):
-    unit = loaded[name]
-    return dict(Id=name, LoadState=unit["load"], ActiveState=active[name], SubState="dead", FragmentPath=unit["fragment"],
-                UnitFileState=on_disk(name)["enabled"], ControlGroup="/user.slice/" + name if active[name] == "active" else "",
+    unit, now = loaded.get(name) or on_disk(name), active.get(name, "inactive")
+    return dict(Id=name, LoadState=unit["load"], ActiveState=now, SubState="dead", FragmentPath=unit["fragment"],
+                UnitFileState=on_disk(name)["enabled"], ControlGroup="/user.slice/" + name if now == "active" else "",
                 MainPID="0", ControlPID="0", DropInPaths=" ".join(unit["drop_ins"]),
                 NeedDaemonReload="no" if unit == on_disk(name) else "yes").get(key, "")
 
@@ -108,11 +109,11 @@ if verb == "show":
                                     if name.endswith(".service") or key not in ("ControlGroup", "MainPID", "ControlPID"))
                           for name in names))
 elif verb in ("list-unit-files", "list-units"):
-    print("\n".join(name for name in active if loaded[name]["load"] != "not-found"))
+    print("\n".join(name for name in loaded if loaded[name]["load"] != "not-found"))
 else:
     trouble = state["trouble"].get(verb) if len(names) > 1 else None
-    done = dict(before=0, half=1).get(trouble, len(names))
-    code = max([one(name) for name in names[:done]] + [1 if trouble else 0])
+    done = dict(before=0, half=1, unsaid=0).get(trouble, len(names))
+    code = max([one(name) for name in names[:done]] + [trouble not in (None, "unsaid")])
     if verb in ("mask", "unmask", "daemon-reload"):
         reload()
     with open(base + "/state.json", "w") as f:
@@ -131,6 +132,8 @@ sys.exit(1 if sys.argv[3].rsplit("/", 1)[-1] in hosts else 0)
 
 TIMERS = ("a.timer", "b.timer")
 JOBS = ("a.service", "b.service")
+NEW_TIMERS, NEW_JOBS = ("n.timer", "o.timer"), ("n.service", "o.service")
+SNAPSHOT = {"data_root": "/home/example/claudlobby"}
 
 
 class CutOff(BaseException):
@@ -175,22 +178,29 @@ class Computer:
         monkeypatch.setenv("MANAGER", str(self.base))
         monkeypatch.setenv("XDG_RUNTIME_DIR", str(self.runtime))
         (self.base / "hosts").write_text("")
-        for name in (*TIMERS, *JOBS):
-            text = "[Timer]\nOnCalendar=hourly\n" if name in TIMERS else "[Service]\nExecStart=/bin/true\n"
-            (self.units / name).write_text(text)
+        for name in (*TIMERS, *JOBS, *NEW_TIMERS, *NEW_JOBS):
+            text = "[Timer]\nOnCalendar=hourly\n" if name.endswith(".timer") else "[Service]\nExecStart=/bin/true\n"
+            if name in (*TIMERS, *JOBS):
+                (self.units / name).write_text(text)
             (self.generated / name).write_text(text + "# new\n")
         # The second job is at work when the update begins.
-        self.state(loaded={}, runs=[], due=list(due), trouble={}, fails_at_stop=[], does_not_start=[],
+        self.state(loaded={}, runs=[], due=list(due), trouble={}, fails_at_stop=[], does_not_start=[], late=[], disabled=[],
                    active={**dict.fromkeys(TIMERS, "active"), **dict.fromkeys(JOBS, "inactive"), "b.service": "active"})
         self.adapter = Native(replace(source_package(), native=native))
         subprocess.run([tools / "systemctl", "--user", "daemon-reload"], check=True)
         monkeypatch.setattr(services, "current_git_declarations", lambda *_: [
-            SimpleNamespace(source=self.generated / name, working_directory=tmp_path) for name in (*TIMERS, *JOBS)])
-        rows = [self._row(name) for name in (*TIMERS, *JOBS)]
+            SimpleNamespace(source=self.generated / name, working_directory=tmp_path, environment=(),
+                            service=name.replace(".timer", ".service") if name.endswith(".timer") else None)
+            for name in (*TIMERS, *JOBS, *NEW_TIMERS, *NEW_JOBS)])
         self.work = tmp_path / "work"
+        self.has([self._row(name) for name in (*TIMERS, *JOBS)], TIMERS, JOBS)
+        self.calls()
+
+    def has(self, rows, timers, jobs):
+        """The units of this update."""
+        self.timers, self.jobs = timers, jobs
         self.record = {"consumers": {row["target"]: {"intent": row} for row in rows},
                        "scope": services.consumer_scope(rows), "quiet": {}}
-        self.calls()
 
     def _row(self, name):
         def snapshot(path):
@@ -206,6 +216,19 @@ class Computer:
                 "restore_native": " ".join([*now.split()[:2], "inactive"]) if job else now, "properties": [],
                 "declaration": {"source": str(self.generated / name), "working_directory": str(self.generated.parent),
                                 "scope": "host", "environment": [], "service": name.replace(".timer", ".service")}}
+
+    def new_row(self, name):
+        content = (self.generated / name).read_bytes()
+        timer = name.endswith(".timer")
+        return {"kind": "added", "target": name, "manager": "Linux", "domain": "", "installed": [], "phase": "producers",
+                "scheduled": True, "bot_binding": None, "disposition": "resident", "enroll": True, "enabled": True,
+                "declaration": {"source": str(self.generated / name), "working_directory": str(self.generated.parent),
+                                "environment": [], "service": name.replace(".timer", ".service") if timer else None},
+                "destination": str(self.units / name),
+                "search_directories": [str(self.units), str(self.runtime / "systemd" / "user")],
+                "candidate": {"sha256": hashlib.sha256(content).hexdigest(), "content": {
+                    "base64": base64.b64encode(content).decode()}, "mode": 0o644},
+                "enablement": {"path": str(self.units / "timers.target.wants" / name)} if timer else None}
 
     def state(self, **changes):
         path = self.base / "state.json"
@@ -232,16 +255,16 @@ class Computer:
 
     # As update_operation.py goes through the units.
     def stop(self):
-        for turn in (TIMERS, JOBS):
+        for turn in (self.timers, self.jobs):
             for key in services.quiesce_together(self, list(turn), self.adapter):
                 services.quiesce_consumer(self, key, self.adapter)
 
     def restore(self):
-        for turn in (JOBS, TIMERS):
-            services.restore_together(self, list(turn), self.adapter, {})
+        for turn in (self.jobs, self.timers):
+            services.restore_together(self, list(turn), self.adapter, SNAPSHOT)
             for key in turn:
                 if self.record["consumers"][key].get("restore") != "done":
-                    services.restore_consumer(self, key, self.adapter, {})
+                    services.restore_consumer(self, key, self.adapter, SNAPSHOT)
 
     def cut_off(self, act):
         with pytest.raises(CutOff):
@@ -257,7 +280,7 @@ class Computer:
         assert not list(self.units.iterdir()), "each definition is parked"
         assert {item["stop"] for item in self.record["consumers"].values()} == {"done"}
         assert set(self.record["quiet"]) == {*TIMERS, *JOBS}
-        assert not any(services._TOGETHER in item for item in self.record["consumers"].values())
+        assert not any(services._ASKED_TOGETHER in item for item in self.record["consumers"].values())
 
     def is_back(self):
         state = self.state()
@@ -267,7 +290,7 @@ class Computer:
         assert not [path for path in self.runtime.rglob("*") if path.is_symlink() or path.is_file()], "no mask or hold"
         assert all((self.units / name).read_bytes() == (self.generated / name).read_bytes() for name in (*TIMERS, *JOBS))
         assert {item["restore"] for item in self.record["consumers"].values()} == {"done"}
-        assert not any(services._TOGETHER in item for item in self.record["consumers"].values())
+        assert not any(services._ASKED_TOGETHER in item for item in self.record["consumers"].values())
 
 
 @pytest.fixture
@@ -324,7 +347,7 @@ def test_a_stop_that_was_cut_off_is_made_once_more_for_each_unit(computer, which
 def test_a_start_that_was_cut_off_is_made_once_more_for_each_unit(computer, which, cut, trouble):
     computer.stop()
     if which:
-        services.restore_together(computer, list(JOBS), computer.adapter, {})
+        services.restore_together(computer, list(JOBS), computer.adapter, SNAPSHOT)
     computer.state(trouble=trouble)
     computer.adapter.cut = cut
     computer.cut_off(computer.restore)
@@ -335,7 +358,7 @@ def test_a_start_that_was_cut_off_is_made_once_more_for_each_unit(computer, whic
 @pytest.mark.parametrize("cut", ["before", "after"])
 def test_a_release_that_was_cut_off_leaves_no_hold(computer, cut):
     computer.stop()
-    services.restore_together(computer, list(JOBS), computer.adapter, {})
+    services.restore_together(computer, list(JOBS), computer.adapter, SNAPSHOT)
     call, reloads = computer.adapter.call, []
 
     def second_reload(function, *args, **options):
@@ -348,6 +371,35 @@ def test_a_release_that_was_cut_off_leaves_no_hold(computer, cut):
     assert "active" in computer.state()["active"].values()
     computer.restore()
     computer.is_back()
+
+
+@pytest.mark.parametrize("cut, trouble", [
+    (None, {}), (None, {"start": "before"}), (None, {"start": "half"}),
+    (("before", "svc_activation_resume_each"), {}),
+    (("after", "svc_activation_resume_each"), {"start": "half"}),
+    (("after", "svc_activation_resume_each"), {}),
+], ids=["whole", "none-started", "some-started", "cut-before", "cut-between", "cut-after"])
+def test_new_timers_and_their_services_go_up_together(computer, monkeypatch, cut, trouble):
+    proved = []
+    monkeypatch.setattr(services, "collect_enrollment", lambda *_args, only_names, **_: SimpleNamespace(
+        require_complete=lambda: proved.append(sorted(only_names))))
+    computer.has([computer.new_row(name) for name in (*NEW_TIMERS, *NEW_JOBS)], NEW_TIMERS, NEW_JOBS)
+    computer.stop()
+    assert not computer.calls("mask", "stop"), "there is nothing to stop yet"
+    computer.state(trouble=trouble)
+    computer.adapter.cut = cut
+    if cut:
+        computer.cut_off(computer.restore)
+    computer.restore()
+    state = computer.state()
+    assert [state["active"].get(name, "inactive") for name in (*NEW_TIMERS, *NEW_JOBS)] == ["active"] * 2 + ["inactive"] * 2
+    assert state["runs"] == []
+    assert all((computer.units / name).read_bytes() == (computer.generated / name).read_bytes()
+               for name in (*NEW_TIMERS, *NEW_JOBS))
+    assert {item["restore"] for item in computer.record["consumers"].values()} == {"done"}
+    assert proved[:2] == [sorted(NEW_JOBS), sorted((*NEW_TIMERS, *NEW_JOBS))]
+    if not cut and not trouble:
+        assert len(proved) == 2 and computer.calls("start") == [["start", *NEW_TIMERS]]
 
 
 @pytest.mark.parametrize("trouble", [{"mask": "before"}, {"mask": "half"}, {"mask": "after"},
@@ -366,6 +418,36 @@ def test_a_joint_stop_that_fails_leaves_each_unit_to_its_own_turn(computer, trou
 def test_a_joint_start_that_fails_leaves_each_unit_to_its_own_turn(computer, trouble):
     computer.stop()
     computer.state(trouble=trouble)
+    computer.restore()
+    computer.is_back()
+
+
+def test_nothing_stops_together_when_a_mask_is_not_seen_to_hold(computer):
+    computer.state(trouble={"mask": "unsaid"})  # systemctl says that all is well
+    computer.stop()
+    assert all(len(call) == 2 for call in computer.calls("stop")), "each unit had a turn of its own"
+    computer.stands_still()
+
+
+def test_a_timer_that_is_no_longer_enabled_is_not_started(computer):
+    computer.stop()
+    computer.state(disabled=["b.timer"])
+    with pytest.raises(RuntimeEvidenceError, match="svc_activation_resume b.timer: native refusal"):
+        computer.restore()
+    assert [computer.state()["active"][key] for key in TIMERS] == ["active", "inactive"]
+    assert [computer.record["consumers"][key]["restore"] for key in TIMERS] == ["done", "pending"]
+
+
+def test_a_timer_whose_held_start_comes_late_stays_held_until_then(computer, monkeypatch):
+    monkeypatch.setattr(services, "_HELD_START_WAIT_S", 0)
+    computer.stop()
+    computer.state(late=["b.timer"])
+    with pytest.raises(UpdateError, match="has not taken its held start; its service stays held"):
+        computer.restore()
+    assert [computer.record["consumers"][key]["restore"] for key in TIMERS] == ["done", "pending"]
+    held = computer.state()["loaded"]
+    assert held["b.service"]["drop_ins"] and not held["a.service"]["drop_ins"]
+    (computer.runtime / "claudlobby-update-held-start" / "b.service").touch()  # its one elapse, skipped by the hold
     computer.restore()
     computer.is_back()
 

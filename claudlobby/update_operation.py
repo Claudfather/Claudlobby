@@ -1529,8 +1529,7 @@ def assert_operation_quiet(store, adapter):
     record = _operation(store, "quiesce")
     if record.get('conversion_scope') is not None:
         assert_conversion_retired(store)
-    look = quiet_look([item["intent"] for item in record["consumers"].values()], adapter)
-    for key, progress in record["consumers"].items():
+    for progress in record["consumers"].values():
         row = progress["intent"]
         if progress.get("stop") != "done":
             raise UpdateError("consumer stop has not completed")
@@ -1539,6 +1538,8 @@ def assert_operation_quiet(store, adapter):
                 verify_checkpoint_after_stop(Path(row["bot_binding"][0]), progress["checkpoint"])
             elif not progress.get("session_gone"):
                 raise UpdateError("running bot lacks its original checkpoint proof")
+    look = quiet_look([item["intent"] for item in record["consumers"].values()], adapter)
+    for key in record["consumers"]:
         observe_quiet(store, key, look)
     if record.get("initialize", False):
         _fresh_root(store)
