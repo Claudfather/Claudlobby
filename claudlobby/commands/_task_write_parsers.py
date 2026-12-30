@@ -49,7 +49,7 @@ def _decide(args):
     a terminal again; here it comes first, so that the answer is the usage error it always was."""
     absent = [name for name, value in (("permission_id", args.permission_id), ("--request-id", args.request_id),
                                        ("--reason", args.reason), ("--scope-sha256", args.scope_sha256)) if value is None]
-    if absent and (args.json or not sys.stdin.isatty()):
+    if absent and (args.json or sys.stdin is None or not sys.stdin.isatty()):
         return _refuse(args, absent)
     return _dispatch(args)
 
@@ -66,7 +66,7 @@ def _id_and_words(args):
     ``task_left_out`` finds the rest. Anywhere else, and with ``--json``, every value is needed, as for any other command."""
     absent = [name for name in ("--request-id", "--actor", "--expected-assignment")
               if getattr(args, name[2:].replace("-", "_"), "") is None]
-    if absent and (args.json or not sys.stdin.isatty()):
+    if absent and (args.json or sys.stdin is None or not sys.stdin.isatty()):
         return _refuse(args, absent)
     args.left_out = bool(absent)
     if args.request_id is None:

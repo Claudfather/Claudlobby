@@ -6,6 +6,7 @@ needed (``_task_write_parsers``).
 """
 
 from contextlib import closing
+import re
 import shlex
 
 from ..command_result import CommandFailure
@@ -14,13 +15,20 @@ from ..plain_words import ACTS_ON_SCREEN, visible
 #: How many people one refusal names. It says how many more there are.
 NAMED = 5
 
+#: What is written out between ``$'`` and ``'``. bash 3.2, the one on a Mac, takes ``!`` behind a ``\'`` there for its history.
+_WRITTEN_OUT = re.compile(ACTS_ON_SCREEN.pattern + r"|[\\'!]")
+
 
 def _quoted(word):
-    """``word`` for a shell. What would act on the terminal is written out, in the quotes that bash and zsh read back."""
-    if visible(word) == word:
-        return shlex.quote(word)
-    word = word.replace("\\", "\\\\").replace("'", "\\'")
-    return "$'" + ACTS_ON_SCREEN.sub(lambda found: "".join(f"\\x{byte:02x}" for byte in found[0].encode()), word) + "'"
+    """``word`` as bash and zsh read it back. What would act on the terminal is written out. The person's text comes as
+    ``--text=…`` in one word, since a word of its own that begins with ``-`` is taken for an option."""
+    option, word = ("--text=", word[7:]) if word.startswith("--text=") else ("", word)
+    if visible(word) != word:
+        return option + "$'" + _WRITTEN_OUT.sub(
+            lambda found: "".join(f"\\x{byte:02x}" for byte in found[0].encode()), word) + "'"
+    quoted = shlex.quote(word)
+    # zsh can take what stands behind a "=" in a bare word for the name of a program.
+    return option + (f"'{word}'" if quoted == word and "=" in word else quoted)
 
 
 def command(args, fleet, *words):
@@ -59,7 +67,7 @@ def only_person(args, root, fleet):
                              "with claudlobby message send: that puts you on record. Nothing was recorded.")
     more = f" and {len(people) - NAMED} more" if len(people) > NAMED else ""
     given = () if args.expected_assignment is None else ("--expected-assignment", args.expected_assignment)
-    again = command(args, fleet, "task", "feedback", args.task_id, "--text", args.text, *given, "--actor", "human:NAME")
+    again = command(args, fleet, "task", "feedback", args.task_id, f"--text={args.text}", *given, "--actor", "human:NAME")
     raise CommandFailure("invalid_argument", f"{len(people)} people are on record here: "
                          + ", ".join(map(visible, people[:NAMED])) + f"{more}. Nothing was recorded.",
                          hint=f"Run this with your name in place of NAME:\n  {again}")

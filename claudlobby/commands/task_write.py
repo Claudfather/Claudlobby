@@ -201,7 +201,7 @@ def _comment(args, ctx, route, package, values) -> CommandOutput:
         values["expected_assignment_id"], said = left_out.holder(ctx, values["task_id"])
         whose = " " + said
     again = left_out.command(args, ctx.context.fleet.name, "task", "feedback", values["task_id"], "--actor", args.actor,
-                             "--expected-assignment", values["expected_assignment_id"] or "none", "--text", args.text)
+                             "--expected-assignment", values["expected_assignment_id"] or "none", f"--text={args.text}")
     if getattr(args, "left_out", False):
         print(left_out.recording(f"comment as {visible(args.actor)}.{whose}", again), file=sys.stderr, flush=True)
     try:

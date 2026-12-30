@@ -4,6 +4,7 @@ from contextlib import closing
 import json
 import re
 import shlex
+import shutil
 import sqlite3
 import subprocess
 from types import SimpleNamespace
@@ -21,6 +22,16 @@ from tests.test_task_questions import desk  # noqa: F401
 from tests.test_task_write_cli import _call, _counts, active  # noqa: F401
 
 REPEAT = "If no result shows, run this. It never sends twice:"
+
+#: The shells that a person pastes the printed command into, with the history signs on, as at a prompt. A Mac's bash is
+#: 3.2. zsh is read where there is one, with a setting that some people have.
+SHELLS = [(["/bin/bash", "--norc"], "set -o history\nset -o histexpand\n")]
+if shutil.which("zsh"):
+    SHELLS.append(([shutil.which("zsh"), "-f", "-i"], "setopt magic_equal_subst\n"))
+
+#: Words that a shell, or the command itself, could take for something else.
+ODD = {"dash": "-word", "equals sign": "=word", "equals sign behind a colon": "a:=ls",
+       "lines with a quote before !": "It's\nready now!"}
 
 
 def _repeat(text):
@@ -48,7 +59,7 @@ def test_an_answer_needs_the_id_and_the_words(desk):  # noqa: F811
     assert "Your answer:\nYes, it's fine.\n" in shown and "Recording your answer. " + REPEAT in shown
     again = _repeat(shown)
     assert again[:-1] == ["--root", str(desk.root), "--fleet", "example", "task", "question", "answer", desk.id,
-                          "--text", "Yes, it's fine.", "--request-id"]
+                          "--text=Yes, it's fine.", "--request-id"]
     assert str(UUID(again[-1])) == again[-1]
     # The line again is the same answer, neither recorded nor sent a second time.
     assert main(again) == 0 and len(desk.events()) == len(desk.sent) == 1
@@ -68,18 +79,33 @@ def test_an_answer_from_a_file_is_repeated_from_any_folder(desk, tmp_path, monke
     assert main(again) == 0 and len(desk.events()) == len(desk.sent) == 1
 
 
-def _as_a_shell_reads(line):
-    """The text in a printed command, as bash hands it on."""
-    read = subprocess.run(["/bin/bash", "-c", "claudlobby() { printf '%s\\0' \"$@\"; }; " + line],
-                          capture_output=True, timeout=20, check=True).stdout.decode().split("\0")
-    return read[read.index("--text") + 1]
+def _as_shells_read(line, folder):
+    """The words of a printed command, as every one of ``SHELLS`` hands them on. Each has a session of its own: where the
+    tests run in a terminal, zsh would read from that and wait."""
+    read = []
+    for shell, first in SHELLS:
+        (folder / "words").write_bytes(b"")
+        ran = subprocess.run(shell, cwd=folder, env={"PATH": "/usr/bin:/bin", "HOME": str(folder)},
+                             capture_output=True, timeout=20, start_new_session=True,
+                             input=f"{first}claudlobby() {{ printf '%s\\0' \"$@\" > words; }}\n{line}\n".encode())
+        read.append((folder / "words").read_text().split("\0")[:-1])
+        assert read[-1] == read[0] != [], (shell, ran.stderr)
+    return read[0]
 
 
-def test_an_answer_of_several_lines_is_repeated_on_one_and_reads_back_the_same(desk):  # noqa: F811
+def test_an_answer_of_several_lines_is_repeated_on_one_and_reads_back_the_same(desk, tmp_path):  # noqa: F811
     text = "It's\nyes\\no\té 1"
     _answers(desk, "--text", text)
     line = desk.shown[0].partition(REPEAT + "\n")[2].strip()
-    assert "\n" not in line and "\t" not in line and "é" in line and _as_a_shell_reads(line) == text
+    assert "\n" not in line and "\t" not in line and "é" in line
+    assert "--text=" + text in _as_shells_read(line, tmp_path)
+
+
+@pytest.mark.parametrize("text", ODD.values(), ids=ODD)
+def test_an_answer_of_odd_words_is_repeated_as_it_was_given(desk, tmp_path, text):  # noqa: F811
+    _answers(desk, "--text=" + text)
+    again = _as_shells_read(desk.shown[0].partition(REPEAT + "\n")[2].strip(), tmp_path)
+    assert main(again) == 0 and len(desk.events()) == len(desk.sent) == 1
 
 
 def test_nothing_is_said_of_recording_before_the_word_is_typed(desk):  # noqa: F811
@@ -198,19 +224,26 @@ def test_a_comment_needs_the_id_and_the_words(note):
     again = _repeat(err)
     assert again[:-1] == ["--root", str(note.root), "--fleet", "example", "task", "feedback", note.task,
                           "--actor", "human:reviewer", "--expected-assignment", "none",
-                          "--text", "Please use the darker blue.", "--request-id"]
+                          "--text=Please use the darker blue.", "--request-id"]
     assert note.row() == ("human:reviewer", None, "Please use the darker blue.")
     # The line again is the same comment, neither recorded nor sent a second time.
     out, err = note.types(*again)
     assert (out, err) == (HAS_IT, "") and note.recorded == 0 and len(note.calls) == 1
 
 
-def test_a_comment_that_would_act_on_the_screen_is_written_out_and_reads_back_the_same(note):
+def test_a_comment_that_would_act_on_the_screen_is_written_out_and_reads_back_the_same(note, tmp_path):  # noqa: F811
     text = "It's\nyes\\no\t\x1b[2J \u202eé 1"
     _out, err = note.says(text=text)
     line = err.partition(REPEAT + "\n")[2].strip()
     assert "\x1b" not in err and "\u202e" not in err and "\n" not in line and "é" in line
-    assert _as_a_shell_reads(line) == text
+    assert "--text=" + text in _as_shells_read(line, tmp_path)
+
+
+@pytest.mark.parametrize("text", ODD.values(), ids=ODD)
+def test_a_comment_of_odd_words_is_repeated_as_it_was_given(note, tmp_path, text):  # noqa: F811
+    _out, err = note.types("--fleet", "example", "task", "feedback", note.task, "--text=" + text)
+    out, err = note.types(*_as_shells_read(err.partition(REPEAT + "\n")[2].strip(), tmp_path))
+    assert (out, err) == (HAS_IT, "") and note.row()[2] == text and note.recorded == 0 and len(note.calls) == 1
 
 
 def test_a_comment_says_whose_the_task_is_or_was(note):
@@ -248,7 +281,7 @@ def test_two_people_on_record_are_named_and_nobody_is_picked(note):
                                         "Run this with your name in place of NAME:\n  claudlobby ")
     assert _counts(note.root) == before and note.calls == []
     again = shlex.split(err.splitlines()[-1])[1:]
-    assert again[4:-1] == ["task", "feedback", note.task, "--text", "Please use the darker blue.", "--actor", "human:NAME",
+    assert again[4:-1] == ["task", "feedback", note.task, "--text=Please use the darker blue.", "--actor", "human:NAME",
                            "--request-id"] and str(UUID(again[-1])) == again[-1]
     out, err = note.types(*("human:alex" if word == "human:NAME" else word for word in again))
     assert "Recording your comment as human:alex. Nobody" in err and note.row()[0] == "human:alex" and out == HAS_IT
@@ -338,6 +371,19 @@ def test_a_bot_and_a_timer_at_a_terminal_comment_nothing_with_the_short_form_eit
     out, err = note.says(expected=4)
     assert out == "" and "Recording" not in err and "on record" not in err
     assert note.recorded == 0 and note.calls == []
+
+
+@pytest.mark.parametrize("words, said", [
+    (("question", "answer", "made-up", "--text", "Yes"), "--request-id is missing"),
+    (("feedback", "made-up", "--text", "Yes"), "--request-id, --actor and --expected-assignment are missing"),
+    (("permission", "approve", "made-up"), "--request-id, --reason and --scope-sha256 are missing"),
+    (("permission", "decline", "made-up"), "--request-id, --reason and --scope-sha256 are missing")])
+def test_with_standard_input_closed_the_answer_is_the_one_without_a_terminal(words, said, monkeypatch, capsys):
+    seen = []
+    for stdin in (SimpleNamespace(isatty=lambda: False), None):  # None is what Python has when it is closed
+        monkeypatch.setattr("sys.stdin", stdin)
+        seen.append((main(["--root", "made-up", "task", *words]), *capsys.readouterr()))
+    assert seen[0] == seen[1] and seen[0][:2] == (2, "") and said in seen[0][2]
 
 
 @pytest.mark.parametrize("words", [("task", "question", "answer"), ("task", "feedback")])
