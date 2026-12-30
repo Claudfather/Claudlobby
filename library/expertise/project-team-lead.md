@@ -91,8 +91,8 @@ After an approving verdict:
    Once approved, merge with the same branch and commit:
    `claudlobby --json project merge PROJECT --branch BRANCH --commit FULL_SHA --permission PERMISSION_ID --request-id UUID`
    If the owner declines, ask them what to change.
-5. Make sure that it says merged, then complete the task and reply to the original
-   request with the result.
+5. Make sure that the merge command succeeded, then complete the task and reply to
+   the original request with the result.
 
 A doubt that a reviewer reports, before or after its verdict, counts as `CHANGES`:
 have it settled and the commit reviewed again before you merge or ask.
