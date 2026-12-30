@@ -124,9 +124,10 @@ def test_update_names_the_note_that_it_ends(later, monkeypatch, capsys):  # noqa
 def test_a_bot_without_a_session_is_not_started_and_keeps_its_note(later, monkeypatch, capsys):  # noqa: F811
     """The line names it too, without a look for its session, and says that the update restarts those that run."""
     _seen(later, monkeypatch)
-    (runs, gone), said = later.bots[:2], []
-    unit, = (unit for unit in later.states if gone in unit)
-    later.states[unit] = "enabled loaded inactive"
+    (runs, gone), units, said = later.bots[:2], later.native.states, []
+    name = f"com.claudlobby.{later.team}.{gone}"
+    unit, = (unit for unit in units if unit.split("/")[-1].removesuffix(".service") == name)
+    units[unit] = "enabled loaded inactive"
     for bot in (runs, gone):
         _leave(later, bot)
     monkeypatch.setattr(updater, "_say", said.append)
@@ -135,7 +136,7 @@ def test_a_bot_without_a_session_is_not_started_and_keeps_its_note(later, monkey
     assert line.startswith(f"2 bots have a note {NOTE}. This update restarts those that run, and that ends their ")
     assert f"{later.team}/{runs}, " in line and f"{later.team}/{gone}, " in line
     assert leave_alone.standing(later.folder(runs)) is None
-    assert leave_alone.standing(later.folder(gone)) is not None and later.states[unit] == "enabled loaded inactive"
+    assert leave_alone.standing(later.folder(gone)) is not None and units[unit] == "enabled loaded inactive"
 
 
 def test_config_apply_names_nothing(tmp_path, monkeypatch, capsys):
