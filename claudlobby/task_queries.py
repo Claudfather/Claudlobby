@@ -11,9 +11,10 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import json
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Literal, NamedTuple, NoReturn
 from uuid import UUID
@@ -21,6 +22,7 @@ from uuid import UUID
 from .plane.queries import (ASSIGNMENT_DELIVERIES_SQL, ATTEMPTS_AT_DELIVERIES_SQL, DELIVERIES_OF_ASSIGNMENTS_SQL,
                             DELIVERY_ATTEMPTS_SQL, DELIVERY_MESSAGE_SQL, DELIVERY_STATUS_SQL, ESCALATION_IGNORED,
                             EVENT_OCCURRED_AT_SQL, PEOPLE_SQL)
+from . import task_match
 from .plane.time import instant_key
 from .reference_hints import PREFIX_MIN_HEX, ReferenceCandidate, ReferenceHint, id_shape
 from .task_state import TASK_EMITTER, Assignment, Task, TaskIssue, TaskSnapshot, legacy_display_id, read_tasks
@@ -80,6 +82,11 @@ class TaskPage:
     # Includes unresolved/orphan history even when it cannot match a state
     # filter. A default-open result must not silently certify a healthy fleet.
     issues: tuple[TaskIssue, ...]
+    # With ``match``: where each item holds the words (by task ID), how many tasks were searched, and how many of
+    # the page's tasks, or of the searched ones when the page is empty, have a text that the record does not keep.
+    found: dict = field(default_factory=dict)
+    searched: int | None = None
+    unkept: int = 0
 
 
 @dataclass(frozen=True)
@@ -233,7 +240,7 @@ def past_moment(conn: sqlite3.Connection, asked: str) -> tuple[str, str]:
 def list_tasks(conn: sqlite3.Connection, *, fleet_uid: str, state: ListState = "open",
                bot_uid: str | None = None, limit: int = 100,
                cursor: str | None = None, snapshot: TaskSnapshot | None = None,
-               as_of: str | None = None) -> TaskPage:
+               as_of: str | None = None, match: tuple[str, ...] | None = None) -> TaskPage:
     """Oldest admitted work first, then canonical ID; default is open intake.
 
     Unknown states appear with ``state='all'`` and through canonical show;
@@ -243,6 +250,8 @@ def list_tasks(conn: sqlite3.Connection, *, fleet_uid: str, state: ListState = "
     *snapshot* is the fleet's ``read_tasks`` that a caller already holds in the
     same transaction; None reads it here. *as_of*, from ``past_moment``, reads
     the tasks as they stood then, and a cursor belongs to that moment.
+    With *match*, words from ``task_match.words_in``, only the tasks whose texts hold every one, newest admitted
+    work first. A cursor belongs to its words and holds a digest of them, not the words.
     """
     _scope(fleet_uid, bot_uid)
     if not isinstance(state, str) or state not in _STATES:
@@ -252,16 +261,32 @@ def list_tasks(conn: sqlite3.Connection, *, fleet_uid: str, state: ListState = "
     scope = {"fleet_uid": fleet_uid, "state": state, "bot_uid": bot_uid, "limit": limit}
     if as_of is not None:
         scope["as_of"] = as_of
+    if match is not None:
+        scope["match"] = hashlib.sha256("\0".join(match).encode("utf-8", "surrogatepass")).hexdigest()
     after = _after(cursor, scope)
     if snapshot is None:
         snapshot = read_tasks(conn, fleet_uid=fleet_uid, as_of=as_of)
-    matches = sorted((task for task in snapshot.tasks
-                      if (state == "all" or (task.open if state == "open" else task.state == state))
-                      and (bot_uid is None or _matches_bot(task, bot_uid))
-                      and (after is None or _key(task) > after)), key=_key)
+    eligible = [task for task in snapshot.tasks
+                if (state == "all" or (task.open if state == "open" else task.state == state))
+                and (bot_uid is None or _matches_bot(task, bot_uid))]
+    found = {}
+    if match is None:
+        matches = sorted((task for task in eligible if after is None or _key(task) > after), key=_key)
+    else:
+        matches = []
+        for task in sorted(eligible, key=_key, reverse=True):
+            if (after is None or _key(task) < after) and (places := task_match.places(task, match)):
+                matches.append(task)
+                found[task.task_id] = places
+                if len(matches) > limit:  # one more than the page says that the list goes on
+                    break
     items = tuple(matches[:limit])
     token = _cursor(scope, _key(items[-1])) if len(matches) > limit else None
-    return TaskPage(snapshot.schema_version, fleet_uid, items, token, snapshot.issues)
+    if match is None:
+        return TaskPage(snapshot.schema_version, fleet_uid, items, token, snapshot.issues)
+    return TaskPage(snapshot.schema_version, fleet_uid, items, token, snapshot.issues,
+                    {task.task_id: found[task.task_id] for task in items}, len(eligible),
+                    sum(map(task_match.has_unkept, items or eligible)))
 
 
 def task_board_candidates(conn: sqlite3.Connection, *, fleet_uid: str | None,
