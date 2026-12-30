@@ -34,9 +34,10 @@ _PKG = Path(claudlobby.__file__).parent
 # plain ``open() + .read()`` or ``json.load(fh)`` (no trailing ``s``) registers
 # just like ``json.loads`` / ``.read_text()`` did (#731; the old regex missed both).
 # ``yaml.SafeLoader(...)`` counts as a parse too, and so does each call of
-# config.py's own ``_read_document``, which parses with it.
+# config.py's own ``_read_document``, which parses with it: by its bare name and
+# as ``config._read_document(...)``.
 _READ_CALLS = {"open", "_read_document"}
-_READ_METHODS = {"read", "read_text", "read_bytes", "readlines"}
+_READ_METHODS = {"read", "read_text", "read_bytes", "readlines", "_read_document"}
 _PARSE_METHODS = {"load", "loads", "safe_load", "SafeLoader"}
 _PARSE_BASES = {"json", "yaml", "tomllib", "pickle"}
 
@@ -189,16 +190,17 @@ def test_no_unguarded_raw_source_reads():
     )
 
 
-def test_a_later_read_through_read_document_turns_the_list_red(tmp_path, monkeypatch):
+@pytest.mark.parametrize("name", ["_read_document", "config._read_document"])
+def test_a_later_read_through_read_document_turns_the_list_red(tmp_path, monkeypatch, name):
     for module in ("config.py", "composer.py", "connectors.py"):
         (tmp_path / module).write_text((_PKG / module).read_text())
     monkeypatch.setattr(sys.modules[__name__], "_PKG", tmp_path)
     test_no_unguarded_raw_source_reads()  # an unchanged copy holds
     with (tmp_path / "composer.py").open("a") as source:
-        source.write("\n\ndef later(text):\n    return _read_document(text, 'later.yaml', [])\n")
+        source.write(f"\n\ndef later(text):\n    return {name}(text, 'later.yaml', [])\n")
     with pytest.raises(AssertionError, match="New raw parse/read site") as red:
         test_no_unguarded_raw_source_reads()
-    assert "_read_document(text,'later.yaml',[])" in str(red.value)
+    assert f"{name}(text,'later.yaml',[])" in str(red.value)
 
 
 def _find_system_yaml() -> Path | None:
