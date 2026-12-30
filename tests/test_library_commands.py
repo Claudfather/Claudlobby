@@ -6,6 +6,7 @@ import json
 from claudlobby.command_result import execute
 from claudlobby.commands import library
 from claudlobby.paths import Paths
+from claudlobby.plane.team_words import PARTS
 from tests.package_fixtures import source_package
 
 
@@ -91,6 +92,36 @@ def test_list_covers_every_library_directory_that_holds_items(monkeypatch, tmp_p
             for path in directory.rglob("*"))}
     assert "principles" in holding_items
     assert holding_items <= listed
+
+
+def test_list_says_what_a_shipped_job_does(monkeypatch, tmp_path, capsys):
+    paths = Paths(root=tmp_path / "data-root", fleet_dir=tmp_path / "external-fleet", package=source_package())
+    own = paths.overlay_library / "expertise"
+    own.mkdir(parents=True)
+    (own / "code-review.md").write_text("the team's own words for a shipped job")
+    (own / "made-up-job.md").write_text("a job of the team's own")
+    monkeypatch.setattr(library, "_paths", lambda args: paths)
+    assert execute("library.list", lambda: library.dispatch(_args("library.list", json=True)), json_output=True) == 0
+    items = {(row.pop("kind"), row.pop("name")): row for row in json.loads(capsys.readouterr().out)["data"]["items"]}
+    line = PARTS["expertise", "software-engineering"][0]
+    assert items["expertise", "software-engineering"] == {"source": "base", "line": line}
+    # A file of the team's own, a job without a line and every other kind stay as they were.
+    assert items["expertise", "code-review"] == items["expertise", "made-up-job"] == {"source": "overlay"}
+    assert items["expertise", "orchestration"] == {"source": "base"}
+    assert ("skills", "dispatch") in PARTS
+    assert {kind for (kind, _name), row in items.items() if "line" in row} == {"expertise"}
+    assert execute("library.list", lambda: library.dispatch(_args("library.list")), json_output=False) == 0
+    text = capsys.readouterr().out.splitlines()
+    assert {f"  software-engineering: {line}", "  code-review (override)", "  made-up-job (override)",
+            "  orchestration", "  dispatch"} <= set(text)
+
+
+def test_every_job_for_a_new_bot_has_its_line(tmp_path):
+    names = {row["name"] for row in library._list(Paths(root=tmp_path, package=source_package())).data["items"]
+             if row["kind"] == "expertise" and "line" not in row}
+    # The lead of a team, the helper of the setup, and the team that looks after this framework.
+    assert names == {"orchestration", "setup-assistant", "ai-platform-engineering", "ai-platform-lead",
+                     "ai-platform-monitor", "ai-platform-reviewer"}, "add its line to claudlobby/plane/team_words.py"
 
 
 def test_create_json_never_prompts_and_preview_stays_in_overlay(monkeypatch, tmp_path, capsys):

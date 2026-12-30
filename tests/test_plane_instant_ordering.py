@@ -3,7 +3,7 @@
 Real emit fixtures live wholly below tmp_path; historical malformed rows are
 introduced only into that private DB. No daemon, live socket or service runs.
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import sqlite3
 import time
 
@@ -12,6 +12,7 @@ import pytest
 from claudlobby.plane import db, registry_read as rr
 from claudlobby.plane.emit_api import emit_batch
 from claudlobby.plane.queries import REG_CURRENT_KEYS_SQL
+from claudlobby.plane.time import moment_back
 from claudlobby.plane.utilization import heartbeat_series, bot_utilization
 from tests.test_plane_registry_read import BOT, _bot, _conn, _done, _root, _snap, _tomb
 
@@ -190,3 +191,22 @@ def test_registration_is_idempotent_even_with_an_active_cursor():
     assert cur.fetchone() == first
     assert conn.execute("SELECT claudlobby_instant_key('bad')").fetchone() == (None,)
     conn.close()
+
+
+@pytest.mark.parametrize("typed, back", [("1m", timedelta(minutes=1)), ("30m", timedelta(minutes=30)),
+                                         ("24h", timedelta(hours=24)), ("7d", timedelta(days=7))])
+def test_a_number_of_minutes_hours_or_days_is_that_far_back_from_now(typed, back):
+    before = datetime.now(timezone.utc)
+    moment = moment_back(typed)
+    after = datetime.now(timezone.utc)
+    assert before - back <= moment <= after - back
+
+
+@pytest.mark.parametrize("typed", [
+    "0d", "-1d", "1w", "7D", "07d", "7 d", " 7d", "7d\n", "1.5d", "d", "7", "", None,
+    "\N{ARABIC-INDIC DIGIT SEVEN}d", "2026-12-23T00:00:00+01:00",
+    "999999d",  # further back than a calendar goes
+    "1000000m",
+])
+def test_nothing_else_is_read_as_a_time_back(typed):
+    assert moment_back(typed) is None

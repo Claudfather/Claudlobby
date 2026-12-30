@@ -140,3 +140,15 @@ A message is not a task. To see your team's open tasks:
 ```
 
 With none open, it prints `No open tasks in fleet example.` With `--state all`, the list has the finished tasks too.
+
+## Before you are away
+
+`"$CLI" --root "$DATA" --fleet example fleet stop` stops your team: each bot finishes its step, your lead last, and `fleet start` brings them back. The scheduled jobs go on running and can still send alerts.
+
+No task ends by itself, but a bot's assignment does: once its deadline is more than 7 days past and nothing was recorded on it in those 7 days. With the default deadline that is about 8 days after the task was given out, and the task then waits to be given out again. To keep one longer, move its deadline past your return (`task list --json` names each `current_assignment_id`):
+
+```bash
+"$CLI" --root "$DATA" --fleet example assignment reschedule ASSIGNMENT_ID --expected-by 2027-01-20T09:00:00Z --reason "away" --request-id UUID
+```
+
+For `UUID`, take a new one each time: `"$PYTHON" -I -c 'import uuid; print(uuid.uuid4())'` prints it.
