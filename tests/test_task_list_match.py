@@ -52,7 +52,8 @@ class Record:
                           (f"{day}T12:00:00+00:00", f"{day}T12:00:01+00:00", event_id))
 
 
-NOT_SEARCHED = "Answers to questions, comments, and the reasons of a move or a permission, are not searched."
+NOT_SEARCHED = ("Answers to questions, comments, delivered instructions, and the reasons of a move or a permission, "
+                "are not searched.")
 
 
 def _found(capsys, root, *words):
@@ -141,13 +142,13 @@ def test_state_bot_limit_and_cursor_work_and_a_cursor_belongs_to_its_words(team,
     assert "zebra" not in base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)).decode()
     assert list(_found(capsys, root, "--match", "zebra", "--limit", "2", "--cursor", token)) == ["a"]
     said = _plain(capsys, root, "--match", "zebra", "--limit", "2")
-    assert said[-2] == ("This page searched part of the 3 tasks in every state: titles, requests, reports, "
+    assert said[-2] == ("This page covers part of the 3 tasks in every state: titles, requests, reports, "
                         f"questions and reasons. {NOT_SEARCHED} The list goes on.")
     assert said[-1] == f"next_cursor: {token}"
     last = _plain(capsys, root, "--match", "zebra", "--limit", "2", "--cursor", token)[-1]
-    assert last.startswith("This page searched part of the 3 tasks in every state: ") and "goes on" not in last
+    assert last.startswith("This page covers part of the 3 tasks in every state: ") and "goes on" not in last
     narrowed = _plain(capsys, root, "--match", "zebra", "--bot", "worker", "--limit", "2")
-    assert narrowed[-2].startswith("This page searched part of the 3 tasks that match --bot worker: ")
+    assert narrowed[-2].startswith("This page covers part of the 3 tasks that match --bot worker: ")
     assert _plain(capsys, root, "--match", "zebra", "--limit", "3")[-1].startswith("Searched 3 tasks in every state: ")
     for words in (("--match", "zebra a"), ()):
         error = _call(capsys, root, "task", "list", *words, "--limit", "2", "--cursor", token, expected=2)["error"]

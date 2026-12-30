@@ -19,11 +19,15 @@ expertise and other composition components.
 claudlobby --json brief
 claudlobby --json fleet inbox
 claudlobby --json task list
+claudlobby --json task list --match "WORDS"
 claudlobby --json task show TASK_ID
 claudlobby --json task reviews OWNER/REPO --pr N
 claudlobby --json assignment show ASSIGNMENT_ID
 claudlobby --json workstream list
 ```
+
+On `task list --match`: the tasks, in every state, that hold each of the words in their title,
+request, reports, questions or reasons. `matched_in` says where; `task show` holds the texts.
 
 On `task reviews`: `data.prs[].opened_by` is the bot (`bot:FLEET/NAME`) whose recorded
 `gh pr create` opened the PR, and null when no record of this computer names one: a person,
