@@ -370,6 +370,14 @@ class Paths:
     fleet_dir: Path | None = None
     seed: bool = False
     vault_root: Path | None = None
+    published_resources: dict[Path, bytes] = field(
+        default_factory=dict, kw_only=True, compare=False, hash=False, repr=False)
+
+    def library_text(self, path: Path) -> str:
+        """The same text for the composition and the scan of what a bot is told."""
+        if path in self.published_resources:
+            return self.published_resources[path].decode().replace("\r\n", "\n").replace("\r", "\n")
+        return path.read_text(encoding="utf-8")
 
     def __post_init__(self) -> None:
         for name in ("root", "fleet_dir", "vault_root"):

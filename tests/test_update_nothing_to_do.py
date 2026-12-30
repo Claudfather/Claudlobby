@@ -203,8 +203,12 @@ def test_a_finished_record_that_is_not_settled_is_not_looked_at(newest):
         record["config_committed"] = False
         store.save(record)
     assert not updater._pending(record) and record["target"] == newest.newest
-    assert _apply(newest)["job"] == {"dispatch": "started"}
-    assert newest.looks == []
+    # Neither a no-op nor publication is safe without proof of the previous local inputs.
+    runs = list(newest.dispatches)
+    with pytest.raises(updater.UpdateError, match="cannot verify local inputs"):
+        _apply(newest)
+    assert newest.looks == [] and newest.dispatches == runs
+    assert read_update(newest.installation)["request_id"] == record["request_id"]
 
 
 def test_an_update_that_has_not_seen_a_bot_it_told_to_start_is_not_settled(case):

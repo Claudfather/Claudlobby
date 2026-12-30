@@ -250,6 +250,11 @@ def load_library_items_overlay(items: list[str], paths, kind: str) -> list[Libra
     Overlay precedence: for any given file path, the fleet overlay wins
     over the public base.
     """
+    def load(path):
+        if kind == "resources" and path in paths.published_resources:
+            return library_item(path, *parse_frontmatter(paths.library_text(path)))
+        return load_library_item(path)
+
     out: list[LibraryItem] = []
     seen_paths: set[str] = set()  # tracks "dir/name" relative keys for folder loads
 
@@ -263,7 +268,7 @@ def load_library_items_overlay(items: list[str], paths, kind: str) -> list[Libra
                 if full_key in seen_paths:
                     continue
                 seen_paths.add(full_key)
-                item = load_library_item(path)
+                item = load(path)
                 if item is not None:
                     out.append(item)
         else:
@@ -274,7 +279,7 @@ def load_library_items_overlay(items: list[str], paths, kind: str) -> list[Libra
             path = paths.find_library_file(kind, name, ".md")
             if path is None:
                 continue
-            item = load_library_item(path)
+            item = load(path)
             if item is not None:
                 out.append(item)
     return out
