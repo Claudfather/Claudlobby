@@ -50,6 +50,8 @@ RULES = [
     (("lead",), "claudlobby --json project merge PROJECT --checked --task TASK_ID"),
     (("lead",), "A doubt that a reviewer reports, before or after its verdict, counts as `CHANGES`"),
     (("lead",), "claudlobby --json project merge --request PROJECT"),
+    (("lead",), "two short lines for somebody who has never seen code"),
+    (("lead",), "Never claim a test or a check that you have no report of."),
     (("lead",), "Once approved, merge with the same branch and commit"),
     (("lead",), "then complete the task and reply to the original request with the result"),
     (("lead",), "Do not file issues or pre-scope unrequested work."),
