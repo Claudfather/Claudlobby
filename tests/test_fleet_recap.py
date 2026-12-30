@@ -9,6 +9,7 @@ import sqlite3
 import pytest
 
 from claudlobby.__main__ import main
+from claudlobby.finished_tasks import SUMMARY, TITLE, shortened
 from claudlobby.plane.db import db_file
 from claudlobby.plane.time import SINCE_FORMS
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401 — activation and short socket root
@@ -229,3 +230,18 @@ def test_recap_refuses_a_since_that_names_no_time(active, capsys):
     for typed in (["--since", "1w"], ["--since", "0d"], ["--since", "-1d"]):
         error = _call(capsys, root, "fleet", "recap", *typed, expected=2)["error"]
         assert (error["code"], error["message"]) == ("invalid_argument", SINCE_FORMS), typed
+
+
+def test_recap_cuts_a_long_title_and_long_words_as_the_finished_list_does(active, capsys):
+    root, host = active
+    record = Record(root, host)
+    record.task("done", ("completed", _ago(days=1), {"summary": "word " * 400}))
+    record.task("stuck", ("blocked_waiting", _ago(days=2), {"reason": "word " * 400}))
+    with record.conn as conn:
+        conn.execute("UPDATE work_items SET title=?", ("title " * 400,))
+    data = _recap(capsys, root)
+    done, stuck = data["finished"][0], data["blocked"][0]
+    assert (done["summary"], done["title"]) == (shortened("word " * 400, SUMMARY), shortened("title " * 400, TITLE))
+    assert stuck["blocked_reason"] == shortened("word " * 400, SUMMARY)
+    assert max(map(len, _text(capsys, root))) < TITLE + SUMMARY + 100
+

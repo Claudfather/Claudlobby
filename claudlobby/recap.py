@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import sqlite3
 
-from .finished_tasks import words_of
+from .finished_tasks import SUMMARY, TITLE, shortened, words_of
 from .plain_words import visible
 from .plane.time import instant_key
 from .review_queries import task_report_pr_urls
@@ -33,12 +33,13 @@ def _row(task, names: dict, said: dict) -> dict:
         held = task.assignments[-1] if task.assignments else None
     row = dict.fromkeys(("ended_at", "holder", "summary", "blocked_since", "blocked_reason", "expired_at",
                          "handed_on_at"))
-    row.update(task_id=task.task_id, title=task.title, state=task.state,
+    row.update(task_id=task.task_id, title=shortened(task.title, TITLE), state=task.state,
                admitted_at=task.occurred_at, pr_urls=[])
     if held is not None:
         row["holder"] = names.get(held.assignee_uid, held.assignee_uid)
     if end is not None:
-        row["ended_at"], row["summary"], said[task.task_id] = end.occurred_at, words_of(end)[0], end
+        row["ended_at"], row["summary"] = end.occurred_at, shortened(words_of(end)[0], SUMMARY)
+        said[task.task_id] = end
         return row
     row["handed_on_at"] = _handed_on(task)
     if task.current_assignment is None and task.assignments:
@@ -49,7 +50,8 @@ def _row(task, names: dict, said: dict) -> dict:
         waits = [event for event in task.history if event.event == "blocked_waiting"]
         if waits:
             said[task.task_id] = waits[-1]
-            row["blocked_since"], row["blocked_reason"] = waits[-1].occurred_at, words_of(waits[-1])[0]
+            row["blocked_since"] = waits[-1].occurred_at
+            row["blocked_reason"] = shortened(words_of(waits[-1])[0], SUMMARY)
     return row
 
 
