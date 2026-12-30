@@ -2500,10 +2500,12 @@ def _application_stage(store, stage, *, source=None, python=None, runtime_fd=Non
 
 
 def _candidate_revision(store, source):
+    record = store.load()
     result = _git(store.installation, "-C", source, "rev-parse", "--verify", "HEAD^{commit}")
-    if result.stdout.decode().strip() != store.load()["target"]:
+    if result.stdout.decode().strip() != record["target"]:
         raise UpdateError("candidate checkout differs from frozen target")
-    dirty = _git(store.installation, "-C", source, "status", "--porcelain=v1", "--untracked-files=all")
+    extra = ["--ignored"] if record.get("before") == _FIRST_UPGRADE_PREDECESSOR else []
+    dirty = _git(store.installation, "-C", source, "status", "--porcelain=v1", "--untracked-files=all", *extra)
     if dirty.stdout:
         raise UpdateError("candidate checkout has changed; leave its files intact")
     top = _git(store.installation, "-C", source, "rev-parse", "--show-toplevel").stdout.decode().strip()
@@ -3667,6 +3669,8 @@ def _discard_candidate_checkout(store, record):
     request id, which nothing reuses."""
     if record.get("candidate_source") is None:
         return
+    if _first_upgrade_candidate_stage(record, "retire-render"):
+        return _remove_candidate_checkout(store, record)
     source = _plain(store.work / ("candidate-" + record["request_id"]))
     if record["candidate_source"] != str(source):
         raise UpdateError("candidate cleanup ownership differs; files retained")
@@ -5831,7 +5835,7 @@ def _close_waited_out(store):
         if _ran_out(record) and record.get("mission_edit") is not None:
             record = _application_stage(store, "check-inputs")  # a run that was ended has not looked at the bots
         if _ran_out(record):
-            close_untouched_update(store)
+            return close_untouched_update(store)
     except Exception as exc:
         _say(f"claudlobby update: this update was not closed: {type(exc).__name__}: {_reason({}, exc)}")
 
@@ -5903,7 +5907,9 @@ def _run_native_update(installation):
             return result
         except BaseException as exc:  # whatever stops a run, its record says what
             failure = exc
-            raise
+            if not (entered and isinstance(exc, UpdateError)
+                    and _first_upgrade_candidate_stage(record, "retire-render") and _ran_out(store.load())):
+                raise
         finally:
             hold()
             try:
@@ -5918,7 +5924,13 @@ def _run_native_update(installation):
                 if speaks:  # the notice first: the computer may be shutting down
                     _notify_unfinished(store, failure)
                     _record_stopped_run(store, failure)
-                    _close_waited_out(store)  # last: the record of the update before it stands again
+                    restored = _close_waited_out(store)  # last: the record of the update before it stands again
+        # The request remains refused. A completed no-effect close must leave
+        # the shared native unit idle for the verified predecessor's next try.
+        if not restored or not healthy_done(restored) or restored["target"] != record["before"]:
+            raise failure
+        _say(f"First upgrade {record['request_id']} closed without changing the installation: {error_line(failure)}")
+        return restored
 
 
 #: The record's collections that grow with the units and files an update touches. On one host with

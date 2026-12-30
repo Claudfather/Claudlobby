@@ -628,16 +628,32 @@ def test_first_upgrade_decline_can_finish_closing_after_checkout_removal(tmp_pat
     monkeypatch.setattr(git_update, "_FIRST_UPGRADE_PREDECESSOR", held["before"])
     _decline(directory, held)
 
-    def interrupt(store, request_id):
-        assert request_id == held["request_id"] and not Path(held["candidate_source"]).exists()
-        raise KeyboardInterrupt
-
+    source = Path(held["candidate_source"])
     with monkeypatch.context() as patch:
-        patch.setattr(git_update, "_put_back_replaced", interrupt)
+        def before_removal(store, record):
+            assert source.exists() and not (store.work / "render").exists()
+            raise KeyboardInterrupt
+        patch.setattr(git_update, "_discard_candidate_checkout", before_removal)
         with pytest.raises(KeyboardInterrupt):
             git_update.apply_or_continue(case.installation, expected_request_id=held["request_id"])
     with UpdateStore(case.installation) as store:
         assert git_update.closing_update(store, store.load())["refused"]
+        foreign = source / "local-note"
+        with (case.installation.source / ".git/info/exclude").open("a") as out:
+            out.write("\nlocal-note\n")
+        foreign.write_text("keep")
+        with pytest.raises(UpdateError, match="checkout has changed"):
+            git_update.close_untouched_update(store)
+        assert foreign.read_text() == "keep"
+        foreign.unlink()
+
+        def after_removal(store, request_id):
+            assert request_id == held["request_id"] and not source.exists()
+            raise KeyboardInterrupt
+        with monkeypatch.context() as patch:
+            patch.setattr(git_update, "_put_back_replaced", after_removal)
+            with pytest.raises(KeyboardInterrupt):
+                git_update.close_untouched_update(store)
         # The reader is gone, so even trying to enter the retirement stage is a failure.
         monkeypatch.setattr(git_update, "_application_stage", lambda *a: pytest.fail("retiring twice"))
         restored = git_update.close_untouched_update(store)
