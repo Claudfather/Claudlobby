@@ -1510,7 +1510,10 @@ def _quiesce(store, adapter):
                        if item.get("stop") and item["intent"].get("manager") == "Darwin"), key=order):
         unload_again(store, key, adapter)
     left = sorted((key for key, item in store.load()["consumers"].items() if item.get("stop") != "done"), key=order)
-    for (turn, _not_lead), keys in groupby(left, key=lambda key: order(key)[:2]):
+    def group(key):
+        turn, not_lead, _ = order(key)
+        return turn, turn == 2 and not_lead
+    for (turn, _not_lead), keys in groupby(left, key=group):
         if turn == 2:  # the bots: all leads are down before the first of the others stops
             _stop_together(store, list(keys), adapter)
             continue

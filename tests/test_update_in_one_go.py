@@ -3,7 +3,8 @@
 The real supervisor.sh runs here, against a stand-in for systemd's user manager. It keeps what decides the outcome: a
 file in the units folder hides a runtime mask, a definition counts once the manager has loaded it, every mask and
 unmask loads all definitions again, a waiting timer that is masked by then has failed, a masked unit doesn't start, and
-a held timer's one elapse runs its service's loaded ExecCondition=. A joint call can be cut off or fail before it did anything, half way, or after all of it.
+a held timer's one elapse runs its service's loaded ExecCondition=. A joint call can be cut off or fail before it did
+anything, half way, or after all of it.
 """
 import base64
 from copy import deepcopy
@@ -442,6 +443,20 @@ def test_new_timers_that_a_restart_of_the_computer_started_are_taken_as_they_run
     new_units.restore()
     assert {item["restore"] for item in new_units.record["consumers"].values()} == {"done"}
     assert not new_units.calls("start")
+
+
+def test_a_new_timer_that_went_down_again_forgets_the_run_of_its_joint_start(new_units, tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "share"))
+    stamps = tmp_path / "share/systemd/timers"
+    stamps.mkdir(parents=True)
+    new_units.adapter.cut = ("after", "svc_activation_resume_each")
+    new_units.cut_off(new_units.restore)
+    for name in NEW_TIMERS:
+        (stamps / f"stamp-{name}").touch()
+    new_units.state(active=dict.fromkeys(NEW_TIMERS, "inactive"))  # somebody stopped them meanwhile
+    new_units.restore()
+    assert [new_units.state()["active"][name] for name in NEW_TIMERS] == ["active"] * 2
+    assert not list(stamps.iterdir())
 
 
 @pytest.mark.parametrize("many", [True, False], ids=["together", "one"])

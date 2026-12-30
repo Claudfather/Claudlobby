@@ -2018,9 +2018,10 @@ def _restore_added(store, record, progress, row, adapter, snapshot, ask=False):
     observed = _native(adapter, row, "svc_inventory_state", installed, row["target"])
     should_start = row["enabled"] and not (row["manager"] == "Linux" and row["scheduled"] and source.suffix != ".timer")
     if progress["restore"] == "pending" and progress.pop(_ASKED_TOGETHER, None) and not observed.endswith(" active"):
+        _forget_last_run(row)  # the start that was asked for has left a new one if it came
         progress["restore"] = "files"
     if (progress["restore"] == "files" and row["manager"] == "Linux" and source.suffix == ".timer"
-            and observed.endswith(" active")):
+            and observed.endswith(" loaded active")):
         _start_pending(store, record, progress)  # its file was there when the computer restarted, which started it
     if progress["restore"] == "files":
         if row["bot_binding"] and should_start:

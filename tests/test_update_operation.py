@@ -842,7 +842,11 @@ def test_the_owner_service_starts_first_after_the_recorder(monkeypatch):
 def test_only_the_timers_and_the_services_go_in_one_call(monkeypatch):
     """The bots, the owner service and the recorder keep a turn of their own, and what one call leaves gets one too."""
     data = _with_owner_and_view()
+    data["consumers"]["team-timer"] = {"intent": {
+        **data["consumers"]["timer"]["intent"], "target": "team.timer", "declaration": {"fleet": "team", "bot": None}}}
+    data["scope"] = _scope(data["consumers"])
     store, events = Store(data), []
+    monkeypatch.setattr(operation, "_fleets", lambda *_: {"team": SimpleNamespace(fleet=SimpleNamespace(manager="lead"))})
     monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: {"fingerprint": "previous"})
     monkeypatch.setattr(operation, "read_rendered", lambda *_: SimpleNamespace(check_inputs=lambda: None))
     monkeypatch.setattr(operation, "_checkpoint", lambda *_args: None)
@@ -859,19 +863,20 @@ def test_only_the_timers_and_the_services_go_in_one_call(monkeypatch):
         return keys if keys == ["job"] else [done("stop")(store, key) for key in keys] and []
     def restore_together(store, keys, adapter, snapshot):
         events.append(keys)
-        if keys == ["timer"]:
-            done("restore")(store, "timer")
+        for key in keys if "timer" in keys else ():
+            done("restore")(store, key)
     monkeypatch.setattr(operation, "quiesce_together", stop_together)
     monkeypatch.setattr(operation, "quiesce_consumer", done("stop"))
     monkeypatch.setattr(operation, "restore_together", restore_together)
     monkeypatch.setattr(operation, "restore_consumer", done("restore"))
     operation.quiesce_operation(store, SessionAdapter())
-    assert events == [["timer"], "timer", ["job"], "job", "bot", "view", "owner", "recorder"]
+    assert events == [["timer", "team-timer"], "timer", "team-timer", ["job"], "job", "bot", "view", "owner", "recorder"]
     events.clear()
     store.record.update(phase="restore", config_committed=True)
     monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: data["candidate_config"])
     operation.restore_operation(store, None)
-    assert events == ["recorder", "owner", ["job", "view"], "job", "view", "bot", ["timer"], "timer"]
+    assert events == ["recorder", "owner", ["job", "view"], "job", "view", "bot",
+                      ["team-timer", "timer"], "team-timer", "timer"]
 
 
 @pytest.mark.parametrize("change", [
