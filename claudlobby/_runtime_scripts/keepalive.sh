@@ -1049,6 +1049,7 @@ menu_look() {
         fi
         [ ! -d "$file" ] || exit 0   # a rename would put the file into it
         rm -f "$file.new"
+        [ ! -e "$file.new" ] || exit 0
         set -C                       # so the write follows no link
         if ! { printf '%s %s\n' "$now" "$since" >"$file.new" && mv -f "$file.new" "$file"; }; then
             rm -f "$file.new"
