@@ -70,6 +70,18 @@ def test_the_request_holds_the_whole_slice_below_its_plan_its_number_and_what_it
     ("P1, P2", (1, 2), False),
     ("P1–P3", (1, 2, 3), False),
     ("P1-P3", (1, 2, 3), False),
+    ("P1 - P3", (1, 2, 3), False),
+    ("P1 -- P3", (1, 2, 3), False),
+    ("`P1`–`P3`", (1, 2, 3), False),
+    ("**P1** – **P3**", (1, 2, 3), False),
+    ("[P1](01_read.md)–[P3](03_guide.md)", (1, 2, 3), False),
+    ("01_read - 03_guide.md", (1, 2, 3), False),
+    ("Slices 1 - 3", (1, 2, 3), False),
+    ("P1 — 3 new tables.", (1,), True),
+    ("P1 … P3", (1, 3), True),
+    ("P1 → P3", (1, 3), True),
+    ("- P1\n- `P3`", (1, 3), False),
+    ("– P1\n– P3", (1, 3), True),
     ("Phase 1 and Phase 3", (1, 3), False),
     ("Slices 1 to 3", (1, 2, 3), False),
     ("phases 1, 2 and 3", (1, 2, 3), False),
@@ -79,9 +91,18 @@ def test_the_request_holds_the_whole_slice_below_its_plan_its_number_and_what_it
     ("Claudron E1 PR4, the 0.2.0 tag, #12 and P2.5", (), True),
 ])
 def test_what_a_slice_waits_for_is_read_out_of_its_dependencies(tmp_path, words, after, shown):
-    """The slices that it names, and its own words wherever they say more than that."""
+    """The slices that it names, and its own words wherever they say more than that, or may."""
     last = read_plan(folder(tmp_path, **{"04_last": document("Last", words)})).slices[-1]
-    assert (last.after, last.words) == (after, words if shown else None)
+    assert (last.after, last.words) == (after, " ".join(words.split()) if shown else None)
+
+
+@pytest.mark.parametrize("waits, steps, after, words", [
+    ("None.\n#### Also\nP2 lands first.", "1. Do it.", (2,), "None. #### Also P2 lands first."),
+    ("P1", "1. Do it.\n### Dependencies\nP2", (1, 2), None),
+])
+def test_a_section_holds_what_stands_below_a_deeper_heading_and_further_down(tmp_path, waits, steps, after, words):
+    last = read_plan(folder(tmp_path, **{"04_last": document("Last", waits, steps=steps)})).slices[-1]
+    assert (last.after, last.words) == (after, words)
 
 
 def test_a_document_that_has_no_number_is_left_out_and_named(tmp_path):
@@ -109,6 +130,9 @@ NO_HEADER = "02_show.md: it does not begin with a header between two lines of --
     ({"00_OVERVIEW": document("")}, "00_OVERVIEW.md: its header has no title"),
     ({"02_show": "# Show\n"}, NO_HEADER),
     ({"02_show": "---\ntitle: [\n---\n"}, "02_show.md: its header can't be read as YAML"),
+    ({"02_show": f"---\ntitle: {'[' * 3000}{']' * 3000}\n---\n"}, "02_show.md: its header can't be read as YAML"),
+    ({"02_show": '---\ntitle: "\\UFFFFFFFF"\n---\n'}, "02_show.md: its header can't be read as YAML"),
+    ({"02_show": '---\ntitle: "\\ud800"\n---\n'}, "02_show.md: its header can't be read as YAML"),
     ({"02_show": document("Show", kind="review")},
      "02_show.md: its header says type review, and a slice has type plan"),
     ({"02_show": document("Show").replace("### Dependencies\nNone\n", "")},
@@ -165,10 +189,12 @@ def test_a_slice_at_the_limit_is_taken_whole(tmp_path):
     assert len(request_text(whole, whole.slices[0]).encode()) == cap
 
 
-def test_a_title_stands_on_one_line_with_control_characters_written_out(tmp_path):
+def test_a_title_stands_on_one_line_and_a_request_writes_its_control_characters_out(tmp_path):
     plan = read_plan(folder(tmp_path, **{"00_OVERVIEW": document(r"Search\nby \e[31mwords"),
                                          "01_read": document(r"Read\u202e it")}))
-    assert (plan.title, plan.slices[0].title) == (r"Search by \u001b[31mwords", r"Read\u202e it")
+    assert (plan.title, plan.slices[0].title) == ("Search by \x1b[31mwords", "Read\u202e it")
+    assert request_text(plan, plan.slices[1]).splitlines()[:2] == [
+        r"Plan: Search by \u001b[31mwords, slice 2 of 3", r"Waits for: slice 1 (Read\u202e it)"]
 
 
 def test_only_plain_files_of_a_folder_are_read(tmp_path, monkeypatch):

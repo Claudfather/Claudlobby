@@ -3,12 +3,14 @@
 The folder holds one overview (``00_….md``), which names the goal, and one document per slice (``01_….md`` and so on).
 Everything in it is data. Titles, texts and "waits for" are taken; no line chooses a bot, a repository, a deadline or a
 command. A folder in another form gives no plan at all, and every fault is named with its file. A document whose name
-doesn't begin with a digit, such as a run log, is no part of the plan: it is not read, and ``not_read`` names it.
+doesn't begin with a digit, such as a run log, is no part of the plan: it is not read, and ``not_read`` names it. A
+document's name ends in ``.md``; other files are not looked at.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 from pathlib import Path
 import re
 
@@ -26,13 +28,23 @@ _HEADING = re.compile(r" {0,3}(#{1,6})[ \t]+(.*?)[ \t#]*")
 
 _ONE = r"(?:P|[Pp]hases?\s+|[Ss]lices?\s+)"
 _NUMBER = r"\d{1,2}(?!\w|\.\d)"
-_NEXT = r"(?:\s*[–—]\s*|-|\s*[,&]\s*(?:and\s+)?|\s+(?:and|to|through)\s+)"
-#: "P1", "Phase 2", "Slices 1, 2 and 4", "P4–P6", and a slice's file by its name.
-_NAMED = re.compile(rf"(?<![\w#./-]){_ONE}{_NUMBER}(?:{_NEXT}(?:{_ONE})?{_NUMBER})*")
-_FILE_NAMED = re.compile(r"(?<![\w#./-])(\d\d)_[\w-]+(?:\.md)?")
+#: A slice's file by its name. It ends where a hyphen and the next file's name follow.
+_BY_FILE = r"\d\d_(?:(?!-\d\d_)[\w-])+(?:\.md)?"
+_NAME = rf"(?:{_ONE}{_NUMBER}|{_BY_FILE})"
+_DASH = r"[ \t]*(?:-{1,3}|[–—])\s*"
+_LIST = r"(?:\s*[,&]\s*(?:and\s+)?|\s+(?:and|to|through)\s+)"
+#: "P1", "Phase 2", "Slices 1, 2 and 4", "P4 – P6", "01_read - 03_show". A number alone goes on from a name too, but not
+#: behind a dash with blanks when more words follow it: "P1 — 3 new tables" names one slice.
+_NAMED = re.compile(rf"(?<![\w#./-]){_NAME}(?:(?:{_DASH}|{_LIST}){_NAME}|(?:[–—-]|{_LIST}){_NUMBER}"
+                    rf"|{_DASH}{_NUMBER}(?![ \t]+(?!and\b)\w))*")
+_EACH = re.compile(rf"{_BY_FILE}|\d+")
 _UP_TO = re.compile(r"[–—-]|\bto\b|\bthrough\b")
-#: What may stand beside the names of slices without saying more than they do.
-_NO_MORE = re.compile(r"\b(?:and|none)\b|[\W_]+", re.IGNORECASE)
+#: What dresses a name and says nothing: a list's bullet, a link, code marks and emphasis.
+_BULLET = re.compile(r"^[ \t]*[-*+][ \t]+", re.MULTILINE)
+_LINK = re.compile(r"\[([^][\n]*)\]\(([^()\n]*)\)")
+_MARKS = re.compile(r"[`*[\]]+")
+#: What only lists names, or says that there are none. Any other sign or word can say more.
+_NO_MORE = re.compile(r"\b(?:and|none)\b|[\s,;&+()]+|\.(?!\.)", re.IGNORECASE)
 
 
 class PlanError(ValueError):
@@ -47,10 +59,11 @@ class PlanError(ValueError):
 class Slice:
     number: int
     file: str
+    #: As it stands in the header, on one line. Who shows or records it writes its control characters out.
     title: str
     #: The numbers of the slices that it waits for.
     after: tuple[int, ...]
-    #: Its own words on what it waits for, where they say more than ``after``.
+    #: Its own words on what it waits for, where they say more than ``after``, or may.
     words: str | None
     text: str
 
@@ -76,8 +89,8 @@ def request_text(plan: Plan, one: Slice) -> str:
 
 
 def _request(plan, one, titles) -> str:
-    waits = ", ".join(f"slice {number} ({titles.get(number, '')})" for number in one.after) or "no other slice"
-    return f"Plan: {plan.title}, slice {one.number} of {len(plan.slices)}\nWaits for: {waits}\n\n{one.text}"
+    waits = ", ".join(f"slice {number} ({visible(titles.get(number))})" for number in one.after) or "no other slice"
+    return f"Plan: {visible(plan.title)}, slice {one.number} of {len(plan.slices)}\nWaits for: {waits}\n\n{one.text}"
 
 
 def _text(path: Path) -> str:
@@ -109,7 +122,8 @@ def _header(lines) -> dict:
     try:
         # Every value stays the text that stands there.
         header = yaml.load("\n".join(lines[1:end]), Loader=yaml.BaseLoader)
-    except yaml.YAMLError:
+        json.dumps(header, ensure_ascii=False).encode()
+    except (yaml.YAMLError, RecursionError, ArithmeticError, ValueError):  # Too deep, or a character that isn't one.
         header = None
     if not isinstance(header, dict):
         raise ValueError("its header can't be read as YAML")
@@ -122,11 +136,12 @@ def _title(header) -> str:
     title = re.sub(r"^\[plan\]\s*", "", title, flags=re.IGNORECASE)
     if not title:
         raise ValueError("its header has no title")
-    return visible(title)
+    return title
 
 
 def _sections(lines) -> dict[str, str]:
-    """The text under each heading of "## Implementation Plan", up to the next heading. A code block has none."""
+    """The text under each ``###`` heading of "## Implementation Plan". A deeper heading belongs to it, and a second one
+    of the same name goes on with it. A code block has no headings."""
     found, inside, here, fence = {}, False, None, None
     for line in lines:
         mark = _FENCE.match(line)
@@ -135,14 +150,14 @@ def _sections(lines) -> dict[str, str]:
                 fence = None
         elif mark:
             fence = mark[1]
-        elif heading := _HEADING.fullmatch(line.rstrip()):
+        elif (heading := _HEADING.fullmatch(line.rstrip())) and len(heading[1]) <= 3:
             level, name = len(heading[1]), heading[2].lower()
             if level <= 2:
                 inside, here = level == 2 and name == "implementation plan", None
             else:
-                here = name if inside and level == 3 and name not in found else None
+                here = name if inside else None
                 if here:
-                    found[here] = []
+                    found.setdefault(here, [])
             continue
         if here:
             found[here].append(line)
@@ -150,15 +165,15 @@ def _sections(lines) -> dict[str, str]:
 
 
 def _waits(text) -> tuple[tuple[int, ...], str | None]:
-    """The slices that the text names, and the text itself where it says more than their names."""
-    after = {int(name[1]) for name in _FILE_NAMED.finditer(text)}
-    for group in _NAMED.finditer(text):
-        numbers = list(re.finditer(r"\d+", group[0]))
-        for one, following in zip(numbers, numbers[1:] + [None]):
-            up_to = following and _UP_TO.search(group[0][one.end():following.start()])
-            ends = sorted((int(one[0]), int(following[0] if up_to else one[0])))
+    """The slices that the text names, and the text itself where it says more than their names, or may."""
+    after, plain = set(), _MARKS.sub("", _LINK.sub(r"\1 \2", _BULLET.sub("", text)))
+    for named in _NAMED.findall(plain):
+        names = list(_EACH.finditer(named))
+        for one, following in zip(names, names[1:] + [None]):
+            up_to = following and _UP_TO.search(named[one.end():following.start()])
+            ends = sorted(int(name[0][:2]) for name in (one, following if up_to else one))
             after.update(range(ends[0], ends[1] + 1))
-    more = _NO_MORE.sub("", _NAMED.sub("", _FILE_NAMED.sub("", text)))
+    more = _NO_MORE.sub("", _NAMED.sub("", plain))
     return tuple(sorted(after)), " ".join(text.split()) if more else None
 
 
@@ -202,8 +217,8 @@ def _circle(slices) -> list[str]:
 
 
 def _numbered(folder) -> tuple[dict[int, list[str]], tuple[str, ...], list[str]]:
-    """The folder's documents by their number, those that have none, and what is wrong with the names. A name that
-    begins with a digit is meant as a slice's, so a mistyped one is a fault and never drops out."""
+    """The folder's documents by their number, those that have none, and what is wrong with the names. A document whose
+    name begins with a digit is meant as a slice, so a mistyped name is a fault."""
     numbered, others, faults = {}, [], []
     for name in sorted(path.name for path in folder.iterdir() if path.name.lower().endswith(".md")):
         if match := _FILE.fullmatch(name):

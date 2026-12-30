@@ -1,7 +1,7 @@
 """`workstream open --plan DIR`: a plan's folder becomes the team's goal and one task per slice.
 
-The caller sees all of it first. A yes at a terminal, or a second call that names what was shown, records it: goal and
-tasks in one batch, under one request ID.
+The caller sees the goal and the slices first. A yes at a terminal, or a second call that names what was shown, records
+them: goal and tasks in one batch, under one request ID.
 """
 from io import StringIO
 import json
@@ -27,7 +27,9 @@ TITLES = ["Slice 1 of 3: Read the folder", "Slice 2 of 3, after 1: Show the hits
           "Slice 3 of 3, after 1, 2: Write the guide"]
 SHOWN = ["The plan search, 3 slices, in the form that /claudna:forge writes (clauDNA 0.42.0)", "Goal: Search by words",
          "1. Read the folder: 20 lines, waits for nothing", "2. Show the hits: 20 lines, waits for 1",
-         "3. Write the guide: 20 lines, waits for 1, 2", "Nothing is assigned, delivered or started by this."]
+         "3. Write the guide: 20 lines, waits for 1, 2",
+         "Each task's request is its slice's whole text, which isn't shown here.",
+         "Nothing is assigned, delivered or started by this."]
 
 
 class Terminal(StringIO):
@@ -73,12 +75,12 @@ def _shown(capsys, root, plan, *extra):
     return _call(capsys, root, "workstream", "open", "--plan", str(plan), *extra)["data"]
 
 
-def test_the_first_call_shows_all_of_it_and_records_nothing(readers, plan, capsys):  # noqa: F811
+def test_the_first_call_shows_the_plan_and_records_nothing(readers, plan, capsys):  # noqa: F811
     root, _ = readers
     before = _recorded(root)
     data = _shown(capsys, root, plan)
-    assert (data["mode"], data["recording"], data["goal"], data["texts_kept"]) == (
-        "preview", "not_attempted", "Search by words", True)
+    assert (data["mode"], data["recording"], data["goal"], data["given"], data["texts_kept"]) == (
+        "preview", "not_attempted", "Search by words", {}, True)
     assert [(one["slice"], one["title"], one["lines"], one["waits_for"], one["words"]) for one in data["tasks"]] == [
         (1, "Read the folder", 20, [], None), (2, "Show the hits", 20, [1], None),
         (3, "Write the guide", 20, [1, 2], None)]
@@ -131,7 +133,7 @@ def test_other_documents_are_named_and_left_out(readers, plan, capsys, monkeypat
     assert (alone["not_read"], data["not_read"], data["tasks"]) == ([], others, alone["tasks"])
     monkeypatch.setattr("sys.stdin", Terminal("y\n"))
     assert main(["--root", str(root), "workstream", "open", "--plan", str(plan)]) == 0
-    assert capsys.readouterr().err.splitlines()[:7] == [*SHOWN[:-1], line, SHOWN[-1]]
+    assert capsys.readouterr().err.splitlines()[:8] == [*SHOWN[:-1], line, SHOWN[-1]]
     assert [row[1] for row in _tasks(root)] == TITLES
 
 
@@ -238,6 +240,34 @@ def test_long_titles_and_words_are_cut_where_they_are_shown_only(readers, plan, 
     assert (lines[1], lines[4]) == (f"Goal: {'G' * 99}…", f"3. {'T' * 99}…: 20 lines, waits for 1, "
                                     f"in its words: P1, and the words {'w' * 141}…")
     assert (data["goal"], data["tasks"][2]["title"]) == ("G" * 120, "T" * 150)
+
+
+def test_a_title_is_cut_before_its_control_characters_are_written_out(readers, plan, capsys, monkeypatch):  # noqa: F811
+    """The record has the whole title, written out. Only a line on the screen is cut."""
+    root, _ = readers
+    before_the_cut = 98 - len("Slice 2 of 3, after 1: ")
+    (plan / "00_OVERVIEW.md").write_text(document("G" * 98 + r"\e" + "g" * 20))
+    (plan / "01_read.md").write_text(document("T" * 98 + r"\e" + "t" * 20))
+    (plan / "02_show.md").write_text(document("S" * before_the_cut + r"\e" + "s" * 20, "P1"))
+    monkeypatch.setattr("sys.stdin", Terminal("y\n"))
+    assert main(["--root", str(root), "workstream", "open", "--plan", str(plan), "--id", "ws-one"]) == 0
+    seen, rows = capsys.readouterr(), _tasks(root)
+    assert seen.err.splitlines()[1] == "Goal: " + "G" * 98 + r"\u001b…"
+    assert seen.err.splitlines()[3] == "1. " + "T" * 98 + r"\u001b…: 20 lines, waits for nothing"
+    assert seen.out.splitlines()[2] == (
+        f"{rows[1][0]} Slice 2 of 3, after 1: " + "S" * before_the_cut + r"\u001b…")
+    assert rows[1][1] == "Slice 2 of 3, after 1: " + "S" * before_the_cut + r"\u001b" + "s" * 20
+
+
+def test_what_the_call_gives_beside_the_plan_is_shown_too(readers, plan, capsys, monkeypatch):  # noqa: F811
+    root, _ = readers
+    given = ("--owner", "worker", "--next", "Show it", "--id", "ws-search")
+    assert _shown(capsys, root, plan, *given)["given"] == {"owner": "worker", "next": "Show it", "id": "ws-search"}
+    monkeypatch.setattr("sys.stdin", Terminal("y\n"))
+    assert main(["--root", str(root), "workstream", "open", "--plan", str(plan), *given]) == 0
+    lines = capsys.readouterr().err.splitlines()
+    assert lines[:8] == [*SHOWN[:2], "This call gives: --owner worker --next 'Show it' --id ws-search", *SHOWN[2:]]
+    assert " --owner worker --next 'Show it' --id ws-search --as-shown " in lines[-1]
 
 
 def test_the_options_of_a_plan_and_of_a_title_stay_apart(readers, plan, capsys):  # noqa: F811
