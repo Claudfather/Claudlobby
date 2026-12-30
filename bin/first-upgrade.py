@@ -158,12 +158,35 @@ def require_release(source, target):
     )
 
 
+def verify_closed_worker(store, rec, request, target, adapter):
+    """Reconcile a failed unit after the original request finished closing. Never start a worker."""
+    from claudlobby import git_update as u
+    from claudlobby.update_job import observe_restart_notice
+
+    closed = u._read_closed(store.state, request) or {}
+    require(
+        closed.get("stands") == rec["request_id"] and closed.get("target") == target
+        and closed.get("update_intent") == "software" and closed.get("first_worker") == rec["updater_job"]
+        and (closed.get("refused") or closed.get("by_itself")) and u._can_verify_completion(rec),
+        "No matching first-upgrade refusal for this installation and release",
+    )
+    observed = u._observe_progress(store, rec)
+    require(
+        observed["state"] == "failed" and observed["repeated"]
+        and u.progress_view(rec, observed, u._point())["next"] == "continue"
+        and observe_restart_notice(store.installation, adapter, Path(rec["native_install_directory"])) is False
+        and u._original_worker(store, rec)[-1]["state"] == "failed",
+        "Cannot verify the failed worker and the previous installation",
+    )
+    print(u._record_verified_completion(store, rec)["message"])
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("installation", type=Path)
     p.add_argument("target")
     p.add_argument("--apply", action="store_true")
-    p.add_argument("--resume", metavar="REQUEST", help="resume an interrupted, undispatched preparation")
+    p.add_argument("--resume", metavar="REQUEST", help="resume preparation or verify a closed first-upgrade worker")
     args = p.parse_args()
     if not sys.flags.isolated or not sys.dont_write_bytecode or sys.platform != "linux":
         p.error("Use the installed Linux environment with -IB")
@@ -183,7 +206,7 @@ def main():
     package = get_resources(installation=inst, checkout=source, limit=None)
     with u.UpdateStore(inst) as store:
         rec = store.load()
-        if args.resume:
+        if args.resume and not u.healthy_done(rec):
             u._require_expected_request(rec, args.resume, store.state)
             require(
                 args.apply
@@ -207,7 +230,10 @@ def main():
             auth = u._authorize_operator(store)
             current = read_current_config(store.root, installation=inst, revision=predecessor)
             auth["publication"] = current["fingerprint"]
-            u._require_previous_worker(store, rec, verify_notice=False)
+            if args.resume:
+                require(args.apply and rec.get("render_retirement"), "Inspect the original request before continuing")
+            else:
+                u._require_previous_worker(store, rec, verify_notice=False)
             u._installed_software(store, rec, auth, first_updater=source / "claudlobby/git_update.py")
             receipt = u.prepared_source(inst)
             require(
@@ -232,6 +258,10 @@ def main():
                     and rec["render_retirement"]["fingerprint"] == basis["render"],
                     "The original settings cannot be verified after retirement",
                 )
+                if args.resume:
+                    from claudlobby.supervision_inventory import Adapter
+
+                    return verify_closed_worker(store, rec, args.resume, args.target, Adapter(package))
             else:
                 basis = original(store, rec, current, package)
             paths = _render_paths(store, {}, package)

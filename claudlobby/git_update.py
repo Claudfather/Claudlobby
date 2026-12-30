@@ -3975,12 +3975,16 @@ def _note_closing(store, record, reason, *, file=None, by_itself=False, down=(),
     """Keep why ``record`` is closed: from here on every entry finishes the closing before its own work."""
     path, edits = _closed_path(store.state, record["request_id"]), record.get("mission_edit") is not None
     stands = None if edits else json.loads(replaced_record(store, record["request_id"]).read_bytes())
+    # An interrupted first close can leave this shared unit failed after the predecessor stands again.
+    first_worker = (_first_upgrade_candidate_stage(record, "retire-render") and untouched_update(record)
+                    and record["job_dispatch"]["state"] in {"entered", "finished"} and (refused or by_itself))
     path.parent.mkdir(mode=0o700, exist_ok=True)
     _sync(store.state)
     _write(path, json.dumps({
         "request_id": record["request_id"], "target": record["target"],
         "addition": record.get("addition_scope") is not None, "at": _epoch(), "file": file, "reason": reason,
         "by_itself": by_itself, "down": list(down), "refused": refused,
+        **({"first_worker": record["updater_job"]} if first_worker else {}),
         **({"update_intent": record["update_intent"]} if record.get("update_intent") else {}),
         **({"edit": True, "busy": (record.get("waited_out") or {}).get("busy", [])} if edits else
            {"stands": stands and stands["request_id"]})}, sort_keys=True).encode())
@@ -4314,6 +4318,10 @@ def _verify_completion(store, record):
     if latest["state"] != observed["state"] or latest["state"] not in _INACTIVE:
         raise UpdateError("the original worker changed during verification")
     _verify_notice_enrollment(store, record, jobs, installation, adapter, directory)
+    return _record_verified_completion(store, record)
+
+
+def _record_verified_completion(store, record):
     # Keep the original evidence. This records the operator's independent check.
     record["completion_verified"] = {"attempt": record["job_dispatch"]["attempt"], "at": _epoch()}
     store.save(record)

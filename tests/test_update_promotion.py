@@ -672,12 +672,18 @@ def test_first_upgrade_can_finish_closing_after_checkout_removal(tmp_path, monke
     assert case.dispatches == runs
 
 
-def test_first_upgrade_closes_a_decline_during_native_wait(tmp_path, monkeypatch):
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_first_upgrade_closes_a_decline_during_native_wait(tmp_path, monkeypatch, interrupted):
+    import runpy
     from claudlobby import update_operation
+    from tests import no_team_start
 
+    # The supported predecessor has no restart notice service.
+    monkeypatch.setattr(no_team_start, "OWNER_ON", no_team_start.OWNER_ON + "    update-restart-notice:\n      enroll: false\n")
     case, directory = _enrolled_team(tmp_path, monkeypatch)
     _recorded_source(case, tmp_path)
     previous = read_update(case.installation)
+    assert previous["restart_notice"]["on"] is False
     target = case.add_target()
     with pytest.raises(UpdateError, match="canary approval"):
         git_update.apply_or_continue(case.installation, target=target, update_intent="software")
@@ -692,7 +698,32 @@ def test_first_upgrade_closes_a_decline_during_native_wait(tmp_path, monkeypatch
 
     with monkeypatch.context() as patch:
         patch.setattr(update_operation, "_at_work", withdraw)
-        restored = git_update._run_native_update(case.installation)
+        if interrupted:
+            def lost(store, request_id):
+                assert request_id == held["request_id"] and not Path(held["candidate_source"]).exists()
+                raise KeyboardInterrupt
+            patch.setattr(git_update, "_put_back_replaced", lost)
+            with pytest.raises(KeyboardInterrupt):
+                git_update._run_native_update(case.installation)
+        else:
+            restored = git_update._run_native_update(case.installation)
+    if interrupted:
+        case.job_state = "failed"
+        restored = git_update.apply_or_continue(case.installation, expected_request_id=held["request_id"])["update"]
+        with UpdateStore(case.installation) as store:
+            with pytest.raises(UpdateError, match="inspect the original"):
+                git_update._require_previous_worker(store, restored)
+            script = runpy.run_path(str(Path(__file__).resolve().parents[1] / "bin/first-upgrade.py"))
+            verify = script["verify_closed_worker"]
+            with pytest.raises(ValueError, match="refusal"):
+                verify(store, restored, previous["request_id"], target, case.native)
+            case.job_state = "running"
+            with pytest.raises(ValueError):
+                verify(store, restored, held["request_id"], target, case.native)
+            case.job_state = "failed"
+            assert store.load() == restored
+            verify(store, restored, held["request_id"], target, case.native)
+            git_update._require_previous_worker(store, store.load())
     assert restored["request_id"] == previous["request_id"] and git_update.healthy_done(restored)
     refused = git_update._read_closed(case.root / "state", held["request_id"])
     assert refused["refused"] and "declined" in refused["reason"]
