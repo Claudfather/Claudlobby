@@ -160,7 +160,8 @@ def detect_vault(path: Path) -> Path | None:
 
     The fallback is deliberately *coarser* than the engine's: it does not
     re-implement the overlay/system-container guards, so it can bind a fleet
-    overlay where the engine would keep walking to the true root. Every caller
+    overlay where the engine would keep walking to the true root.
+    ``delivery_notes`` leaves an overlay before it asks. Every other caller
     is a warn-level diagnostic, and the coarse direction under-warns rather
     than crying wolf on a vault that is fine.
     """

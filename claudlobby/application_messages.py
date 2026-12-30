@@ -113,12 +113,12 @@ def waits_answer(route, data) -> ApplicationOutcome:
 
 
 def deliver_bound_assignment(ctx, route, *, body, request_id, assignment_id, retry_uncertain=False, keep=None,
-                             waiting=False, ended=None) -> ApplicationOutcome:
+                             waiting=False, ended=None, notes=None) -> ApplicationOutcome:
     """Deliver an assignment's instructions over an authorized, frozen route, and observe their receipt.
 
     The caller holds runtime mutation admission and proved that the route's worker is the assignment's.
     ``keep``, ``waiting`` and ``ended`` are assignment_delivery.deliver's, for instructions that wait until their
-    worker is free (application_waiting).
+    worker is free (application_waiting). ``notes`` is its search for vault notes.
     """
     from .assignment_delivery import deliver
     from .message_operations import read_recipient_box, repair_held_delivery
@@ -133,7 +133,7 @@ def deliver_bound_assignment(ctx, route, *, body, request_id, assignment_id, ret
     # The box just before the send, for the chip repair (#2105).
     box_before = None if keep is not None or ended is not None else read_recipient_box(route, package)
     result = deliver(ctx, route, package, request_id, assignment_id, body, retry_uncertain=retry_uncertain,
-                     keep=keep, waiting=waiting, ended=ended)
+                     keep=keep, waiting=waiting, ended=ended, notes=notes)
     data = {"fleet": route.selected.fleet.name, "task_id": result.task_id,
             "assignment_id": result.assignment_id, "message_id": result.message_id,
             "sender": {"uid": route.caller.uid, "alias": route.caller.alias},
@@ -144,7 +144,8 @@ def deliver_bound_assignment(ctx, route, *, body, request_id, assignment_id, ret
             "attempt_no": result.attempt_no, "receipt_observation": None,
             "integrity_verdict": None, "reason": result.reason, **runtime_provenance(route),
             **({} if result.replaces is None else {"replaces": result.replaces}),
-            **({} if result.history is None else {"history": result.history})}
+            **({} if result.history is None else {"history": result.history}),
+            **({} if result.notes is None else {"notes": result.notes})}
     if result.delivery == "held":
         return waits_answer(route, data)
     # The transport withheld its Enter (rc 3, #1236), or could not read the pane after it
