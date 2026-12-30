@@ -17,7 +17,7 @@ import time
 from .git_update import (MissionConflict, UpdateError, UpdateStore, _head, _verify_inherited_lock, _candidate_revision,
                          _legacy_notice_failed, _notice_incomplete, _pending_files, healthy_done, settled_update,
                          _first_upgrade_candidate_stage, _initialization_scope, _check_initialization_intent, _pending, _plain,
-                         added_bot, closing_update, unconsented_candidate, unfinalized_addition, unfinalized_update)
+                         _STAGE_TIMEOUT, added_bot, closing_update, unconsented_candidate, unfinalized_addition, unfinalized_update)
 from .installation import read_installation
 
 _WEBSITE_PREDECESSOR = "2502c6a6aef47bd8d83ff297c7b0065f3024f33f"
@@ -407,10 +407,12 @@ def _taken_as_they_are(rendered) -> bool | None:
                          "without asking:",
                          "  the files that you wrote for a team, the host settings and ~/.gitconfig,",
                          "  and the settings of each Claude account that a bot uses. In them now:",
-                         *("    " + line for line in accounts), "",
+                         *("    " + line for line in accounts),
+                         "Check that these are the accounts that your bots have used so far.", "",
                          "With yes, the update takes these files as they are, and from now on it keeps a list that names what "
                          "changes. Without it, nothing changes here.", "")
-            return terminal.ask("Type yes to go on: ") == "yes"
+            # It ends by itself before the updater would stop this stage, and then says how to see it again.
+            return terminal.ask("Type yes to go on: ", within=_STAGE_TIMEOUT / 2) == "yes"
     except NoTerminal:
         return None
 
@@ -420,6 +422,7 @@ def _require_published_inputs(store, record, rendered, package):
     library and templates need settings review even when its declarations are unchanged."""
     from .active_config import read_current_config
     from .config_evidence import account_settings_digest, compare_settings, refused_inputs
+    from .config_plan import _digest, _json
     from .update_operation import _require_published_declarations
 
     current = read_current_config(store.root, installation=store.installation, revision=record["before"])
@@ -435,8 +438,13 @@ def _require_published_inputs(store, record, rendered, package):
             if why is None:
                 return
             if record.get("require_clean"):
+                # Rendered again, for a download or after an interruption: the same files need no second yes.
+                shown = _digest(_json(rendered.effects.get("local_files")))
+                if untold and record.get("files_taken") == shown:
+                    return
                 if untold and (taken := _taken_as_they_are(rendered)) is not None:
                     if taken:
+                        record["files_taken"] = shown
                         return
                     why = ("you didn't say yes to this computer's own files as they are now. To see it again and answer, "
                            "run claudlobby host update apply")

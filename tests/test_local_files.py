@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
+import os
+import select
+import subprocess
+import sys
+import termios
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,9 +18,11 @@ import yaml
 
 from claudlobby import config_staging, git_update as updater, local_files
 from claudlobby.commands import connector_keys
-from claudlobby.config import DEFAULT_MARKETPLACES
+from claudlobby.config import DEFAULT_MARKETPLACES, HOST_OVERRIDE_ENV
 from claudlobby.git_update import ACCOUNT_CHANGED, FILES_CHANGED, UpdateError
+from tests.conftest import constructed_env
 from tests.test_config_apply_open_settings import _Team
+from tests.test_config_staging import _write, staging_case  # noqa: F401 (fixture)
 from tests.test_update_addition import _computer, _start, _team
 from tests.test_update_later_version import _a_bot_starts, _update
 from tests.test_update_operation import _reads_the_levels, _recorded_source
@@ -31,12 +39,12 @@ def _folder(**entries):
     return {"kind": "directory", "mode": 0o755, "entries": entries}
 
 
-def _kept(settings=None, files=None, *, plugins=(), marketplaces=None, path=FILE, leads=None):
+def _kept(settings=None, files=None, *, plugins=(), marketplaces=None, path=FILE, leads=None, mounts=None):
     """The record of a computer with one bot, whose account's file says ``settings``."""
     text = json.dumps(settings or {})
     nodes = {path: _file(text), **(files or {})}
     return json.loads(json.dumps(local_files.kept(
-        {name: [True, {"resolved": leads or name, "node": node}] for name, node in nodes.items()}, {},
+        {name: [True, {"resolved": leads or name, "node": node}] for name, node in nodes.items()}, mounts or {},
         {path: local_files.account(text.encode(), plugins, marketplaces or {})}, {BOT: path})))
 
 
@@ -54,7 +62,10 @@ def _kept(settings=None, files=None, *, plugins=(), marketplaces=None, path=FILE
     ({"permissions": {"allow": ["one", "two"], "deny": ["private words"]}},
      {"permissions": {"allow": ["two", "one", "private words", "four"]}}, "permissions.allow (2 new), permissions.deny (1 gone)"),
     ({"env": {"A": "private words"}, "model": "opus"}, {"env": {"A": "other private words"}, "private words": 1},
-     "env (changed), model (gone), another setting (new)"),
+     "another setting (new), env (changed), model (gone)"),
+    # The same rule under a name that Claude Code doesn't read.
+    ({"permissions": {"deny": ["private words"]}}, {"permissions.deny": ["private words"]},
+     "another setting (new), permissions.deny (1 gone)"),
 ])
 def test_an_accounts_change_is_named_without_what_is_in_it(was, now, says):
     found = local_files.changes(_kept(was), _kept(now, plugins=[CLAUDNA], marketplaces=MARKET))
@@ -63,7 +74,7 @@ def test_an_accounts_change_is_named_without_what_is_in_it(was, now, says):
         line, = local_files.for_review(found)["accounts"]
         assert line == f"{FILE}, used by {BOT}: {says}."
         why = local_files.why_refused(found, "/srv/claudlobby")
-        assert why.startswith(f"{ACCOUNT_CHANGED} Changed: {FILE}.") and "config apply in your own terminal" in why
+        assert why.startswith(ACCOUNT_CHANGED) and "config apply in your own terminal" in why and why.endswith(f": {FILE}.")
 
 
 @pytest.mark.parametrize("now", [_kept(path="/home/user/other/settings.json"), _kept(leads="/home/user/elsewhere.json")])
@@ -88,12 +99,34 @@ def test_a_changed_file_is_named_and_one_that_only_one_version_reads_is_none():
     assert found.files == [git, f"{library}/linked.md", f"{library}/skills", f"{library}/voices/edited.md",
                            f"{library}/voices/gone.md"] and not found.accounts
     assert local_files.why_refused(found, root) == (
-        f"{FILES_CHANGED} Changed: {git}, local/shop/library/linked.md, local/shop/library/skills and 2 more. "
-        "Use claudlobby config apply only to review changes you intend to publish.")
-    many = _kept(files={library: _folder(**{f"{n:02}.md": _file("a") for n in range(25)})})
+        f"{FILES_CHANGED} Use claudlobby config apply only to review changes you intend to publish. "
+        f"Changed: {git}, local/shop/library/linked.md, local/shop/library/skills and 2 more.")
+    many = _kept(files={library: _folder(**{f"{n}.md": _file("a") for n in ["0\udce9", *range(10, 34)]})})
     review = local_files.for_review(local_files.changes(_kept(files={library: _folder()}), many))
     assert len(review["files"]) == 20 and review["more"] == 5
+    assert review["files"][0].encode() == f"{library}/0\\udce9.md".encode(), "a name that is no UTF-8 can be shown"
     assert local_files.changes(None, now) is None and local_files.changes(was, None) is None
+    # The same files, but the mount or the folder of one leads elsewhere.
+    was, now = (_kept(files={git: _file("a")}, mounts={"/data": disk}) for disk in ("/disk-1", "/disk-2"))
+    now["leads"][git] = "/elsewhere/.gitconfig"
+    assert local_files.changes(was, now).files == ["/data", git]
+
+
+def test_a_file_that_is_found_another_way_is_named(staging_case, monkeypatch):  # noqa: F811
+    """A voice is read only where it is there, and the host settings where the computer's own variable says."""
+    case, voice = staging_case, staging_case.root / "lena.md"
+    manifest, role = case.paths.fleet_yaml, "      expertise: [stage-role]\n"
+    manifest.write_text(manifest.read_text().replace(role, f"{role}      voice: lena.md\n", 1))
+
+    def kept():
+        plan = config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
+        return plan.effects["local_files"]
+    without = kept()
+    _write(voice, "# Lena\nSpeak calmly.\n")
+    found = kept()
+    assert local_files.changes(without, found).files == local_files.changes(found, without).files == [str(voice)]
+    monkeypatch.setenv(HOST_OVERRIDE_ENV, str(case.root / "other.yaml"))
+    assert local_files.changes(found, kept()).files == [f"the host settings that {HOST_OVERRIDE_ENV} names"]
 
 
 def test_the_record_is_made_the_same_way_as_long_as_its_number_stays():
@@ -102,7 +135,7 @@ def test_the_record_is_made_the_same_way_as_long_as_its_number_stays():
     made = _kept({"model": "opus", "permissions": {"deny": ["x"]}, "enabledPlugins": {"a@b": True}}, {"/x": _folder(y=_file("z"))},
                  plugins=["a@b"], marketplaces={"b": {"source": "c"}})
     assert (made["schema"], local_files._digest(local_files._json(made))) == (
-        1, "9befa94c32dfb1903bc4541239d32037fe579b9d74123e11edbc17a52b6cb035")
+        1, "ee32391c8604f892a7a29c7f7b2ec31dbce7186a453de9f114f3665446941357")
     assert local_files.changes({**made, "schema": 0}, made) is None
 
 
@@ -112,7 +145,8 @@ def _asks(monkeypatch, *answers):
 
     @contextmanager
     def terminal():
-        yield SimpleNamespace(say=lambda *lines: setattr(at, "said", "\n".join(lines)), ask=lambda _prompt: at.answers.pop(0))
+        yield SimpleNamespace(say=lambda *lines: setattr(at, "said", "\n".join(lines)),
+                              ask=lambda _prompt, within: at.answers.pop(0))
     monkeypatch.setattr(connector_keys, "open_terminal", terminal)
     return at
 
@@ -153,7 +187,6 @@ def test_a_changed_account_takes_one_yes_that_only_a_person_can_give(team, monke
     team.account.write_text(json.dumps({"model": "private words", "permissions": {"allow": ["private words", "Bash(ls)"]}}))
     code, said = _update(team.case, monkeypatch, capsys, "--json")
     said = json.loads(said)
-    words = f"{ACCOUNT_CHANGED} Changed: "
     way = "run claudlobby config apply in your own terminal"
     assert code == 6 and said["reason"] == "local_files_changed"
     named = _refused(team)
@@ -168,7 +201,7 @@ def test_a_changed_account_takes_one_yes_that_only_a_person_can_give(team, monke
     assert code == 0 and line in shown and "Read the file before you say yes" in shown
     for text in (named, shown, json.dumps(review), json.dumps(no)):
         assert "private words" not in text
-    assert words in named and way in named
+    assert ACCOUNT_CHANGED in named and way in named and f"Changed: {team.account}" in named
     _taken(team)
 
 
@@ -218,11 +251,51 @@ def test_a_computer_without_the_record_has_one_way_on(team, monkeypatch, capsys,
     assert begins in without and way in without and "config apply" not in without and "Once that is put right" not in without
     team.account.write_text(json.dumps({"hooks": {"Stop": "private words"}, "permissions": {"deny": ["a", "b"]}}))
     at = _asks(monkeypatch, "no", "yes")
-    assert "didn't say yes" in _refused(team)
+    refused = _refused(team)
+    assert "didn't say yes" in refused and "run claudlobby host update apply" in refused and "Nothing was stopped" in refused
     assert f"{team.account}, used by web-app/engineer: hooks, permissions.deny (2 in it)." in at.said
-    assert "private words" not in at.said
+    assert "the accounts that your bots have used so far" in at.said and "private words" not in at.said
+    monkeypatch.setattr(updater, "_install_connectors", lambda *_args, **_options: True)  # so it is rendered twice
     _taken(team)
     assert not at.answers
+
+
+@pytest.mark.parametrize("answer", [b"yes\n", b""])
+def test_the_question_reaches_the_persons_terminal_from_inside_the_stage(answer):
+    """The updater reads what a stage writes, and stops it in the end. So the stage asks at the terminal itself, and a question
+    that nobody answers ends before that."""
+    stage = ("import json, sys, types; from claudlobby import update_entry; update_entry._STAGE_TIMEOUT = float(sys.argv[2]); "
+             "print(update_entry._taken_as_they_are(types.SimpleNamespace(effects={'local_files': json.loads(sys.argv[1])})))")
+    run = ("import sys; from claudlobby import git_update; "
+           "ended = git_update._run_stage(None, 'render', [sys.executable, '-c', *sys.argv[1:]]); "
+           "print('the updater read', ended.returncode, ended.stdout, ended.stderr)")
+    mine, its = os.openpty()
+    child = subprocess.Popen(
+        [sys.executable, "-c", run, stage, json.dumps(_kept({"model": "opus"})), "120" if answer else "1"],
+        stdin=its, stdout=its, stderr=its, cwd=Path(updater.__file__).parents[1], start_new_session=True,
+        preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0), env=constructed_env())
+    os.close(its)
+    shown = b""
+    try:
+        while True:
+            assert select.select([mine], [], [], 60)[0], f"nothing for a minute: {shown!r}"
+            try:
+                more = os.read(mine, 4096)
+            except OSError:  # Linux's word for a terminal whose program is gone
+                break
+            if not more:
+                break
+            shown += more
+            if answer and b"go on: " in shown:
+                os.write(mine, answer)
+                answer = None
+        assert child.wait(timeout=60) == 0
+    finally:
+        child.kill()
+        child.wait()
+        os.close(mine)
+    assert f"{FILE}, used by {BOT}: model.".encode() in shown, shown
+    assert f"the updater read 0 {answer is None}".encode() in shown, shown
 
 
 def test_a_version_that_needs_its_own_first_upgrade_keeps_its_own_words(team, monkeypatch):

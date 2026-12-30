@@ -574,8 +574,12 @@ def own_files(builder, contexts, package, accounts):
     if not builder.effects["settings_proof"]["inputs"]:
         return None
     declarations = {item["path"] for pair in builder.effects["fleet_sources"].values() for item in pair.values()}
-    return local_files.kept(_outside(builder, package, declarations, contexts), builder.effects.get("mount_sources", {}),
-                            accounts, account_files(contexts))
+    leads = {**builder.effects.get("mount_sources", {}),
+             f"the host settings that {config.HOST_OVERRIDE_ENV} names": os.environ.get(config.HOST_OVERRIDE_ENV, "")}
+    voices = {os.path.abspath(place) for context in contexts for bot in context.fleet.bots.values() if bot.voice
+              for place in context.paths.voice_places(bot.voice) if not place.is_relative_to(package.library)}
+    return local_files.kept(_outside(builder, package, declarations, contexts), leads, accounts, account_files(contexts),
+                            voices)
 
 
 def _output_digest(builder, contexts, package, content):

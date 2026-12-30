@@ -1,11 +1,14 @@
 """What a publication keeps of the computer's own files, so that a later update can name the one that changed.
 
 A render reads files that belong to no version: a team's library and templates, `~/.gitconfig`, the host settings, and
-the `settings.json` of each Claude account that a bot uses. They say how a bot behaves, so no update takes a change of
-one in unasked. Kept are the names of files and settings with a fingerprint for each, and never what is in them.
+the `settings.json` of each Claude account that a bot uses. They say how a bot behaves, so an update asks before it takes a
+change of one. Kept is a fingerprint for each file, by its path, and for each setting of an account, whose name is kept as a
+fingerprint too. What they say is never kept, and nor is the mode of an account's file: a change by whoever may write there
+shows.
 
-A file that only one of two versions reads is no change: a later version may read more than the one before it. What our own
-starts write counts as given, by what the later of the two versions knows of it. So the record says what is in the file.
+A file that only one of two versions reads is no change: a later version may read more than the one before it. So one that a
+render looks for and doesn't find belongs in the record too. What our own starts write counts as given, by what the later of
+the two versions knows of it. So the record says what is in the file.
 """
 
 import json
@@ -20,14 +23,23 @@ from .plain_words import visible
 #: What an ordinary start of a bot enters in its Claude account's settings: `seed_permission_consent` in lib-common.sh.
 ANSWERS = {"skipAutoPermissionPrompt": True, "skipDangerousModePermissionPrompt": True}
 
+
+def _key(*names):
+    """The fingerprint of a setting's name, given as the names that lead to it: a rule under ``permissions`` is never the
+    same as a setting that somebody called "permissions.deny"."""
+    return _digest(_json(names))
+
+
+_ANSWERED = {_key(name) for name in ANSWERS}
 #: The settings that are named to a person. Any other name could be anything that somebody typed there.
-_KNOWN = frozenset(f"permissions.{name}" for name in (
-    "allow", "ask", "deny", "additionalDirectories", "defaultMode", "disableBypassPermissionsMode")) | {
+_NAMES = {_key("permissions", name): f"permissions.{name}" for name in (
+    "allow", "ask", "deny", "additionalDirectories", "defaultMode", "disableBypassPermissionsMode")} | {
+    _key(name): name for name in (
     "apiKeyHelper", "attribution", "autoMemoryDirectory", "autoMemoryEnabled", "autoUpdatesChannel", "availableModels",
     "awsAuthRefresh", "awsCredentialExport", "cleanupPeriodDays", "disableAllHooks", "disabledMcpjsonServers", "effortLevel",
     "enableAllProjectMcpServers", "enabledMcpjsonServers", "enabledPlugins", "env", "extraKnownMarketplaces",
     "forceLoginMethod", "forceLoginOrgUUID", "hooks", "includeCoAuthoredBy", "language", "model", "otelHeadersHelper",
-    "outputStyle", "permissions", "sandbox", "statusLine", "theme"}
+    "outputStyle", "permissions", "sandbox", "statusLine", "theme")}
 _NAMED, _LISTED = 3, 20
 #: Of the fingerprints and of what they are made from. With another number, two records can't be compared, and the person is
 #: asked once. With the same one, a changed way to make them would name files that nobody changed.
@@ -49,31 +61,35 @@ def _own(path, node):
 
 
 def account(content, plugins, marketplaces):
-    """Each setting of a Claude account by name with its fingerprint, and a list, such as one of permission rules, with one
-    for each entry. ``ours``: the entries that a start of ours makes there by itself, for the plugins and marketplaces that the
-    teams declare for the bots of this account. A file that can't be read as settings has no render to be kept in."""
-    ours = {"enabledPlugins": _entries({name: True for name in plugins}), "extraKnownMarketplaces": _entries(marketplaces)}
+    """Each setting of a Claude account with its fingerprint, and a list, such as one of permission rules, with one for each
+    entry. ``ours``: the entries that a start of ours makes there by itself, for the plugins and marketplaces that the teams
+    declare for the bots of this account. A file that can't be read as settings has no render to be kept in."""
+    ours = {_key("enabledPlugins"): _entries({name: True for name in plugins}),
+            _key("extraKnownMarketplaces"): _entries(marketplaces)}
     held = json.loads(content) if content else {}
-    if isinstance(rules := held.get("permissions"), dict):
-        del held["permissions"]
-        held.update({f"permissions.{name}": value for name, value in rules.items()})
-    return {"settings": {name: _entries(value) if isinstance(value, dict) and name in ours
-                         or isinstance(value, list) and name.startswith("permissions.") else _digest(_json(value))
-                         for name, value in held.items()}, "ours": ours}
+    rules = held.pop("permissions") if isinstance(held.get("permissions"), dict) else {}
+    return {"settings": {
+        **{_key(name): _entries(value) if isinstance(value, dict) and _key(name) in ours else _digest(_json(value))
+           for name, value in held.items()},
+        **{_key("permissions", name): _entries(value) if isinstance(value, list) else _digest(_json(value))
+           for name, value in rules.items()}}, "ours": ours}
 
 
 def _entries(value):
     return sorted({_digest(_json(entry)) for entry in (value.items() if isinstance(value, dict) else value)})
 
 
-def kept(external, mounts, accounts, bots):
+def kept(external, leads, accounts, bots, places=()):
     """What goes into a render, and from there into the record of a publication. ``external`` has the state of each file
-    outside the package as settings are compared by it, ``bots`` the account's file of each bot."""
-    files, leads = {}, dict(mounts)
+    outside the package as settings are compared by it, ``leads`` where a mount or another choice of the computer leads,
+    ``bots`` the account's file of each bot, and ``places`` where a file is looked for that is read only if it is there."""
+    files, leads = {}, dict(leads)
     for path, (_, state) in external.items():
         if path not in accounts:
             files.update(_own(path, state["node"]))
             leads[path] = state["resolved"]
+    for path in places:
+        files.setdefault(path, None)
     return {"schema": _SCHEMA, "files": files, "leads": leads, "bots": bots, "accounts": {
         path: {"leads": external[path][1]["resolved"], **found} for path, found in accounts.items()}}
 
@@ -99,32 +115,31 @@ def changes(was, now) -> Changes | None:
     # Only in one of them: it came or went when both read the folder it is in.
     both = (old.keys() & new.keys()) - files
     files |= {path for path in old.keys() ^ new.keys() if (old.get(path) or new.get(path)) and os.path.dirname(path) in both}
-    users, moved = {}, []
-    for bot, path in now["bots"].items():
-        if bot not in was["bots"]:
+    accounts, moved = [], [bot for bot, path in now["bots"].items() if bot in was["bots"] and (
+        was["bots"][bot] != path or was["accounts"][path]["leads"] != now["accounts"][path]["leads"])]
+    for path, found in sorted(now["accounts"].items()):
+        before = was["accounts"].get(path)
+        if not before or before["leads"] != found["leads"]:
             continue
-        before, after = was["accounts"].get(was["bots"][bot]), now["accounts"][path]
-        if was["bots"][bot] != path or before["leads"] != after["leads"]:
-            moved.append(bot)
-        elif rows := _settings(before["settings"], after["settings"], after["ours"]):
-            users.setdefault(path, (rows, []))[1].append(bot)
-    return Changes(sorted(files), [{"file": path, "bots": sorted(bots), "settings": rows}
-                                   for path, (rows, bots) in sorted(users.items())], sorted(moved))
+        if rows := _settings(before["settings"], found["settings"], found["ours"]):
+            bots = sorted(bot for bot, own in now["bots"].items() if own == path)
+            accounts.append({"file": path, "bots": bots, "settings": rows})
+    return Changes(sorted(files), accounts, sorted(moved))
 
 
 def _settings(was, now, ours):
     rows = []
-    for name in sorted((was.keys() | now.keys()) - ANSWERS.keys()):
-        before, after = was.get(name), now.get(name)
+    for key in (was.keys() | now.keys()) - _ANSWERED:
+        before, after = was.get(key), now.get(key)
         lists = all(isinstance(side, list | None) for side in (before, after))
         if lists:
-            came, went = set(after or ()) - set(before or ()) - set(ours.get(name, ())), set(before or ()) - set(after or ())
+            came, went = set(after or ()) - set(before or ()) - set(ours.get(key, ())), set(before or ()) - set(after or ())
         if before == after or lists and not came and not went:
             continue
-        rows.append({"setting": name if name in _KNOWN else "another setting",
+        rows.append({"setting": _NAMES.get(key, "another setting"),
                      "state": "new" if before is None else "gone" if after is None else "changed",
                      **({"came": len(came), "went": len(went)} if lists else {})})
-    return rows
+    return sorted(rows, key=lambda row: [str(value) for value in row.values()])
 
 
 def account_line(row):
@@ -152,8 +167,8 @@ def as_they_are(now):
     yet."""
     lines = []
     for path, found in sorted(now["accounts"].items()):
-        said = [(name if name in _KNOWN else "another setting") + (f" ({len(value)} in it)" if isinstance(value, list) else "")
-                for name, value in sorted(found["settings"].items()) if name not in ANSWERS]
+        said = sorted(_NAMES.get(key, "another setting") + (f" ({len(value)} in it)" if isinstance(value, list) else "")
+                      for key, value in found["settings"].items() if key not in _ANSWERED)
         where = path if found["leads"] == path else f"{path}, which leads to {found['leads']}"
         bots = ", ".join(sorted(bot for bot, own in now["bots"].items() if own == path))
         lines.append(visible(f"{where}, used by {bots}: {', '.join(said) or 'no settings'}."))
@@ -181,7 +196,7 @@ def why_refused(found: Changes, root) -> str:
                 "Verify the original account and policy before retrying.")
     if found.accounts:
         files = [row["file"] for row in found.accounts] + [name(path) for path in found.files]
-        return (f"{ACCOUNT_CHANGED} Changed: {_some(files)}. Look at it, then run claudlobby config apply in your own "
-                "terminal. It shows what changed and asks once.")
-    return (f"{FILES_CHANGED} Changed: {_some([name(path) for path in found.files])}. "
-            "Use claudlobby config apply only to review changes you intend to publish.")
+        return (f"{ACCOUNT_CHANGED} Look at it, then run claudlobby config apply in your own terminal. It shows what changed "
+                f"and asks once. Changed: {_some(files)}.")
+    return (f"{FILES_CHANGED} Use claudlobby config apply only to review changes you intend to publish. "
+            f"Changed: {_some([name(path) for path in found.files])}.")
