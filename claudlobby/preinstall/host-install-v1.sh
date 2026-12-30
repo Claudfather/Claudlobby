@@ -1328,7 +1328,7 @@ BINDING_KEYS = ("schema", "purpose", "installation", "data_root", "remote", "ref
 PHASES = {"prepare", "quiesce", "git", "environment", "publish", "migrate", "commit", "restore", "done"}
 # The updater's own stages, a stage error names one of them; the stages that work
 # through units and the field a finished unit sets; how a job run ended.
-STAGES = {"authorize", "retire-render", "render", "connectors", "prepare", "conversion-check", "check-inputs",
+STAGES = {"authorize", "observe-notice", "retire-render", "render", "connectors", "prepare", "conversion-check", "check-inputs",
           "quiesce", "quiet", "publish", "restore"}
 UNIT_FIELDS = {"quiesce": "stop", "restore": "restore"}
 RUNNERS = {"pending", "entered", "finished"}

@@ -2891,6 +2891,22 @@ def _limits(monkeypatch):
     return seen
 
 
+def test_checkout_and_update_use_the_original_git_objects(update, monkeypatch):
+    installation, before, _, _ = update
+    monkeypatch.setenv("GIT_NO_REPLACE_OBJECTS", "0")
+    started = []
+    launch = subprocess.Popen
+
+    def observe(*args, **kwargs):
+        started.append(kwargs["env"]["GIT_NO_REPLACE_OBJECTS"])
+        return launch(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", observe)
+    assert installation.preflight() == git_update._head(installation) == before
+    assert git_update._git(installation, "rev-parse", "HEAD").stdout.decode().strip() == before
+    assert set(started) == {"1"}
+
+
 def test_the_updaters_local_commands_run_to_their_end(update, monkeypatch):
     """#3529: a slow computer is not a broken checkout. Every Git command shares one set of flags."""
     from claudlobby import git_update as updater
@@ -4754,6 +4770,70 @@ def test_software_selection_requires_a_verified_main_line_pointer(update, tmp_pa
             updater._fetch_prepared_target(installation, None, tested_only=True)
     name(commits["merge"] + "\n")
     assert updater._fetch_prepared_target(installation, None, tested_only=True) == commits["merge"]
+
+
+def test_first_upgrade_from_the_old_updater_does_not_advise_continue(update, monkeypatch):
+    from claudlobby.update_entry import _render_candidate
+
+    installation, _, _, commit = update
+    before = git_update._head(installation)
+    (installation.source / "claudlobby/git_update.py").write_text("# changed coordinator\n")
+    target = commit("New coordinator")
+    monkeypatch.setattr(git_update, "_FIRST_UPGRADE_PREDECESSOR", before)
+    record = dict(before=before, target=target, phase="prepare", maintenance=False, git_complete=False)
+    with pytest.raises(UpdateError, match="Do not run host update continue.*pre-update snapshot"):
+        _render_candidate(SimpleNamespace(installation=installation), record, None)
+
+
+def test_first_upgrade_checks_its_own_checkout_despite_git_environment(update, tmp_path, monkeypatch):
+    import runpy
+
+    check = runpy.run_path(str(Path(__file__).resolve().parents[1] / "bin/first-upgrade.py"))["require_release"]
+    installation, before, target, receipt = _prepared_update_remote(update, tmp_path)
+    release = Path(receipt["remote"])
+    worker = release / "claudlobby/git_update.py"
+    worker.write_bytes(b"# fixture updater\n")
+    _run(["git", "add", "claudlobby/git_update.py"], release)
+    _run(["git", "-c", "user.name=Example", "-c", "user.email=example@example.invalid",
+          "commit", "--quiet", "-m", "Include the updater"], release)
+    target = _run(["git", "rev-parse", "HEAD"], release).strip()
+    monkeypatch.setenv("GIT_DIR", str(installation.source / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(installation.source))
+    assert check(release, target) == worker.read_bytes()
+    # Even with a clean status, the bytes read for installation must match the reviewed blob.
+    read = Path.read_bytes
+    with monkeypatch.context() as changed:
+        changed.setattr(Path, "read_bytes", lambda p: b"# changed\n" if p == worker else read(p))
+        with pytest.raises(ValueError, match="Updater differs"):
+            check(release, target)
+    with pytest.raises(ValueError, match="exact clean release"):
+        check(release, before)
+    (release / "unexpected.py").write_text("# local file")
+    with pytest.raises(ValueError, match="exact clean release"):
+        check(release, target)
+
+
+def test_only_an_advanced_official_installation_can_follow_main_from_a_fixed_bootstrap(update, tmp_path, monkeypatch):
+    from claudlobby import git_update as updater
+
+    install, commits, name, fetches = _own_source(update, tmp_path, monkeypatch)
+    remote = tmp_path / "trusted-remote"
+    _run(["git", "-C", remote, "update-ref", "refs/heads/main", commits["last"]], tmp_path)
+    path = install.directory / "preparation.json"
+    receipt = json.loads(path.read_text())
+    receipt["ref"] = receipt["revision"]
+    path.write_text(json.dumps(receipt))
+    name(commits["last"] + "\n")
+    with pytest.raises(UpdateError, match="main line"):
+        updater._fetch_prepared_target(install, None, tested_only=True)
+    assert fetches[-1] == receipt["ref"]
+    _run(["git", "-C", install.source, "fetch", str(remote), commits["first"]], tmp_path)
+    _run(["git", "-C", install.source, "checkout", "--quiet", commits["first"]], tmp_path)
+    assert updater._fetch_prepared_target(install, None, tested_only=True) == commits["last"]
+    assert fetches[-1] == "refs/heads/main" and json.loads(path.read_text()) == receipt
+    name(commits["inner"] + "\n")
+    with pytest.raises(UpdateError, match="main line"):
+        updater._fetch_prepared_target(install, None, tested_only=True)
 
 
 NO_BRANCH = "Which version passed every test could not be read from the source."
