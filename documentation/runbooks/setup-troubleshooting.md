@@ -16,16 +16,19 @@ Setup installs none of the programs below and never uses `sudo`. Install what is
 | `tmux` | `tmux -V` | [tmux's install page](https://github.com/tmux/tmux/wiki/Installing) |
 | `jq` 1.6 or newer | `jq --version` | [jqlang.org](https://jqlang.org/download/) |
 | Claude Code | `claude --version` | [Claude Code setup](https://code.claude.com/docs/en/setup) |
+| Node.js, for connectors that start through `npx` | `npx --version` | [nodejs.org](https://nodejs.org/en/download) |
+| uv, for connectors that start through `uvx` | `uvx --version` | [uv's install page](https://docs.astral.sh/uv/getting-started/installation/) |
 
 Step by step for one kind of computer: [a Mac mini](mac-mini-setup-guide.md) (its package step uses [Homebrew](https://brew.sh)) or [a Raspberry Pi](pi-setup-guide.md).
 
-A bot does not use your terminal's `PATH`. A program outside the usual system, Homebrew and user bin folders can pass your check and still be missing for a bot.
+A bot does not use your terminal's `PATH`. A program outside the usual system, Homebrew and user bin folders can pass your check and still be missing for a bot. That is also so for Node.js from a version manager such as nvm, which only your terminal knows about.
 
 ## What setup says
 
 | Message | What to do |
 |---|---|
 | `unavailable: required bot runtime executable: …` | Install the programs it names (of `tmux`, `claude` and `jq`). |
+| `connector copy … npm not found` or `… uv not found` | Setup goes on. Install Node.js or uv before you start the team, or the bots don't get that connector's tools. If the team runs already, install it and restart the bots that use the connector. |
 | `unavailable: installed package or native user manager` | Setup could not read its own package or your user's service manager (launchd on a Mac, systemd on Linux). On Linux, run it from a login session of that user. |
 | `Git preparation refused` | It does not say why. Check Git, the repository address and version you gave, the Python check above and your network. To change the address, version or Python, use a new, empty installation folder. |
 | `Git preparation filesystem or executable …` | Check that the folders you gave can be written and that the programs above run. |

@@ -510,9 +510,11 @@ def test_host_setup_checks_native_prerequisites_and_prepares_git_without_activat
     assert output.data["install_directories"] == [str(root.parent / "native")]
     assert not (root / "state").exists() and not (root / "local").exists()
     monkeypatch.setattr(setup.shutil, "which", lambda name: None if name == "jq" else "/fixture/bin")
-    with pytest.raises(CommandFailure, match="required bot runtime executable: jq"):
+    with pytest.raises(CommandFailure, match="required bot runtime executable: jq") as missing:
         setup.dispatch(args)
     assert len(recorded) == 1
+    page, heading = missing.value.error.hint.rsplit("/blob/main/", 1)[1].split("#")
+    assert f"## {heading.capitalize()}\n" in (Path(__file__).resolve().parents[1] / page).read_text()
 
 
 @pytest.mark.parametrize("failure,code", [(ValueError("SECRET retained metadata"), "conflict"),

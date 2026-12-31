@@ -122,7 +122,7 @@ Put reusable fleet behavior in the authored library and fleet-specific behavior 
 
 ## Hosts
 
-Provision Git, CPython 3.10 or newer with working `venv` and `ssl`, `tmux`, `jq`, and Claude Code. Native conversation continuation requires Claude Code 2.1.257 or newer. Use launchd user services on macOS or a working systemd user manager on Linux. For unattended Linux operation, have the administrator configure user lingering. Use the native installation directory reported by `host setup`. On macOS, retain the observed launchd domain as well. [Host prerequisites](documentation/getting-started.md#prerequisites)
+Provision Git, CPython 3.10 or newer with working `venv` and `ssl`, `tmux`, `jq`, and Claude Code. Connectors that run on the host also need Node.js or uv. Native conversation continuation requires Claude Code 2.1.257 or newer. Use launchd user services on macOS or a working systemd user manager on Linux. For unattended Linux operation, have the administrator configure user lingering. Use the native installation directory reported by `host setup`. On macOS, retain the observed launchd domain as well. [Host prerequisites](documentation/getting-started.md#prerequisites)
 
 ## Status
 
