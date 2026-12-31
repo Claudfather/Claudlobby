@@ -50,7 +50,7 @@ def record():
         "owner": {"target": "owner.service", "scheduled": False, "phase": "producers"},
         "recorder": {"target": "recorder.service", "scheduled": False, "phase": "ingest"},
     }.items():
-        row = {"manager": "Linux", "bot_binding": None, "disposition": "resident", **fields}
+        row = {"manager": "Linux", "bot_binding": None, "disposition": "resident", "installed": [], **fields}
         rows[key] = {"intent": row}
     return {"phase": "quiesce", "request_id": "original", "config_fingerprint": "render",
             "previous_config": "previous", "candidate_config": {"fingerprint": "candidate", "fleets": {}},
@@ -803,7 +803,7 @@ def _with_owner_and_view():
     for key, stem in (("owner", "claudlobby-plane-owner"), ("view", "claudlobby-plane-view")):
         data["consumers"][key] = {"intent": {
             "target": stem + ".service", "scheduled": False, "phase": "producers", "manager": "Linux",
-            "bot_binding": None, "disposition": "resident",
+            "bot_binding": None, "disposition": "resident", "installed": [],
             "declaration": {"source": "/data/state/units/" + stem + ".service", "scope": "host",
                             "fleet": None, "bot": None, "service": None}}}
     data["scope"] = _scope(data["consumers"])
@@ -840,6 +840,46 @@ def test_the_owner_service_starts_first_after_the_recorder(monkeypatch):
     monkeypatch.setattr(operation, "restore_consumer", restore)
     operation.restore_operation(store, None)
     assert events == ["recorder", "owner", "job", "view", "bot", "timer"]
+
+
+def test_only_the_timers_and_the_services_go_in_one_call(monkeypatch):
+    """The bots, the owner service and the recorder keep a turn of their own, and what one call leaves gets one too."""
+    data = _with_owner_and_view()
+    data["consumers"]["team-timer"] = {"intent": {
+        **data["consumers"]["timer"]["intent"], "target": "team.timer", "declaration": {"fleet": "team", "bot": None}}}
+    data["scope"] = _scope(data["consumers"])
+    store, events = Store(data), []
+    monkeypatch.setattr(operation, "_fleets", lambda *_: {"team": SimpleNamespace(fleet=SimpleNamespace(manager="lead"))})
+    monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: {"fingerprint": "previous"})
+    monkeypatch.setattr(operation, "read_rendered", lambda *_: SimpleNamespace(check_inputs=lambda: None))
+    monkeypatch.setattr(operation, "_checkpoint", lambda *_args: None)
+    monkeypatch.setattr(operation, "_resume_restarted", lambda *_args: None)
+    def done(field):
+        def act(store, key, *_, **__):
+            events.append(key)
+            current = store.load()
+            current["consumers"][key][field] = "done"
+            store.save(current)
+        return act
+    def stop_together(store, keys, adapter):
+        events.append(keys)
+        return keys if keys == ["job"] else [done("stop")(store, key) for key in keys] and []
+    def restore_together(store, keys, adapter, snapshot):
+        events.append(keys)
+        for key in keys if "timer" in keys else ():
+            done("restore")(store, key)
+    monkeypatch.setattr(operation, "quiesce_together", stop_together)
+    monkeypatch.setattr(operation, "quiesce_consumer", done("stop"))
+    monkeypatch.setattr(operation, "restore_together", restore_together)
+    monkeypatch.setattr(operation, "restore_consumer", done("restore"))
+    operation.quiesce_operation(store, SessionAdapter())
+    assert events == [["timer", "team-timer"], "timer", "team-timer", ["job"], "job", "bot", "view", "owner", "recorder"]
+    events.clear()
+    store.record.update(phase="restore", config_committed=True)
+    monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: data["candidate_config"])
+    operation.restore_operation(store, None)
+    assert events == ["recorder", "owner", ["job", "view"], "job", "view", "bot",
+                      ["team-timer", "timer"], "team-timer", "timer"]
 
 
 @pytest.mark.parametrize("change", [
@@ -1418,7 +1458,7 @@ def test_initialize_publication_finishes_files_schema_ids_before_current_commit(
 def test_initialize_added_bot_restore_intent_does_not_request_absent_session_checkpoint(initial_store, monkeypatch):
     store = initial_store
     added = record()["consumers"]["bot"]
-    added["intent"]["kind"] = "added"
+    added["intent"].update(kind="added", destination="/units/bot")
     store.record["consumers"] = {"bot": added}
     monkeypatch.setattr(operation, "_git", lambda *_: SimpleNamespace(
         stdout=f"SQL_SCHEMA_VERSION = {operation.SQL_SCHEMA_VERSION}\n".encode()))

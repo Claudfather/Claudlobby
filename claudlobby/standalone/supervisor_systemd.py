@@ -13,7 +13,7 @@ from .supervision_inventory import InventoryError, _SYSTEMD_NAME, _key_values, _
 from .supervisor_lifecycle import Lifecycle, PrivateServer, definition
 from .supervisor import (
     ActivationResult, Caller, Catalog, ExecStart, FailedUnits, JobEffect, JobStopResult, JobWitness, ManagerReload, PropertyRead,
-    Quiet, ServiceStatus, StartCause, StartVerdict, SupervisorRefused, UnitObservation, UnitRef, UnitState, caller_results,
+    Quiet, ServiceStatus, StartCause, StartVerdict, SupervisorRefused, UnitObservation, UnitQuery, UnitRef, UnitState, caller_results,
 )
 
 
@@ -99,6 +99,16 @@ class _Observation(NamedTuple):
     group: str
     main_pid: str
     control_pid: str
+
+    def quiet(self, group: str) -> Quiet | None:
+        if self.state.active == "failed":
+            if (self.main_pid, self.control_pid, self.group) != ("0", "0", ""):
+                raise SupervisorRefused("failed unit still has process witnesses")
+        elif self.state.active != "inactive":
+            raise SupervisorRefused("unit remains active")
+        if not group:
+            return Quiet.NO_GROUP
+        return Quiet.EMPTY if not _member_count(group) else None
 
     def stopped_members(self, known: str) -> list[str]:
         if known and self.group and known != self.group:
@@ -202,6 +212,48 @@ class Systemd(Lifecycle):
 
     def _manage(self, *args) -> int:
         return self.read.run(["systemctl", "--user", *args]).returncode
+
+    def _job_targets(self, units: tuple[UnitRef, ...]) -> tuple[str, ...]:
+        if not units:
+            raise SupervisorRefused("missing timed jobs")
+        for unit in units:
+            self._validate(unit)
+            if not unit.target.endswith((".timer", ".service")):
+                raise SupervisorRefused("invalid timed job")
+        return tuple(unit.target for unit in units)
+
+    def activation_pause_each(self, caller: str, units: tuple[UnitRef, ...]) -> tuple[bool, ...]:
+        targets = self._job_targets(units)
+        if self.callers(caller, units) != (Caller.EXTERNAL,) * len(units):
+            raise SupervisorRefused("cannot prove caller external to every unit")
+        if self._manage("mask", "--runtime", *targets) or any(
+                not state or state.load != "masked" for state in self._states(units)):
+            return (False,) * len(units)
+        # A nonzero group exit doesn't identify which jobs need another turn.
+        self._manage("stop", *targets)
+        states = self._states(units)
+        # Masking can fail a waiting timer. Failed services need individual ownership proof.
+        failed = [name for name, state in zip(targets, states)
+                  if name.endswith(".timer") and state and state[1:] == ("masked", "failed")]
+        if failed:
+            self._manage("reset-failed", *failed)
+            states = self._states(units)
+        return tuple(state is not None and state[1:] == ("masked", "inactive") for state in states)
+
+    def activation_resume_each(self, plans: tuple[tuple[UnitRef, UnitState], ...]) -> tuple[bool, ...]:
+        units = tuple(unit for unit, _ in plans)
+        targets = self._job_targets(units)
+        for unit, saved in plans:
+            self._validate_saved(saved)
+            if saved.load != "loaded" or not Path(unit.file).is_file():
+                raise SupervisorRefused("timed job must have a loaded, installed definition")
+        if self._manage("unmask", "--runtime", *targets) or any(
+                not state or state[:2] != saved[:2] for state, (_, saved) in zip(self._states(units), plans)):
+            return (False,) * len(units)
+        starts = [unit.target for unit, saved in plans if saved.active == "active"]
+        if starts:
+            self._manage("start", *starts)
+        return tuple(state == saved for state, (_, saved) in zip(self._states(units), plans))
 
     def activation_retire(self, unit: UnitRef) -> ActivationResult:
         self._validate(unit)
@@ -558,17 +610,10 @@ class Systemd(Lifecycle):
         group = known_group
         while True:
             observed = self._observe(unit)
-            if observed.state.active == "failed":
-                if (observed.main_pid, observed.control_pid, observed.group) != ("0", "0", ""):
-                    raise SupervisorRefused("failed unit still has process witnesses")
-            elif observed.state.active != "inactive":
-                raise SupervisorRefused("unit remains active")
             # systemd may collect the original group before its last child exits.
             group = group or observed.group
-            if not group:
-                return Quiet.NO_GROUP
-            if not _member_count(group):
-                return Quiet.EMPTY
+            if proof := observed.quiet(group):
+                return proof
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise SupervisorRefused("remaining cgroup members")
@@ -625,22 +670,45 @@ class Systemd(Lifecycle):
         return _Observation(UnitState(file_state, load, active), props["SubState"], props.get("ControlGroup", ""),
                             props.get("MainPID", ""), props.get("ControlPID", ""))
 
-    def _caller_blocks(self, units):
-        # An incomplete multi-unit show cannot stand in for the individual reads.
-        if len(units) > 1:
+    def _blocks(self, units):
+        if not units:
+            raise SupervisorRefused("missing unit targets")
+        for unit in units:
+            self._validate(unit)
+        blocks = self._show(*(unit.target for unit in units)).rstrip("\n").split("\n\n")
+        if len(blocks) != len(units) or not all(re.search(r"(?m)^Id=", block) for block in blocks):
+            raise SupervisorRefused("incomplete systemd batch")
+        return blocks
+
+    def observe_units(self, asks: tuple[UnitQuery, ...]) -> tuple[UnitState | Quiet | None, ...]:
+        if any(kind not in ("state", "snapshot", "quiet") for kind, _ in asks):
+            raise SupervisorRefused("unknown unit observation")
+        blocks = self._blocks(tuple(unit for _, unit in asks))
+        results = []
+        for (kind, unit), block in zip(asks, blocks):
             try:
-                for unit in units:
-                    self._validate(unit)
-                blocks = self._show(*(unit.target for unit in units)).rstrip("\n").split("\n\n")
-                if len(blocks) == len(units) and all(re.search(r"(?m)^Id=", block) for block in blocks):
-                    return blocks
+                observed = self._observe(unit, block)
+                if kind == "quiet":
+                    results.append(observed.quiet(observed.group))
+                elif kind == "snapshot":
+                    results.append(observed.state.restorable() if Path(unit.file).is_file() else None)
+                else:
+                    results.append(observed.state)
             except SupervisorRefused:
-                pass
-        return [None] * len(units)
+                results.append(None)
+        return tuple(results)
+
+    def _states(self, units):
+        return self.observe_units(tuple(("state", unit) for unit in units))
 
     def callers(self, caller: str, units: tuple[UnitRef, ...]) -> tuple[Caller, ...]:
         checks = []
-        for unit, block in zip(units, self._caller_blocks(units)):
+        try:
+            blocks = self._blocks(units) if len(units) > 1 else [None]
+        except SupervisorRefused:
+            # An incomplete multi-unit show cannot stand in for the individual reads.
+            blocks = [None] * len(units)
+        for unit, block in zip(units, blocks):
             try:
                 observed = self._observe(unit, block)
             except SupervisorRefused:

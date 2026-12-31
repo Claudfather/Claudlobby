@@ -380,11 +380,26 @@ class Adapter:
         from .supervisor import SupervisorRefused
         if not Path(file).is_file():
             raise SupervisorRefused("missing installed unit file")
-        state = self.unit_state(file, target)
-        if state.file_state not in {"enabled", "enabled-runtime", "disabled", "static",
-                                     "masked", "masked-runtime", "unchanged"}:
-            raise SupervisorRefused("unit file state cannot be restored")
-        return state
+        return self.unit_state(file, target).restorable()
+
+    def observe_units(self, asks):
+        """One state, snapshot or quiet result per unit, None where a separate read is needed."""
+        from .supervisor import UnitRef
+        return self._supervisor("unit observations").observe_units(
+            tuple((kind, UnitRef(str(file), target)) for kind, file, target in asks))
+
+    def activation_pause_each(self, caller: str, pairs, *, timeout=120) -> tuple[bool, ...]:
+        from .supervisor import SupervisorRefused, UnitRef
+        try:
+            units = tuple(UnitRef(str(file), target) for file, target in pairs)
+        except ValueError as exc:
+            raise SupervisorRefused("incomplete pause target") from exc
+        return self._supervisor("pause timed jobs", timeout=timeout).activation_pause_each(caller, units)
+
+    def activation_resume_each(self, triples, *, timeout=60) -> tuple[bool, ...]:
+        from .supervisor import UnitRef
+        plans = tuple((UnitRef(str(file), target), self._saved(saved)) for file, target, saved in triples)
+        return self._supervisor("restore timed jobs", timeout=timeout).activation_resume_each(plans)
 
     def unit_state(self, file: str | Path, target: str):
         from .supervisor import UnitRef

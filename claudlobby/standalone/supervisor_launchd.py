@@ -10,7 +10,7 @@ from .supervision_inventory import InventoryError, _darwin_disabled, _darwin_pri
 from .supervisor_lifecycle import Lifecycle, PrivateServer, definition
 from .supervisor import (
     ActivationResult, Caller, Catalog, FailedUnits, JobEffect, JobStopResult, JobWitness, ManagerReload, PropertyRead,
-    Quiet, ServiceStatus, StartCause, SupervisorRefused, UnitObservation, UnitRef, UnitState, caller_results,
+    Quiet, ServiceStatus, StartCause, SupervisorRefused, UnitObservation, UnitQuery, UnitRef, UnitState, caller_results,
 )
 
 
@@ -51,6 +51,15 @@ def as_user(uid: int, argv: list[str]) -> list[str]:
 
 
 class Launchd(Lifecycle):
+
+    def observe_units(self, asks: tuple[UnitQuery, ...]) -> tuple[UnitState | Quiet | None, ...]:
+        raise SupervisorRefused("joint timer observation is Linux-only")
+
+    def activation_pause_each(self, caller: str, units: tuple[UnitRef, ...]) -> tuple[bool, ...]:
+        raise SupervisorRefused("joint timer pause is Linux-only")
+
+    def activation_resume_each(self, plans: tuple[tuple[UnitRef, UnitState], ...]) -> tuple[bool, ...]:
+        raise SupervisorRefused("joint timer resume is Linux-only")
 
     def reload_manager(self) -> ManagerReload:
         raise SupervisorRefused("reload is Linux-only")

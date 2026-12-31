@@ -143,6 +143,7 @@ class UnitRef(NamedTuple):
     target: str
 
 
+UnitQuery = tuple[Literal["state", "snapshot", "quiet"], UnitRef]
 StartVerdict = Literal["starting", "looping", "overdue", "over", "none"]
 
 
@@ -160,6 +161,12 @@ class UnitState(NamedTuple):
     def __str__(self) -> str:
         """The existing update journal and activation receipt format."""
         return " ".join(self)
+
+    def restorable(self) -> UnitState:
+        if self.file_state not in {"enabled", "enabled-runtime", "disabled", "static",
+                                    "masked", "masked-runtime", "unchanged"}:
+            raise SupervisorRefused("unit file state cannot be restored")
+        return self
 
 
 class PropertyRead(NamedTuple):
@@ -219,6 +226,9 @@ class Supervisor(Protocol):
     def activation_retire(self, unit: UnitRef) -> ActivationResult: ...
     def activation_start(self, unit: UnitRef, note: StartCause) -> ActivationResult: ...
     def activation_resume(self, unit: UnitRef, saved: UnitState, note: StartCause) -> ActivationResult: ...
+    def observe_units(self, asks: tuple[UnitQuery, ...]) -> tuple[UnitState | Quiet | None, ...]: ...
+    def activation_pause_each(self, caller: str, units: tuple[UnitRef, ...]) -> tuple[bool, ...]: ...
+    def activation_resume_each(self, plans: tuple[tuple[UnitRef, UnitState], ...]) -> tuple[bool, ...]: ...
     def reload_manager(self) -> ManagerReload: ...
     def job_witness(self, unit: UnitRef) -> JobWitness: ...
     def stop_job(self, source: Path, unit: UnitRef, expected_pid: int) -> JobStopResult: ...

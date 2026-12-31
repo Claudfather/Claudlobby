@@ -557,6 +557,7 @@ ACTS = re.compile(r"systemctl --user (?:re)?(?:start|stop|enable|disable|kill)\b
                   r"launchctl (?:bootstrap|bootout|kickstart)\b|\bkill-(?:session|server)\b")
 # Count bound methods passed to an effect helper as well as direct calls.
 ADAPTER_ACTIONS = {
+    "activation_pause_each", "activation_resume_each",
     "activation_pause", "activation_start", "activation_resume", "activation_retire",
     "bot_enroll", "bot_disenroll", "stop_private_server", "stop_job",
     "run_host_job", "run_update_job", "enroll_update_job", "set_restart_notice",
@@ -578,7 +579,8 @@ DOES_NOT_ASK = {  # why, and the places
     "a timed job, no bot": [
         "host_job_operations.py: _request_job", "job_operations.py: _stop_pinned", "git_update.py: _run_dispatched",
         "git_update.py: _continue_notice",
-        *(f"standalone/update_job.py: {name}" for name in ("prepare_update_job", "set_restart_notice", "run_update_job"))],
+        *(f"standalone/update_job.py: {name}" for name in ("prepare_update_job", "set_restart_notice", "run_update_job")),
+        *(f"update_services.py: {name}" for name in ("_pause_together", "_restore_together"))],
     "it names a stop or a start and does neither": ["_runtime_scripts/fleet-memory-check.sh: (top)"],
     "a script that a person runs": ["_runtime_scripts/spin-down-bot.sh: (top)"],
     "a part of the start itself": ["_runtime_scripts/start-bot.sh: (top)"],

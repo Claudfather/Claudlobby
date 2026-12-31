@@ -51,6 +51,17 @@ class RecordedQuiet:
         from claudlobby.standalone.supervisor import ActivationResult
         return ActivationResult(True, self.call("svc_activation_retire", *args, timeout=timeout).returncode)
 
+    # These recordings contain individual reads and effects only. An unanswered
+    # batch must take the ordinary per-unit path. test_update_in_one_go uses the real adapter.
+    def observe_units(self, asks):
+        return (None,) * len(asks)
+
+    def activation_pause_each(self, caller, pairs, *, timeout=120):
+        return (False,) * len(pairs)
+
+    def activation_resume_each(self, triples, *, timeout=60):
+        return (False,) * len(triples)
+
     def activation_pause(self, *args, timeout=30):
         from claudlobby.standalone.supervisor import ActivationResult
         return ActivationResult(True, self.call("svc_activation_pause", *args, timeout=timeout).returncode)
