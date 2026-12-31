@@ -180,7 +180,7 @@ def root_fixture(module, tmp_path, monkeypatch, kind="system"):
                     relay={"units": {}, "state": "present"})
         monkeypatch.setattr(module, "relay_plan", lambda selected: copy.deepcopy(plan["relay"]))
         monkeypatch.setattr(module, "relay_activate", lambda selected, planned: None)
-    monkeypatch.setattr(module, "inspect_plan", lambda selected_kind, selected, api: copy.deepcopy(plan))
+    monkeypatch.setattr(module, "inspect_plan", lambda selected_kind, selected, api, approved=None: copy.deepcopy(plan))
     monkeypatch.setattr(module, "package_health", lambda: {})
     monkeypatch.setattr(module, "derive_selection", lambda selected, api: selection())
     monkeypatch.setattr(module, "manager_runtime", lambda selected: {})
@@ -1063,7 +1063,7 @@ def test_collected_terminal_worker_can_advance_but_uncertain_active_or_dirty_can
     if dirty:
         def health():raise module.Refusal("package_intervention_required")
         monkeypatch.setattr(module,"package_health",health)
-    monkeypatch.setattr(module,"inspect_plan",lambda kind,selected,api:{**copy.deepcopy(plan),"kind":kind})
+    monkeypatch.setattr(module,"inspect_plan",lambda kind,selected,api,approved=None:{**copy.deepcopy(plan),"kind":kind})
     new={**value,"kind":"ingress","request_id":"99999999-9999-4999-8999-999999999999"}
     if allowed:
         record=module.execute("inspect",new,source,None)
@@ -3052,18 +3052,31 @@ def test_the_libraries_are_looked_up_again_when_the_card_drops_a_package(monkeyp
     assert asked == [[*module.PAGE_BROWSER_SEEDS]] and [row["package"] for row in plan["libraries"]] == ["libnspr4", "libnss3"]
 
 
-@pytest.mark.parametrize("failure", ["refused", "too slow"])
+@pytest.mark.parametrize("failure", ["refused", "too slow", "no memory"])
 def test_a_computer_without_its_libraries_gets_the_same_card_and_is_told(monkeypatch, failure):
     module = payload(); native_root(module, monkeypatch)
     derived, native = module.derive_selection(minimal_selection(), Daemon(STAMP)), module.native
     def lacking(argv, effect=False):
         if "libgbm1" in argv:
-            raise module.Refusal("native_inspection_failed") if failure == "refused" else subprocess.TimeoutExpired(argv, 15)
+            raise {"refused": module.Refusal("native_inspection_failed"), "too slow": subprocess.TimeoutExpired(argv, 15),
+                   "no memory": OSError(12, "Cannot allocate memory")}[failure]
         return native(argv, effect)
     monkeypatch.setattr(module, "native", lacking)
     proposal = module.inspect_plan("system", derived, Daemon(STAMP))
     assert proposal["page_browser"] is None and proposal["packages"]["seeds"] == ["jq"]
     assert module.PAGE_BROWSER_NONE_DISCLOSURE in proposal["disclosure"] and "sha256" not in proposal["disclosure"]
+
+
+def test_a_yes_stands_whatever_became_of_the_browsers_libraries(computer):
+    """It is fetched as approved or not at all; the look for it isn't even repeated."""
+    record = computer.inspect(); native = computer.module.native
+    def later(argv, effect=False):
+        if "libnss3" in argv:
+            pytest.fail("looked up again after the yes")
+        return native(argv, effect)
+    computer.monkeypatch.setattr(computer.module, "native", later)
+    assert computer.apply(record)["submission"] == "exec_acknowledged" and computer.work()["state"] == "completed"
+    assert computer.module.load(RID)["proposal"]["page_browser"] == record["proposal"]["page_browser"]
 
 
 def page_browser_starts(computer):
@@ -3144,6 +3157,9 @@ def page_browser_fixture(tmp_path, monkeypatch):
             (library.parent / "libnss3.so").symlink_to("libnss3.so.1")
             (library.parent / "absolute").symlink_to("/etc/passwd")
             (library.parent / "climbs").symlink_to("../../../../outside")
+            # Each of these two stays inside by its own words, and together they don't.
+            (library.parent / "top").symlink_to("../../shallow")
+            (library.parent / "by-way-of").symlink_to("top/../../outside")
         else:
             assert argv == ["/usr/sbin/apparmor_parser", "-r", str(module.PAGE_BROWSER_ENTRY)]
         return 0
@@ -3160,6 +3176,8 @@ def test_the_page_browser_gets_its_name_whole_with_plain_modes_and_no_link_out(t
     (module.PAGE_BROWSER_HOME / ".new-cut-off").mkdir()
     monkeypatch.setattr(module.shutil, "disk_usage", lambda path: types.SimpleNamespace(
         free=0 if (path / ".new-cut-off").exists() else 4 * 1024 ** 3))
+    synced = []
+    monkeypatch.setattr(module.os, "sync", lambda: synced.append(not final.exists()))
     before = os.umask(0o077)
     try:
         module.page_browser_install(plan, "amd64")
@@ -3170,7 +3188,8 @@ def test_the_page_browser_gets_its_name_whole_with_plain_modes_and_no_link_out(t
     assert modes == {"chrome-headless-shell": 0o755, "locales": 0o755, "locales/en-US.pak": 0o644, "system": 0o755,
                      "system/usr": 0o755, "system/usr/lib": 0o755, "system/usr/lib/libnss3.so.1": 0o755}
     assert final.stat().st_mode & 0o777 == module.PAGE_BROWSER_HOME.stat().st_mode & 0o777 == 0o755
-    assert {path.name for path in final.rglob("*") if path.is_symlink()} == {"libnss3.so"}
+    assert {path.name for path in final.rglob("*") if path.is_symlink()} == {"libnss3.so", "top"}
+    assert synced == [True]  # on the disk before it got its name, so a power cut leaves no half folder under it
     # Again: what is there stays, and nothing is fetched a second time.
     monkeypatch.setattr(module, "page_browser_fetch", lambda *args: pytest.fail("fetched twice"))
     module.page_browser_install(plan, "amd64")
@@ -3216,6 +3235,8 @@ def test_the_page_browsers_own_step_tries_three_times_and_only_for_its_completed
     record = {"state": "completed", "proposal": {"kind": "system", "packages": {"architecture": "amd64"}, "page_browser": {"version": "1"}}}
     monkeypatch.setattr(module, "private_record", lambda request_id, source: record)
     monkeypatch.setattr(module.time, "sleep", waits.append)
+    ends = {}
+    monkeypatch.setattr(module.signal, "signal", ends.__setitem__)
     def install(plan, architecture):
         tries.append((plan, architecture))
         raise module.Refusal("page_browser_download")
@@ -3223,6 +3244,8 @@ def test_the_page_browsers_own_step_tries_three_times_and_only_for_its_completed
     with pytest.raises(module.Refusal) as error:
         module.private_page_browser(RID, Path("/fixture"))
     assert error.value.code == "page_browser_download" and tries == [({"version": "1"}, "amd64")] * 3 and waits == [20, 20]
+    with pytest.raises(SystemExit):  # when its time is over, it still clears up behind itself
+        ends[module.signal.SIGTERM](15, None)
     for change in ({"state": "running"}, {"proposal": {**record["proposal"], "page_browser": None}},
                    {"proposal": {**record["proposal"], "kind": "ingress"}}):
         monkeypatch.setattr(module, "private_record", lambda request_id, source, change=change: {**record, **change})

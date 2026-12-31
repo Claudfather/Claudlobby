@@ -38,6 +38,7 @@ import http.client
 import subprocess
 import tempfile
 import concurrent.futures
+import signal
 import shutil
 import urllib.request
 import zipfile
@@ -88,14 +89,14 @@ DISCLOSURE = (GH_LINE + " Native apt resolves, downloads, verifies and installs 
     "or restart services. Earlier hooks may execute even if our verifier refuses. Local "
     "conffiles are kept with --force-confdef and --force-confold. Selected-user lingering may "
     "start that accounts enabled user services. No automatic repair, rollback or replay.")
-PAGE_BROWSER_DISCLOSURE = ("Once this has completed, a browser that only takes pictures of your teams' pages for you to see is "
-    "fetched in the background: chrome-headless-shell " + PAGE_BROWSER["version"] + " from storage.googleapis.com, checked by its "
+PAGE_BROWSER_DISCLOSURE = ("Once this has completed, a browser that only takes pictures of your teams' pages for you to see is, unless this "
+    "version is there already, fetched in the background: chrome-headless-shell " + PAGE_BROWSER["version"] + " from storage.googleapis.com, checked by its "
     "sha256 (" + PAGE_BROWSER["amd64"][2] + " on amd64, " + PAGE_BROWSER["arm64"][2] + " on arm64), and the listed libraries "
     "and fonts from this computer's own package sources, checked by apt and not installed. All of it goes into "
     "/opt/claudlobby-page-browser, owned by root, with one AppArmor entry under which its own sandbox can start. "
     "It is not updated by itself. If it can't be fetched, everything else works without it.")
-PAGE_BROWSER_NONE_DISCLOSURE = ("No browser for pictures of your teams' pages: this computer's package sources don't have its "
-    "libraries. Everything else works without it.")
+PAGE_BROWSER_NONE_DISCLOSURE = ("No browser for pictures of your teams' pages: its libraries could not all be looked up on this "
+    "computer. Everything else works without it.")
 # Serve target is a root-owned socket; a relay reaches the account listener as that account.
 RELAY_PROXY = "/usr/lib/systemd/systemd-socket-proxyd"
 RELAY_DIR = Path("/etc/systemd/system")
@@ -714,7 +715,7 @@ def page_browser_plan(packages, beside):
         rows = parse_simulation(page_browser_look() if DROPPED else beside.result(), packages["architecture"])
         libraries = [{key: row[key] for key in ("package", "new", "architecture")} for row in rows if row["package"] not in own]
         require(len(libraries) <= 96, "unsupported_package_plan")
-    except (Refusal, subprocess.SubprocessError):
+    except Exception:
         return None  # No picture on this computer; the card says so and does everything else.
     return {"version": PAGE_BROWSER["version"], "libraries": libraries}
 
@@ -782,9 +783,9 @@ def page_browser_libraries(work, folder, rows):
     for deb in found:
         require(native(["/usr/bin/dpkg-deb", "--extract", str(deb), str(folder)], effect=True) == 0, "page_browser_libraries")
         # A link out of the folder goes before the next package, which could write through it.
-        for place in [*folder.rglob("*")]:
-            if place.is_symlink() and not os.path.normpath(place.parent / os.readlink(place)).startswith(str(folder) + "/"):
-                place.unlink()
+        for place in [place for place in folder.rglob("*") if place.is_symlink()
+                      and not os.path.realpath(place).startswith(os.path.realpath(folder) + "/")]:
+            place.unlink()
     for place in [folder, *folder.rglob("*")]:
         info = place.lstat()
         if not stat.S_ISLNK(info.st_mode):
@@ -811,6 +812,7 @@ def page_browser_install(plan, architecture):
             page_browser_folder(work / "files")
             page_browser_unpack(work / "archive", work / "files", top)
             page_browser_libraries(work, work / "files" / "system", plan["libraries"])
+            os.sync()  # whole on the disk too, before it gets its name
             os.rename(work / "files", final)
         finally:
             shutil.rmtree(work)
@@ -830,7 +832,7 @@ def page_browser_install(plan, architecture):
 def page_browser_start(record):
     # In a unit of its own: this card's unit ends now, so whatever comes next finds it over.
     # While one is fetching, systemd refuses a second of the same name.
-    native(["/usr/bin/systemd-run", "--unit=" + PAGE_BROWSER_UNIT, "--collect", "--service-type=exec", "--property=Restart=no",
+    native(["/usr/bin/systemd-run", "--no-block", "--unit=" + PAGE_BROWSER_UNIT, "--collect", "--service-type=exec", "--property=Restart=no",
         f"--property=RuntimeMaxSec={PAGE_BROWSER_TRIES * PAGE_BROWSER_SECONDS}", "--property=UMask=0022", "--property=Nice=10",
         "--property=ProtectHome=yes", "--property=PrivateTmp=yes",
         "/bin/sh", str(artifact_path(record["artifact_sha256"])), "_page_browser", record["request_id"]])
@@ -1485,7 +1487,7 @@ def trial_control(action, *args):
     require(native([SYSTEMCTL, action, *args], effect=True) == 0, "trial_manager_effect_failed")
 
 
-def inspect_plan(kind, selection, api):
+def inspect_plan(kind, selection, api, approved=None):
     if kind in TRIAL_PHASES:
         return inspect_trial(kind, selection, api)
     team = selection["account"] == TEAM
@@ -1511,13 +1513,14 @@ def inspect_plan(kind, selection, api):
                 "disclosure": "Explicit apt-get update changes package indices and executes configured apt update hooks. It does not install packages."}
     DROPPED.clear()
     with concurrent.futures.ThreadPoolExecutor(1) as pool:
-        beside = pool.submit(page_browser_look)
+        beside = None if approved else pool.submit(page_browser_look)
         packages = package_plan()
     plan = {"kind": kind, "binding": bound, "packages": packages, "manager": manager,
             "relay": relay_plan(selection), "disclosure": DISCLOSURE}
     if team:
         plan.update(login=login, disclosure=DISCLOSURE + " " + TEAM_DISCLOSURE)
-    plan["page_browser"] = page_browser_plan(packages, beside)
+    # Once approved it is fetched as approved or not at all: a newer library is no reason to refuse the card.
+    plan["page_browser"] = approved.get("page_browser") if approved else page_browser_plan(packages, beside)
     plan["disclosure"] += (" " + RELAY_DISCLOSURE + " " + (PAGE_BROWSER_DISCLOSURE if plan["page_browser"] else PAGE_BROWSER_NONE_DISCLOSURE)
                            + " " + SETTLED_DISCLOSURE)
     if DROPPED:
@@ -1744,7 +1747,7 @@ def execute(verb, value, source, api):
         no_pending(api, stop_selection=record["selection"]) if record["proposal"]["kind"] == "workspace-entry-unpublish" else no_pending(api)
         verify_artifact(artifact_path(record["artifact_sha256"]), record["artifact_sha256"])
         try:
-            current = inspect_plan(record["proposal"]["kind"], record["selection"], api)
+            current = inspect_plan(record["proposal"]["kind"], record["selection"], api, record["proposal"])
         except Refusal as exc:
             # After approval, a team account refusal means the computer changed.
             require(not exc.code.startswith("team_") and (exc.code != "occupied_443"
@@ -1940,6 +1943,7 @@ def private_worker(request_id, source, api):
 
 
 def private_page_browser(request_id, source):
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))  # its time is over: clear up first
     record = private_record(request_id, source)
     require(record["state"] == "completed" and record["proposal"]["kind"] == "system" and record["proposal"].get("page_browser"),
             "page_browser_not_admitted")
