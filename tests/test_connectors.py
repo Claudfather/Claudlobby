@@ -289,7 +289,8 @@ class TestTheFormat:
                 getattr(found, field)
             assert all({"description", "default_tier", "secret"} <= set(key) for key in found.keys.values()), found.file
             text = found.path.with_name("guide.md").read_text()
-            assert text.startswith("# "), f"{found.name}/guide.md has a header, or no title"
+            title = yaml.safe_load(found.path.with_name("connector.yaml").read_text())["title"]
+            assert text.startswith(f"# {title}\n"), f"{found.name}/guide.md: its first line isn't its title, so bots read both"
         assert not set(SHIPPED.glob("mcp")) | set(SHIPPED.glob("integrations"))
 
 
