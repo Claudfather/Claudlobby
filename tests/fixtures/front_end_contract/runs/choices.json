@@ -1,11 +1,11 @@
 {
   "door": "The website's `team` run for a team a person put together: the computer guide with `start_team`",
-  "about": "`cards` are the questions the computer put to the person, in order, as `action` and `scope`; `answer` is what the run came to. A stand-in for the page took the cards and answered them; the team file and the card are the real ones. It starts the first team, and never finishes an earlier start.",
+  "about": "`cards` are the questions the computer put to the person, in order, as `action` and `scope`; `answer` is what the run came to. A stand-in for the page took the cards and answered them; the team file and the card are the real ones. It starts a team, the first one here or in form 3 also one beside others, and never finishes an earlier start.",
   "command_line": "None yet.",
   "guesses": {},
   "cases": {
     "every-code": {
-      "about": "Every code the choices themselves can be refused with, and what it means. A test holds the list against the code. The other refusals are the ones in runs/team, and `earlier_start_unfinished`.",
+      "about": "Every code the choices themselves can be refused with, and what it means. A test holds the list against the code. The other refusals are the ones in runs/team, `earlier_start_unfinished`, and for a team beside others those in the contract's \"What stands in its way is told before the card\".",
       "by_hand": "The list of codes, not an answer.",
       "codes": {
         "choices_form": "The team is in a form this computer can't read. Offer the update.",
@@ -786,7 +786,7 @@
       }
     },
     "another-team-once-there-is-one": {
-      "about": "This run starts only the first team.",
+      "about": "Forms 1 and 2 start only the first team.",
       "world": "choices",
       "request": {
         "start_team": {

@@ -7,7 +7,8 @@ import pytest
 from claudlobby.config import FleetConfig, _coerce_bot, _display_name
 from claudlobby.known_values import is_known_model
 from claudlobby.team_choices import (
-    BOTS_MAX, ID_MAX, LEADS, MODELS, VOICES, ChoicesRefused, Place, already_started, free_id, names, read, read_bot, takes_bot)
+    BOTS_MAX, ID_MAX, LEADS, MODELS, VOICES, ChoicesRefused, Place, already_started, free_id, names, read, read_bot, starts_beside,
+    takes_bot)
 from tests.package_fixtures import source_package
 
 PLACES = {"store.lead": Place("lead", "lead"), "cast.kay": Place("adviser", "customer-care"),
@@ -68,6 +69,19 @@ def test_form_2_asks_for_answers_and_is_the_same_team_otherwise():
     assert (plain.answers, asking.answers) == (False, True) and replace(asking, answers=False) == plain
 
 
+@pytest.mark.parametrize("answers", [True, False])
+def test_form_3_says_whether_it_asks_for_answers_and_is_the_same_team_otherwise(answers):
+    asking = read(choices(form=3, answers=answers), PLACES)
+    assert asking.answers is answers and replace(asking, answers=False) == read(choices(), PLACES)
+
+
+@pytest.mark.parametrize("value,beside", [
+    (choices(form=3), True), ({"form": 3}, True), (choices(), False), (choices(form=2, answers=True), False), (choices(form=4), False),
+    ({"form": "3"}, False), ({"form": 3.0}, False), ({"form": True}, False), ({}, False), (None, False), ([3], False)])
+def test_only_form_3_starts_a_team_beside_others(value, beside):
+    assert starts_beside(value) is beside
+
+
 def changed(number, **more):
     raw = choices()
     raw["bots"][number - 1].update(more)
@@ -76,10 +90,10 @@ def changed(number, **more):
 
 REFUSED = [
     # code, field, bot, the choices
-    *(("choices_form", "form", None, {"form": form, "folder": "x"}) for form in (3, 0, -1)),
+    *(("choices_form", "form", None, {"form": form, "folder": "x"}) for form in (4, 0, -1)),
     *(("choices_broken", None, None, raw) for raw in (
         choices(answers=True), choices(form=2), *(choices(form=2, answers=no) for no in (False, None, 1, "true", {})),
-        choices(form=2, answers=True, extra=1),
+        choices(form=2, answers=True, extra=1), choices(form=3), *(choices(form=3, answers=no) for no in (None, 0, 1, "true")),
         None, [], {}, choices(form=True), choices(form="1"), choices(extra=1), {**choices(), "bots": []},
         {key: value for key, value in choices().items() if key != "lead"}, choices(name=7), choices(name="  "),
         choices(mission=None), choices(lead="b9"), choices(lead="Ada"), choices(bots={}), choices(projects="shop"),

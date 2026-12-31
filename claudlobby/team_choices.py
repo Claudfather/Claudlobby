@@ -7,7 +7,9 @@ brings the bots a team can be made of (``Place``) and the names that are taken.
 
 ``read`` takes form 1: ``{form, from, name, mission, lead, bots, projects}``, each bot
 ``{id, from, name, voice, model, job}``, no other fields. Form 2 has one field more, ``answers``, always ``true``: the
-page asks that the yes to this team's card also lets the person answer its bots' questions. ``read`` gives the choices or
+page asks that the yes to this team's card also lets the person answer its bots' questions. Form 3 has it too, ``true`` or
+``false``, and says that the page can show a team that starts beside others, whose card names every bot that restarts.
+Only this form starts one on a computer that has a team (``starts_beside``). ``read`` gives the choices or
 raises ``ChoicesRefused``, whose ``code`` is one fixed word. A message may hold a bot's or a project's name, so a log
 takes ``code``, ``field`` and ``bot``, never the message. A text that is hidden, too long or unknown is in none of them.
 """
@@ -23,7 +25,9 @@ from .operation_context import RESERVED_SENDER_NAMES
 from .shown_text import has_hidden, something_to_see
 
 #: The highest form this computer takes; it takes each one before it too.
-FORM = 2
+FORM = 3
+#: The one that also starts a team where there is one already.
+_BESIDE = 3
 MISSION_MAX, JOB_MAX, BOTS_MAX = 500, 300, 16
 #: The most that the form holds. A new team starts with one at most.
 PROJECTS_MAX = 8
@@ -298,6 +302,11 @@ def takes_off(team: Mapping) -> str:
     return "two_bots" if len(team["bots"]) == 2 else "yes"
 
 
+def starts_beside(value) -> bool:
+    """Whether these choices are of the form that starts a team beside others. Nothing else in them is looked at."""
+    return type(value) is dict and type(value.get("form")) is int and value["form"] == _BESIDE
+
+
 def read(value, places: Mapping[str, Place]) -> Choices:
     """The choices, every field checked. ``value`` is what the JSON held."""
     if type(value) is not dict or type(value.get("form")) is not int:
@@ -305,9 +314,9 @@ def read(value, places: Mapping[str, Place]) -> Choices:
     if not 1 <= value["form"] <= FORM:  # before the fields: another form may have others
         raise ChoicesRefused("choices_form", "This computer can't read this team. Update the computer, then try again.",
                              field="form")
-    answers = value["form"] > 1
-    raw = _object(value, _TEAM_FIELDS | ({"answers"} if answers else set()))
-    if answers and raw["answers"] is not True:
+    raw = _object(value, _TEAM_FIELDS | ({"answers"} if value["form"] > 1 else set()))
+    answers = raw.get("answers", False)
+    if type(answers) is not bool or value["form"] == 2 and not answers:
         raise _broken()
     made_from = None if raw["from"] is None else _mark(raw["from"])
     lead = None if raw["lead"] is None else _mark(raw["lead"], _BOT_MARK)

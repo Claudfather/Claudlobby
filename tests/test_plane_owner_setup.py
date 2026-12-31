@@ -3380,7 +3380,10 @@ class FakeCard:
         self.access, self.names, self.fail_send = access, set(taken), fail_send
         self.receipts, self.sent, self.registered = {}, [], []
 
-    def taken(self):
+    def mine(self):
+        return {}
+
+    def taken(self, mine=()):
         return set(self.names)
 
     def register(self, alias, check):

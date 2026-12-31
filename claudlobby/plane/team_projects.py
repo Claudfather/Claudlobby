@@ -126,6 +126,17 @@ def restarting(access, package, fleet, only=None):
     return bots
 
 
+def all_named(access, package, fleet, bots, only=None):
+    """Under the update lock: ``preview_lapsed`` when a bot restarts that the card didn't name (``bots``, its rows)."""
+    named = {(bot["fleet"], bot["bot"]) for bot in bots}
+    try:
+        now = restarting(access, package, fleet, only)
+    except AccessDenied:
+        raise AccessDenied("preview_lapsed") from None
+    if any((bot["fleet"], bot["bot"]) not in named for bot in now):
+        raise AccessDenied("preview_lapsed")
+
+
 def _team_bots(access, package, fleet):
     """The team's bots and each one's folder, from the committed configuration."""
     from ..active_config import read_current_config, snapshot_context
@@ -432,14 +443,7 @@ class CardChange:
             raise AccessDenied("preview_lapsed")
 
     def names_all(self):
-        """Under the update lock: ``preview_lapsed`` when a bot restarts that the card didn't name."""
-        named = {(bot["fleet"], bot["bot"]) for bot in self.card["bots"]}
-        try:
-            now = restarting(self.access, self.package, self.fleet, self.only)
-        except AccessDenied:
-            raise AccessDenied("preview_lapsed") from None
-        if any((bot["fleet"], bot["bot"]) not in named for bot in now):
-            raise AccessDenied("preview_lapsed")
+        all_named(self.access, self.package, self.fleet, self.card["bots"], self.only)
 
     def still_right(self):
         """Under the update lock, just before a change is reserved: no team's goal is waiting to be sent and no start is

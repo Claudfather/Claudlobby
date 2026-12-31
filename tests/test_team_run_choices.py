@@ -248,7 +248,7 @@ def test_the_choices_that_cannot_be_taken_are_refused_before_a_card(computer):
     assert _refusal(computer, asks(name="x" * 61)) == ("too_long", {"field": "name"}, [])
     assert _refusal(computer, asks(bots=[*bots[:2], bot("b3", "cast.rhea", "Owner")])) == (
         "name_reads_as_person", {"field": "name", "bot": "b3"}, [])
-    assert _refusal(computer, asks(form=3))[0] == "choices_form"
+    assert _refusal(computer, asks(form=4))[0] == "choices_form"
     assert _refusal(computer, asks(name="\ud800"))[0] == "hidden_text"
     computer.take("shop")
     assert _refusal(computer, asks(projects=["shop"])) == ("project_exists", {"field": "projects"}, [])

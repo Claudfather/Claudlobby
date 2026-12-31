@@ -518,7 +518,7 @@ connection. All but `run_team`, `settings`, `add_bot`, `set_lead` and `take_off`
 | --- | --- | --- | --- |
 | `link` | nothing; the website's page sends neither `replace` nor `signin` yet | Asks to install Claude if it is missing, then to link it. `setup/signin-*` does the rest, or with `signin` the run itself. | every 30 seconds, 3 in 10 minutes, shared with `update` and `team` |
 | `team` | `goal` (1 to 2,000 characters), or nothing; either with `again` (`true`) | Starts the first team. With nothing, it also finishes a start the computer did not finish. The website checks the goal's length, and that it is well-formed text with no NUL; the computer refuses more than one paragraph as `goal_format`. | the same three |
-| `team`, with a team a person put together | `choices` (the team) and `team_id` (the website's own id for it, a lowercase UUID), and `again` (`true`) if you like. No page sends them yet. | Starts that team as the first one. See [A team a person put together](#a-team-a-person-put-together). | |
+| `team`, with a team a person put together | `choices` (the team) and `team_id` (the website's own id for it, a lowercase UUID), and `again` (`true`) if you like. No page sends them yet. | Starts that team, as the first one or beside others. See [A team a person put together](#a-team-a-person-put-together). | |
 | `update` | nothing | Updates the computer, or goes on with an update that stopped. | the same three |
 | `check` | nothing | Reads how an update stands. Only the page starts it. | every 20 seconds, 10 in 10 minutes |
 | `answer` | `permission_id` (`perm_` and 32 hex digits), `decision` (`approve` or `decline`) | Records a yes or a "not yet" to one approval. | every 10 seconds, 10 in 10 minutes |
@@ -843,8 +843,8 @@ the endings, and what `overview` says while the bot leaves and after it.
 
 ### A team a person put together
 
-`start_team` with `choices` and `team_id` starts it as the computer's first team. `runs/choices` has the card, the endings
-and every code the choices can be refused with.
+`start_team` with `choices` and `team_id` starts it: as the computer's first team, or in form 3 also beside the ones it
+has. `runs/choices` has the card, the endings and every code the choices can be refused with.
 
 - **Offer Start only while `state` has `team.choices`,** and it is at least the `form` you send. A computer that leaves it
   out is older: offer its update instead. The number is the highest form it can start, so it can start every form up to
@@ -857,6 +857,20 @@ and every code the choices can be refused with.
   has `answers` as that one did. When messages are allowed under another name already, or only answers are, the start
   allows neither and leaves that permission as it is. When messages are allowed under the card's name and answers under
   another, both stay as they are.
+- **Form 3 also starts a team beside others.** It is form 1 with `answers`, `true` or `false`, which asks for answers as
+  form 2 does. Send it only from a page that shows what is new on its card. `restart` has every bot of the teams here that
+  restarts for this start, each with its `fleet` and its `step` as on [a change of a team's
+  card](#changing-a-team-or-a-bot), and `names` the names a person gave them. A team that is called like the new one isn't in
+  `names`: show its short name, so nobody takes one for the other. With no team here `restart` is empty, as it always is
+  in the other two forms, which start a team only where there is none.
+- **What stands in its way is told before the card,** while every team still works: `bot_waiting` while a bot here waits for
+  a Claude usage limit and `bot_signed_out` while one is signed out of Claude, because it could not come back;
+  `unpublished_changes` when something was edited on the computer and isn't live yet, `team_file_waiting` when a team file
+  there waits for `claudlobby fleet add`, `recording_off`, `prefix_taken`, `too_many_restarts` when more bots restart than a
+  card names, and `unreadable` when the computer can't tell. The same may follow the yes, and `preview_lapsed` also when a bot
+  restarts by then that the card doesn't name.
+- **In a second team on the same computer a person keeps their name.** Where the computer can't tell that a name is theirs, they
+  get a numbered one, as with a first team.
 - **The computer checks everything again** and never puts something else in place. A refusal has `code` and, where it can
   name them, `field`, `bot` (the mark from the choices) and `team`. It never repeats what the person typed.
 - **The card is the finished team,** made from its file. Show all of it. `name` is what the computer calls something, `shown`
@@ -867,8 +881,9 @@ and every code the choices can be refused with.
 - **The mission is not a message.** Nothing is sent for the person. The lead greets them and asks what to do first.
 - **Asked twice:** a `team_id` whose start still stands ends as `already_started`, before the choices are looked at. So the same
   id with other choices says it too, and nothing is written. It has the `team` and where its `start` is: `launching`,
-  `running` or `unfinished`. With a new `team_id`, another first team answers `busy` while it launches, `team_exists` once it
-  runs, and `earlier_start_unfinished` when it waits for its finish. A `team` run with `{}` finishes either. A start that
+  `running` or `unfinished`. With a new `team_id`, another start answers `busy` while one launches, `team_exists` once it
+  runs, and `earlier_start_unfinished` when it waits for its finish. In form 3 it never answers `team_exists`, and
+  `earlier_start_unfinished` only while that finish can still be made. A `team` run with `{}` finishes either. A start that
   failed ends as `team_start_failed`, whoever asks, except as below.
 - **A start that was cut off** stands in nobody's way, as after a start with a goal: `none` with a `line` is cleared by the next
   start. `failed` with `kept_file` needs `again: true` beside `choices` and `team_id`, and the same id may be used. The
@@ -1114,7 +1129,7 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | a sign-in's `reason` | null, `effect_uncertain`, *`timeout`*, *`interrupted`*, *`service_stopped`*, *`provider_failed`*, *`child_quiet_unproven`*, *`credential_already_present`*, *`environment_link`* (`.env` is a link, or one file under two names: make it a file of its own), *`environment_changed`* (it changed while the sign-in was being saved, and nothing was saved), *`environment_busy`* (another program on the computer held it until the sign-in's time was up, and nothing was saved), *`environment_format`* (it holds a line that can't be read), *`new_signin_refused`* (Claude turned the new sign-in down, and the old one stays), *`new_signin_untested`* (no answer from Claude, and the old one stays), and more for a computer that isn't as it should be: word those by `state` |
 | `team.state` in `setup/state` | `none`, `launch_unfinished` (a team is being set up, or that stopped before its end or can't be read), *`approved`* (the older guided setup only). A project change doesn't alter it. |
 | `team.state` in `setup/team` | `not_started`; `team` is null once a team is being started, or an older guided setup has a plan |
-| `team.choices` | `1`: the highest form of a person's own team this computer can start; left out by an older computer |
+| `team.choices` | `3`: the highest form of a person's own team this computer can start; left out by an older computer |
 | `team.start.state` | `none`, `planning`, `planned`, `launching`, `goal_unsent`, `unfinished`, `running`, `failed`, `unknown` (it can't be read) |
 | `team.start.bots[].why` | `waits_at_a_question` (one that Claude asks before its first use; a person answers it on that computer, and `line` says how), *`signed_out`* (Claude refused the sign-in: sign in again), `not_started`, *`other`* |
 | `team.start.live` | `up`, `down` (also for a team stopped on purpose), *`sampling`*, *`unknown`* |
