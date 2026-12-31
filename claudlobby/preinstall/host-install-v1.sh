@@ -1544,6 +1544,8 @@ def closed_notes(data):
 # Files on the computer that an update doesn't take in unseen, by the sentence of update_entry.py that refuses it.
 CHANGED_FILES = {"account_changed": "The selected Claude account or its settings.json changed.",
                  "files_changed": "local files changed since publication."}
+# Where nobody can say what changed, a person has to look. An updater from before `needs_yes` leaves only these words.
+UNTOLD = "nobody can say"
 
 
 def closed_since(notes, update):
@@ -1556,10 +1558,12 @@ def closed_since(notes, update):
                key=lambda note: note["at"], default=None)
     if last is None or last.get("by_itself") is not True:
         return None
-    changed = next((why for why, words in CHANGED_FILES.items() if words in str(last.get("reason"))), None)
+    reason = str(last.get("reason"))
+    changed = next((why for why, words in CHANGED_FILES.items() if words in reason), "refused")
+    refused = "needs_yes" if last.get("needs_yes") is True or UNTOLD in reason else changed
     return {"request_id": last["request_id"], "target": last["target"], "at": last["at"],
             "kind": "addition" if last.get("addition") is True else "update",
-            "why": (changed or "refused") if last.get("refused") is True else "timed_out"}
+            "why": refused if last.get("refused") is True else "timed_out"}
 
 
 def launch(runner, env, python, found, *arguments, timeout=15):

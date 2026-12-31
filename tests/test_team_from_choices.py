@@ -262,6 +262,13 @@ def made_before(made, which):
     return text.replace("/home/example/account", str(made.folder / "account")).encode()
 
 
+def but_for(key, content):
+    """The file without this one line. One of them has ``mcp:`` until an update puts ``connectors:`` there (#2156)."""
+    line = f"    {key}: []\n".encode()
+    assert content.count(line) == 1
+    return content.replace(line, b"")
+
+
 def went_on(which):
     """What its lead read behind ``WAITS``."""
     team = yaml.safe_load((MADE_BEFORE / f"{which}.yaml").read_bytes())["fleet"]
@@ -281,15 +288,16 @@ def test_the_first_words_of_any_version_give_way_to_those_of_a_lead(made, words,
 
 
 def test_a_team_that_an_earlier_version_made_gets_another_bot(made):
-    """Its lead was told to leave the apostrophe of a name out. The file comes out as that of the whole team made today."""
+    """Its lead was told to leave the apostrophe of a name out. But for one line the file is that of the whole team made today."""
     before = made_before(made, "alone")
     assert b"leave that mark out" in before and b"leave that mark out" not in made(_choices(["cast.max"]))[0].content
     whole = _choices(["cast.max", "cast.ivo"], name="Zoë's shop")
     whole["bots"][0]["name"], whole["bots"][1]["name"] = "Max O'Hara Jr.", "Ivo O'Neill"
     today, _, _ = made(whole)
     joins = {key: value for key, value in whole["bots"][1].items() if key != "id"}
-    assert one_more(joins, made.package).grown(before, today.names.bots["b1"], today.names.project, made.package,
-                                               Path.home().resolve() / "claudfather-projects") == today.content
+    file = one_more(joins, made.package).grown(before, today.names.bots["b1"], today.names.project, made.package,
+                                               Path.home().resolve() / "claudfather-projects")
+    assert but_for("mcp", file) == but_for("connectors", today.content)
 
 
 @pytest.mark.parametrize("which", GROW)

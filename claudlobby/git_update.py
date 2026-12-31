@@ -43,6 +43,8 @@ _FIRST_UPGRADE_PREDECESSOR = "5da37808d4341e4f85f1c6231ce50f4e42a045cf"
 #: the two it was by these very words.
 ACCOUNT_CHANGED = "The selected Claude account or its settings.json changed."
 FILES_CHANGED = "local files changed since publication."
+#: How the reason begins when nobody can compare a team's settings file with its one list (`connector_conversion`).
+LISTS_UNTOLD = "nobody can tell whether one list, `connectors:`"
 
 
 class UpdateError(ValueError):
@@ -3257,7 +3259,7 @@ def _finish(store):
     status says that it is still there, why, and what removes it (#3529)."""
     if left := unhealthy_words(store.load()):
         _say(f"claudlobby update: {left}")
-    for words in (_not_recorded, _restart_notice_failed):
+    for words in (_settings_files, _not_recorded, _restart_notice_failed):
         if said := words(store.load()):
             _say(f"claudlobby update: {said}")
     if said := away_words(store.load()):
@@ -3285,6 +3287,34 @@ def _candidate_kept(record):
             + (f": {reason}. The next update refuses for the same reason until the folder is gone. To remove it with all "
                f"that is in it: git -C {shlex.quote(record['installation'] + '/src')} worktree remove --force "
                f"{shlex.quote(source)}" if reason else ". The next update removes it first."))
+
+
+def _settings_files(record):
+    """What status says of an update that has put one list, ``connectors:``, into a settings file (#2156), or had to leave
+    one as it is, or None. It is so whether or not every bot came back."""
+    if record.get("phase") != "done" or not record.get("config_committed"):
+        return None
+    said, agreed = [], record.get("settings_yes")
+    before = "what you said yes to" if agreed else "what the file said before"
+    for row in (record.get("publication") or {}).get("rows", ()):
+        if not row.get("rewritten"):
+            continue
+        name = _short_paths(record, row["target"])
+        if row["status"] == "left":
+            said.append(f"{name} couldn't be replaced ({row['left']}), so it keeps its two lists, `mcp:` and `integrations:`. "
+                        + ("The bots run with what you said yes to." if agreed else "Nothing is different for a bot.")
+                        + " claudlobby config apply puts it in use as it is, and the next update after that tries again."
+                        if row["left"] else f"{name} was saved while the update was at work, and it stays as it was saved. That "
+                        f"isn't in effect yet: the bots run with {before}. claudlobby config apply shows it and asks.")
+            continue
+        said.append(f"{name} has one list now, `connectors:`, in place of `mcp:` and `integrations:`. "
+                    + ("You said yes to what that changed." if agreed else "Nothing changed for a bot."))
+        if row.get("kept") and os.path.lexists(row["kept"]):
+            said.append(f"The file from before is beside it: {Path(row['kept']).name}.")
+    said += [f"{_short_paths(record, path)} keeps its two lists, `mcp:` and `integrations:`"
+             + (f": {_short_paths(record, why)}" if why else "") + ". Both forms are read."
+             for path, why in sorted((record.get("lists_kept") or {}).items())]
+    return " ".join(said) or None
 
 
 def _restart_notice_failed(record):
@@ -4002,7 +4032,7 @@ def _closed_words(closed):
     if intent := closed.get("update_intent"):
         step = "Retry the software update" if intent == "software" else "Review the settings change again"
         return closed["reason"] + _start_again(closed.get("down"), step, "after resolving the cause")
-    return closed["reason"] + (" Plan it again." if closed["addition"] else
+    return closed["reason"] + ("" if closed.get("needs_yes") else " Plan it again." if closed["addition"] else
                                _start_again(closed.get("down"), *_CHANGE_AGAIN) if closed.get("edit") else
                                " Once that is put right, run host update apply." if closed.get("refused") else
                                _start_again(closed.get("down"), "Run host update apply"))
@@ -4033,6 +4063,7 @@ def _note_closing(store, record, reason, *, file=None, by_itself=False, down=(),
         "request_id": record["request_id"], "target": record["target"],
         "addition": record.get("addition_scope") is not None, "at": _epoch(), "file": file, "reason": reason,
         "by_itself": by_itself, "down": list(down), "refused": refused,
+        **({"needs_yes": True} if refused and record.get("needs_yes") else {}),
         **({"first_worker": record["updater_job"], "first_attempt": record["job_dispatch"]["attempt"]}
            if first_worker else {}),
         **({"update_intent": record["update_intent"]} if record.get("update_intent") else {}),
@@ -4152,7 +4183,7 @@ def close_refused_update(store, exc):
         why = _why_refused(store, record, exc)
         _note_closing(store, record, f"{_no_way_on(why)} Nothing was stopped or changed." if edits else
                       ("The settings change" if record.get("update_intent") == "settings" else f"The update to {record['target']}")
-                      + " was refused while it was being prepared: "
+                      + (" needs your yes: " if record.get("needs_yes") else " was refused while it was being prepared: ") +
                       f"{why} Nothing was stopped, and the update was closed.",
                       by_itself=True, refused=True)
         close_untouched_update(store)
@@ -6124,7 +6155,8 @@ def status_view(record, *, action="status", written_at=None, closing=None):
     """
     if record is None:
         return {"read_only": True, "update": None}
-    finished = (" ".join(filter(None, (_candidate_kept(record), _not_recorded(record), _restart_notice_failed(record))))
+    finished = (" ".join(filter(None, (_candidate_kept(record), _settings_files(record), _not_recorded(record),
+                                       _restart_notice_failed(record))))
                 if record.get("job_outcome") else "")
     stopped = _closing_view(closing) if closing is not None else stopped_view(record)
     record = _legacy_record(record)
@@ -7028,10 +7060,11 @@ def _last_words(installation, frame, away):
         return _closed_since(UpdateStore(installation), record) or "The change was refused. Nothing was changed.", 6
     if frame["state"] == "healthy":
         said = f"{_run_name(record) if record else 'The update'} is done, and all that it had to start is running."
-        left = (_candidate_kept(record), _not_recorded(record), _restart_notice_failed(record)) if record else ()
+        left = (_candidate_kept(record), _settings_files(record), _not_recorded(record),
+                _restart_notice_failed(record)) if record else ()
         return " ".join(filter(None, (said, away, *left))), 0
     if ended is not None:
-        said, command = ended["message"], ended.get("next", _CONTINUE)
+        said, command = " ".join(filter(None, (ended["message"], _settings_files(record)))), ended.get("next", _CONTINUE)
         # Some of these texts name the way on themselves, without the program's name.
         return said + ("" if command.removeprefix("claudlobby ") in said else f"\nTo go on: {command}"), 6
     if frame["next"] in ("continue", "repair"):  # only the record tells which command goes on
@@ -7830,6 +7863,7 @@ def _software_cli(installation, argv):
                     f'{row["verified"]}/{row["expected"]} fleets for {name}' for name, row in sorted(jobs.items())) + "."
             elif schedules["restored"]:
                 message += " Job results unverified. Check claudlobby host update status --progress."
+            message = " ".join(filter(None, (message, _settings_files(done))))
         return result("current" if current else "updated", 0, message, **details)
     except KeyboardInterrupt:
         return result("interrupted", 130, "Interrupted. Check the original request.", "inspect", reason="interrupted")
@@ -7843,6 +7877,9 @@ def _software_cli(installation, argv):
             return result("incomplete", 6, "Check the previous worker outcome.",
                           "inspect", reason="outcome_unverified")
         closed = args.expected_request and _read_closed(installation.data_root / "state", args.expected_request)
+        if closed and (closed.get("needs_yes") or LISTS_UNTOLD in closed["reason"]):
+            return result("refused", 6, _closed_words(closed), "retry_after_resolution",
+                          reason="needs_yes" if closed.get("needs_yes") else "settings_unknown")
         if closed and any(words in closed["reason"] for words in (ACCOUNT_CHANGED, FILES_CHANGED)):
             return result("refused", 6, _closed_words(closed), "retry_after_resolution", reason="local_files_changed")
         if "tested version" in str(error):

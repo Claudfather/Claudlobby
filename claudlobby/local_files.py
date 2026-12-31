@@ -201,13 +201,18 @@ def begins(*, account):
     return ACCOUNT_CHANGED if account else FILES_CHANGED
 
 
-_ASKS = "To see what to look at and go on, run claudlobby host update apply in your own terminal. It asks once."
+_ASKS = "To see what to look at and go on, run claudlobby host update apply in your own terminal."
 
 
 def untold(*, account):
     """The same, where the last update kept one fingerprint for all of these files together."""
     return (f"{begins(account=account)} The last update here kept no list that this version can compare, "
             f"so nobody can say what changed. {_ASKS}")
+
+
+#: The same, where a person saw these files as they are and gave no yes.
+NOT_TAKEN = ("nobody can say whether one of this computer's own files changed, and you didn't say yes to them as they are now. "
+             "To see it again and answer, run claudlobby host update apply")
 
 
 def _short(paths, root):
@@ -235,6 +240,11 @@ def why_unproven(now, root) -> str | None:
                 f"own files then. So nobody can say whether one of them changed. {_ASKS} Left out: {_short(left_out, root)}.")
 
 
+def named(found: Changes, root):
+    """The files that changed, and first the bots whose account is another one."""
+    return _short([*found.moved, *(row["file"] for row in found.accounts), *found.files], root)
+
+
 def why_refused(found: Changes, root) -> str:
     """Which files changed, and the one way on: the same words for every command that takes a version."""
     if found.moved:
@@ -242,6 +252,6 @@ def why_refused(found: Changes, root) -> str:
                 "Verify the original account and policy before retrying.")
     if found.accounts:
         return (f"{ACCOUNT_CHANGED} Look at it, then run claudlobby config apply in your own terminal. It shows what changed "
-                f"and asks once. Changed: {_short([row['file'] for row in found.accounts] + found.files, root)}.")
+                f"and asks once. Changed: {named(found, root)}.")
     return (f"{FILES_CHANGED} Use claudlobby config apply only to review changes you intend to publish. "
-            f"Changed: {_short(found.files, root)}.")
+            f"Changed: {named(found, root)}.")

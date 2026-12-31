@@ -8,15 +8,19 @@ from pathlib import Path
 import pytest
 import yaml
 
+from claudlobby.bot_add import splice_bot
 from claudlobby.command_result import CommandFailure
 from claudlobby.commands._setup_parsers import PROJECT_TEAMS
 from claudlobby.commands.setup import _template_content
 from claudlobby.composer import compose_claude_md, compose_settings_local
 from claudlobby.config import load_fleet_snapshot
+from claudlobby.connector_lists import rewritten
 from claudlobby.loader import parse_expertise_file
+from claudlobby.mission_edit import replace_mission
 from claudlobby.paths import Paths
 from claudlobby.plane import team_words
 from claudlobby.plane.starter_team import composed_team, effective_parts
+from claudlobby.projects_edit import splice_projects
 from claudlobby.validator import validate
 from tests.package_fixtures import git_package
 from tests.test_project_team_rules import RULES
@@ -392,3 +396,35 @@ def test_the_chief_of_staff_refuses_a_project(tmp_path, extra):
 def test_the_chief_of_staff_needs_a_goal(tmp_path):
     with pytest.raises(CommandFailure, match="goal"):
         _template_content("chief-of-staff", "my-day", None, None, package=git_package(tmp_path))
+
+
+@pytest.mark.parametrize("team", sorted(path.parent.name for path in (REPO / "examples/teams").glob("*/fleet.yaml")))
+def test_a_team_made_before_the_one_list_takes_every_change_in_the_same_way(team, tmp_path):
+    """Until an update rewrites it, such a team has ``mcp:`` where one made now has ``connectors:`` (#2156)."""
+    own = {"project_new": "my-project"} if team in PROJECT_TEAMS else {}
+    if team == "local-project":
+        (folder := Path.home() / "work").mkdir()
+        own = {"project_directory": str(folder)}
+    now = _template_content(team, "my-team", "example-org/app" if team == "revenue-web-app" else None, "Bake bread.",
+                            package=git_package(tmp_path / "data"), **own)
+    before = now.replace(b"    connectors:", b"    mcp:")
+    assert before != now == rewritten(before, lambda _name: True)
+
+    def loaded(content):
+        fleet, projects = load_fleet_snapshot(tmp_path / "fleet.yaml", content, None)
+        for own_words in ("mcp", "connectors"):  # The file's own keys. What they give stands on each bot.
+            fleet.defaults.pop(own_words, None)
+        return fleet, projects
+    assert loaded(before) == loaded(now)
+    lead = yaml.safe_load(now)["fleet"]["manager"]
+    bot = {"expertise": ["local-project"], "mission": "Draw it first.", "reports_to": lead}
+    added = {"op": "add", "name": "second", "origin": {"local": str(Path.home() / "claudfather-projects/second")}}
+    changes = {"mission": lambda content: replace_mission(content, "Bake cake.", "team"),
+               "a bot's mission": lambda content: replace_mission(content, "Lead kindly.", f"bot:{lead}"),
+               "bot": lambda content: splice_bot(content, "newcomer", bot),
+               "project": lambda content: splice_projects(content, added)}
+    if team not in PROJECT_TEAMS:
+        del changes["project"]
+    for change in changes.values():
+        assert change(before).replace(b"    mcp:", b"    connectors:") == change(now) != now
+        assert loaded(change(before)) == loaded(change(now))
