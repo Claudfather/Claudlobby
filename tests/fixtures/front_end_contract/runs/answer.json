@@ -425,6 +425,126 @@
           }
         }
       ]
+    },
+    "a-picture-beside-the-card": {
+      "about": "The same exchange for a page that takes pictures: it says so with `pictures` in its start. Behind the card come `picture` lines about that very `commit`: first `none` with why there is none (`taking`: not yet), then each view in base64 pieces (`part` of `parts`), here one view of a page made up for this sample. They are no part of the card: `decide` stands on the card's `proposal_id` and `digest` alone, may come before, between or without them, and here the person looks and closes the card without an answer, so the request still waits. A page that didn't ask gets none, and an earlier version refuses a start that asks.",
+      "world": "answers",
+      "request": {
+        "answer": {
+          "decision": "approve",
+          "permission_id": "perm_00000000000000000000000000000002",
+          "pictures": true
+        }
+      },
+      "frames": [
+        {
+          "computer": {
+            "profile": "owner-setup-v1",
+            "seq": 1,
+            "session_id": "00000000000000000000000000000014",
+            "type": "hello",
+            "version": 1
+          }
+        },
+        {
+          "page": {
+            "type": "start",
+            "profile": "owner-setup-v1",
+            "expected_uid": 1000,
+            "source_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "binding_sha256": null,
+            "finish_setup": null,
+            "update_record": null,
+            "answer": {
+              "permission_id": "perm_00000000000000000000000000000002",
+              "decision": "approve",
+              "pictures": true
+            },
+            "version": 1,
+            "seq": 1,
+            "session_id": "00000000000000000000000000000014"
+          }
+        },
+        {
+          "computer": {
+            "digest": "0000000000000000000000000000000000000000000000000000000000000003",
+            "proposal": {
+              "action": "answer_request",
+              "expires_at": 1800000300.0,
+              "scope": {
+                "alias": "human:sam",
+                "asked_by": "lead",
+                "branch": "task/shop-page",
+                "commit": "0000000000000000000000000000000000000001",
+                "copy": null,
+                "expires_at": 1800000600.0,
+                "fleet": "web-app",
+                "kind": "merge",
+                "lead_words": "Reviewer approved: the shop page",
+                "limits": "into main on this computer; history kept",
+                "permission_id": "perm_00000000000000000000000000000002",
+                "project": "first-project",
+                "review": {
+                  "at": "2027-01-15T07:40:00.123456+00:00",
+                  "by": "reviewer",
+                  "state": "found",
+                  "text": "APPROVE 0000000000000000000000000000000000000001\nThe page is right and its test passes.",
+                  "verdict": "approve"
+                },
+                "task": {
+                  "id": "wi_00000000000000000000000000000003",
+                  "title": "Add the shop page"
+                }
+              }
+            },
+            "proposal_id": "00000000000000000000000000000015",
+            "seq": 2,
+            "session_id": "00000000000000000000000000000014",
+            "type": "proposal",
+            "version": 1
+          }
+        },
+        {
+          "computer": {
+            "commit": "0000000000000000000000000000000000000001",
+            "none": "taking",
+            "seq": 3,
+            "session_id": "00000000000000000000000000000014",
+            "type": "picture",
+            "version": 1
+          }
+        },
+        {
+          "computer": {
+            "commit": "0000000000000000000000000000000000000001",
+            "cut": false,
+            "data": "UklGRi4uLi5XRUJQLCB0aGUgcGljdHVyZSdzIGJ5dGVz",
+            "height": 1688,
+            "others": 1,
+            "page": "index.html",
+            "part": 1,
+            "parts": 1,
+            "seq": 4,
+            "session_id": "00000000000000000000000000000014",
+            "type": "picture",
+            "version": 1,
+            "view": "phone",
+            "width": 780
+          }
+        },
+        {
+          "page": {
+            "type": "decide",
+            "proposal_id": "00000000000000000000000000000015",
+            "digest": "0000000000000000000000000000000000000000000000000000000000000003",
+            "approve": false,
+            "actor_alias": null,
+            "version": 1,
+            "seq": 2,
+            "session_id": "00000000000000000000000000000014"
+          }
+        }
+      ]
     }
   }
 }
