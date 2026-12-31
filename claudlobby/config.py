@@ -2807,7 +2807,7 @@ def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> Bot
             _coerce_observability(defaults.get("observability")),
             _coerce_observability(raw.get("observability")),
         ),
-        mounts={str(mount): target for given in (defaults, raw) for mount, target in (given.get("mounts") or {}).items()},
+        mounts={str(mount): target for mount, target in {**(defaults.get("mounts") or {}), **(raw.get("mounts") or {})}.items()},
         # A bot's own list replaces the fleet's, as `channels` does.
         projects=(_parse_projects(raw["projects"], f"bot '{name}'") if "projects" in raw
                   else _parse_projects(defaults.get("projects"), "fleet defaults")),
