@@ -57,6 +57,11 @@ def _website_translation(basis):
             and basis.get("resources") == {} and "event_retention_change" not in basis
             and isinstance(basis.get("host_defaults"), dict) and "disk-monitor" in basis["host_defaults"])
 
+#: How a refusal begins because of the computer's own files (`local_files`). The installer's script tells the page which of
+#: the two it was by these very words.
+ACCOUNT_CHANGED = "The selected Claude account or its settings.json changed."
+FILES_CHANGED = "local files changed since publication."
+
 
 class UpdateError(ValueError):
     """Current operation is unavailable, changed, or not admitted for cutover."""
@@ -4050,9 +4055,9 @@ def _read_closed(state, request_id):
 
 
 def _closed_words(closed):
+    if closed.get("refused") and not closed.get("down") and "run claudlobby host update apply" in closed["reason"]:
+        return closed["reason"]  # it ends with its own way on
     if intent := closed.get("update_intent"):
-        if closed.get("refused") and not closed.get("down") and "run claudlobby host update apply" in closed["reason"]:
-            return closed["reason"]  # it ends with its own way on
         step = "Retry the software update" if intent == "software" else "Review the settings change again"
         return closed["reason"] + _start_again(closed.get("down"), step, "after resolving the cause")
     return closed["reason"] + (" Plan it again." if closed["addition"] else
@@ -4306,13 +4311,23 @@ def _settings_changed(review):
     return bool(review["categories"] or review["changes"])
 
 
+#: The settings of a Claude account say what may run without asking. No script and no bot says yes to a change of them.
+_ACCOUNT_YES = ("The settings of a Claude account changed, and only you can say yes to that. Run claudlobby config apply in your "
+                "own terminal")
+
+
+def _changed_accounts(review):
+    return (review.get("local_files") or {}).get("accounts")
+
+
 def _close_empty_review(store, record):
     _note_closing(store, record, "Rechecking the interrupted empty review.", by_itself=True)
     close_untouched_update(store)
 
 
-def review_settings(installation, request_id, effects, *, approve):
-    """Record a local decision for an already reviewed settings hold, never canary consent."""
+def review_settings(installation, request_id, effects, *, approve, typed=False):
+    """Record a local decision for an already reviewed settings hold, never canary consent. ``typed``: a person gave it at
+    the terminal that showed the review."""
     with UpdateStore(installation) as store:
         record = store.load()
         if (not record or record.get("update_intent") != "settings" or record["request_id"] != request_id
@@ -4330,6 +4345,8 @@ def review_settings(installation, request_id, effects, *, approve):
             raise SettingsDeclined("an interrupted empty review cannot be approved")
         if not review or review.get("hold") or len(json.dumps(review)) > _PROGRESS_BYTES - 1024:
             raise UpdateError("cannot verify the complete settings review")
+        if _changed_accounts(review) and not typed:
+            raise UpdateError(_ACCOUNT_YES)
         record["settings_confirmation"] = effects
         store.save(record)
         return record
@@ -7641,6 +7658,14 @@ def _show_settings(held, review):
         else:
             print(f"{who}  {field} changed")
     print("Changed groups: " + ", ".join(review["categories"]))
+    own = review.get("local_files") or {}
+    for heading, lines in (("The settings of a Claude account changed. They say what its bots may do without asking, and which "
+                            "programs start with them. Read the file before you say yes:", own.get("accounts")),
+                           ("Changed files of yours:", own.get("files"))):
+        if lines:
+            print("\n  ".join([heading, *lines]))
+    if own.get("more"):
+        print(f"  and {own['more']} more")
     print("Service plan in stop order. Only running bots restart.")
     for row in review["services"]:
         effect = f", switch {row['switch']}" if row["switch"] else ""
@@ -7716,13 +7741,15 @@ def _settings_cli(installation, argv, *, deciding):
                     except EOFError:
                         pass
             if answer not in ("y", "yes", "n", "no", ""):
+                decline = f"claudlobby host update continue --expected-request {args.expected_request}"
                 return _command_result(args, "review_needed", 6,
-                    f"Nothing stopped. After review, run claudlobby host update continue "
-                    f"--expected-request {args.expected_request} --approve {effects} or use --decline instead.",
+                    f"Nothing stopped. {_ACCOUNT_YES}, or decline with {decline} --decline {effects}"
+                    if _changed_accounts(review) else
+                    f"Nothing stopped. After review, run {decline} --approve {effects} or use --decline instead.",
                     next_step="review", review=effects, render=held["awaiting_review"],
                     canary_required="promotion" in held, **review)
             approve = answer in ("y", "yes")
-        confirmed = review_settings(installation, args.expected_request, effects, approve=approve)
+        confirmed = review_settings(installation, args.expected_request, effects, approve=approve, typed=not deciding)
         args.revision = confirmed["target"]
         result = apply_or_continue(installation, expected_request_id=args.expected_request)
         if not result.get("job"):
@@ -7891,6 +7918,9 @@ def _software_cli(installation, argv):
             args.expected_request = (record or {}).get("request_id")
             return result("incomplete", 6, "Check the previous worker outcome.",
                           "inspect", reason="outcome_unverified")
+        closed = args.expected_request and _read_closed(installation.data_root / "state", args.expected_request)
+        if closed and any(words in closed["reason"] for words in (ACCOUNT_CHANGED, FILES_CHANGED)):
+            return result("refused", 6, _closed_words(closed), "retry_after_resolution", reason="local_files_changed")
         if "tested version" in str(error):
             reason, message = "tested_version_unavailable", "Check the tested version and the prepared source."
         elif "custom source" in str(error):
@@ -8060,7 +8090,7 @@ def error_line(exc: BaseException) -> str:
 def _entry(argv=None) -> int:
     """The updater's entry: main, and a refusal printed as its first line: exit 7 when
     `continue --expected-request` finds nothing to continue, exit 10 when `apply` counted edits
-    that are not in use yet, exit 6 for any other (#2945)."""
+    that are not in use yet, exit 130 for Ctrl-C, exit 6 for any other (#2945)."""
     try:
         return main(argv)
     except NotContinuable as exc:
@@ -8072,6 +8102,9 @@ def _entry(argv=None) -> int:
     except (UpdateError, OSError, ValueError) as exc:
         print(f"claudlobby update: {error_line(exc)}", file=sys.stderr)
         return 6
+    except KeyboardInterrupt:
+        print("claudlobby update: interrupted. To see where it is: claudlobby host update status --progress", file=sys.stderr)
+        return 130
 
 
 if __name__ == "__main__":

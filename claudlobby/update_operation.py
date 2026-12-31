@@ -46,7 +46,8 @@ from .supervision_runtime import RuntimeEvidenceError
 from .update_services import (
     bots_that_went_down, past_finishing,
     freeze_service_intent, bind_native_parking, consumer_scope, validate_candidate_consumers,
-    quiesce_consumer, mark_session_gone, session_gone, observe_quiet, restore_consumer, native_state_matches,
+    quiesce_consumer, quiesce_together, quiet_look, mark_session_gone, session_gone, observe_quiet, restore_consumer,
+    restore_together, native_state_matches,
     NoTelegramToken, WaitsAtFirstUse, added_is_down, service_is_back, STARTED_SINCE, ask_again, asks_first, boot_delay,
     unload_again,
 )
@@ -286,6 +287,7 @@ def _left_running(rows, edit, rendered, root, *, approved):
 def _check_selection(record, rendered, current, candidate):
     """An approval covers one purpose and one published generation."""
     from .config_evidence import compare_settings, version_advice
+    from .local_files import changes
 
     intent, basis = record["update_intent"], record.get("publication_basis")
     if (rendered.effects.get("update_intent") != intent or not isinstance(basis, dict)
@@ -301,7 +303,8 @@ def _check_selection(record, rendered, current, candidate):
             raise UpdateError("a software update must keep the published settings and native enrollment. "
                               + version_advice(record["before"]))
         compare_settings(basis["settings"], rendered.effects.get("settings_proof"), require_same=True,
-                         revision=record["before"])
+                         revision=record["before"],
+                         files=changes(basis.get("local_files"), rendered.effects.get("local_files")))
     elif intent != "settings" or "published_review" in rendered.effects or rendered.revision != current["revision"]:
         raise UpdateError("a settings update must use this revision and the reviewed settings")
     check_publication_targets(rendered, current)
@@ -337,21 +340,27 @@ def _settings_review(record, current, candidate, rendered, rows, package):
     from .config_evidence import account_settings_digest, compare_settings, named_proof, open_settings
     from .config_install import change_effect, missing_review_output
     from .known_values import KNOWN_EFFORTS, is_known_model
+    from .local_files import changes as changed_files, for_review, why_left_out
 
     basis = record["publication_basis"]
+    if left_out := why_left_out(rendered.effects.get("local_files"), rendered.data_root):
+        raise UpdateError(left_out)
+    found = changed_files(basis.get("local_files"), rendered.effects.get("local_files"))
     comparison = compare_settings(basis["settings"], named_proof(rendered.effects["settings_proof"],
-                                                                 rendered.effects.get("settings_gaps", {})))
+                                                                 rendered.effects.get("settings_gaps", {})), files=found)
     if unknown := [key for key, value in comparison.items() if value == "unknown"]:
         raise UpdateError("cannot verify all settings for review: " + ", ".join(unknown))
     categories = [k for k, value in comparison.items() if value == "changed"]
     gaps = open_settings(rendered, basis)
     review = {"gaps": gaps} if gaps else {}
-    if basis.get("account_settings") != account_settings_digest(rendered, package):
+    if found.moved if found is not None else basis.get("account_settings") != account_settings_digest(rendered, package):
         review["hold"] = "account_review_required"
     elif missing_review_output(rendered, current):
         review["hold"] = "output_review_required"
     if "hold" in review:
         categories.append(review["hold"])
+    elif found:
+        review["local_files"] = for_review(found)
     if rendered.effects["restart_notice"] != basis["restart_notice"]:
         categories.append("restart_notice")
         after = rendered.effects["restart_notice"]
@@ -642,8 +651,8 @@ def _stop_order(key, row, managers):
 def _restore_turn(row):
     if row.get("switch") == "off":  # after all running units, timer before its service
         return 5 if row["target"].endswith(".timer") else 6
-    return (4 if _schedule(row) else _BOTS if row["bot_binding"] else 0 if _recorder(row)
-            else 1 if _owner(row) else 2)
+    return (_TIMERS if _schedule(row) else _BOTS if row["bot_binding"] else 0 if _recorder(row)
+            else 1 if _owner(row) else _JOBS)
 
 
 def _schedule(row):
@@ -1509,10 +1518,16 @@ def _quiesce(store, adapter):
                        if item.get("stop") and item["intent"].get("manager") == "Darwin"), key=order):
         unload_again(store, key, adapter)
     left = sorted((key for key, item in store.load()["consumers"].items() if item.get("stop") != "done"), key=order)
-    for (turn, _not_lead), keys in groupby(left, key=lambda key: order(key)[:2]):
+    def group(key):
+        turn, not_lead, _ = order(key)
+        return turn, turn == 2 and not_lead
+    for (turn, _not_lead), keys in groupby(left, key=group):
         if turn == 2:  # the bots: all leads are down before the first of the others stops
             _stop_together(store, list(keys), adapter)
             continue
+        if turn in (0, 1):  # the timers, then what they start
+            with undivided():
+                keys = quiesce_together(store, list(keys), adapter)
         for key in keys:
             _before_its_stop(store, key, adapter)
             _stop(store, key, adapter, bot=bool(record["consumers"][key]["intent"]["bot_binding"]))
@@ -1525,7 +1540,7 @@ def assert_operation_quiet(store, adapter):
     record = _operation(store, "quiesce")
     if record.get('conversion_scope') is not None:
         assert_conversion_retired(store)
-    for key, progress in record["consumers"].items():
+    for progress in record["consumers"].values():
         row = progress["intent"]
         if progress.get("stop") != "done":
             raise UpdateError("consumer stop has not completed")
@@ -1534,7 +1549,9 @@ def assert_operation_quiet(store, adapter):
                 verify_checkpoint_after_stop(Path(row["bot_binding"][0]), progress["checkpoint"])
             elif not progress.get("session_gone"):
                 raise UpdateError("running bot lacks its original checkpoint proof")
-        observe_quiet(store, key, adapter)
+    look = quiet_look([item["intent"] for item in record["consumers"].values()], adapter)
+    for key in record["consumers"]:
+        observe_quiet(store, key, look)
     if record.get("initialize", False):
         _fresh_root(store)
         actual_schema = _schema(store, record["target"], initialize=True)
@@ -2052,8 +2069,8 @@ def _record_changed_teams(store, record, current):
                     note(each, "recorded")
 
 
-#: The bots' turn in the order of a restore: after every service, and before the timed jobs.
-_BOTS = 3
+#: Turns in the order of a restore: the services, among them those that a timer starts, then the bots, then the timers.
+_JOBS, _BOTS, _TIMERS = 2, 3, 4
 
 
 def _finish(store, record, adapter):
@@ -2138,6 +2155,9 @@ def restore_operation(store, adapter):
     for which, keys in groupby(keys, key=turn):
         keys = list(keys)
         asked = _ask_bots(store, adapter, current, keys) if which == _BOTS else {}
+        if which in (_JOBS, _TIMERS):
+            with undivided():
+                restore_together(store, keys, adapter, current)
         for key in keys:
             progress = store.load()["consumers"][key]
             if progress.get("restore") == "done" and not progress.get("restore_error"):

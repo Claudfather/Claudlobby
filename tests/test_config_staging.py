@@ -1588,8 +1588,8 @@ def test_software_update_uses_published_declarations(staging_case, monkeypatch, 
         plan.check_fresh()
 
 
-@pytest.mark.parametrize("unknown_connector", [False, True])
-def test_website_upgrade_compares_original_inputs_before_retiring_the_render(staging_case, monkeypatch, unknown_connector):
+@pytest.mark.parametrize("change", ["unknown_connector", "overlay", "mount", "access"])
+def test_website_upgrade_compares_original_inputs_before_retiring_the_render(staging_case, monkeypatch, change):
     import runpy
     from uuid import uuid4
     from claudlobby import git_update, update_job
@@ -1597,22 +1597,37 @@ def test_website_upgrade_compares_original_inputs_before_retiring_the_render(sta
     case = staging_case
     source = case.paths.fleet_yaml
     source.write_text(source.read_text().replace("  manager:", "  plugins: {include_defaults: false}\n  manager:"))
+    if change == "mount":
+        alias = Path.home() / "alias"
+        folder = Path.home() / "reports"
+        folder.mkdir()
+        alias.symlink_to(folder)
+        source.write_text(source.read_text().replace(
+            "primary-worker:\n", f"primary-worker:\n      mounts: {{files: '{alias}'}}\n"))
+        link = case.paths.bot_runtime("primary-worker") / "mounts/files"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(alias)
     install = case.package.installation
     work = case.root / "state/update-work"
     request = str(uuid4())
     prior = work / ("candidate-" + request)
     defaults = "host:\n  jobs:\n    disk-monitor:\n      schedule: '*-*-* 05:00:00'\n      randomized_delay: 600\n"
     system = _write(install.source / "claudlobby/system.yaml", defaults)
+    _write(Path.home() / ".claude/settings.json",
+           '{"skipAutoPermissionPrompt": true, "skipDangerousModePermissionPrompt": true}\n')
     builder = ConfigPlanBuilder(case.root, effects={})
     config_staging._render_configuration([case.paths], builder, root=case.root, package=case.package,
                                          log=lambda *_: None, validation_warning=None, declaration_edit=None)
+    # The old render had one input fingerprint and no per-file inventory.
+    builder.effects.pop("local_files", None)
+    assert "accounts_after_start" not in builder.effects
     # The previous release counted package assets alongside the local inputs.
     original = builder.effects["settings_proof"]["inputs"]
     builder.input(_write(prior / "claudlobby/system.yaml", defaults))
     asset = _write(prior / "library/example.md", "previous version")
     builder.input(asset)
     builder.effects["settings_proof"]["inputs"] = hashlib.sha256(asset.read_bytes()).hexdigest()
-    if unknown_connector:
+    if change == "unknown_connector":
         builder.effects["settings_proof"]["connectors"] = None
     previous, current, record = _published_settings(case, builder.freeze(git_update._WEBSITE_PREDECESSOR))
     record.update(request_id=request, candidate_source=str(prior), native_install_directory=str(work / "units"))
@@ -1622,7 +1637,7 @@ def test_website_upgrade_compares_original_inputs_before_retiring_the_render(sta
     with pytest.raises(PlanError, match="restart notice"):
         reader(store, record, current, case.package)
     monkeypatch.setattr(update_job, "observe_restart_notice", lambda *_: True)
-    if unknown_connector:
+    if change == "unknown_connector":
         with pytest.raises(ValueError, match="connectors unknown") as refused:
             reader(store, record, current, case.package)
         assert "Keep the original publication" in str(refused.value)
@@ -1638,12 +1653,21 @@ def test_website_upgrade_compares_original_inputs_before_retiring_the_render(sta
     assert basis["host_defaults"] == {"disk-monitor": {"schedule": "*-*-* 05:00:00", "randomized_delay": 600}}
     assert basis["restart_notice"] is True and basis["resources"] == {}
     # This input is owned by the team. Package translation must not hide a later edit.
-    _write(case.paths.overlay_library / "expertise/stage-role.md", "# Stage role\nNew local text.\n")
+    if change == "mount":
+        alias.unlink()
+        alias.symlink_to(case.root)
+    elif change == "access":
+        access = Path.home() / composer.telegram_channel_rel("primary_worker") / "access.json"
+        access.write_bytes(access.read_bytes() + b"\n")
+    else:
+        _write(case.paths.overlay_library / "expertise/stage-role.md", "# Stage role\nNew local text.\n")
     from claudlobby.update_entry import _render_candidate
     candidate = dict(before=previous.revision, target=case.package.source_revision,
                      update_intent="software", publication_basis=basis)
-    with pytest.raises(ConfigInputChanged, match="inputs changed"):
+    with pytest.raises(ConfigInputChanged, match="local files changed") as refused:
         _render_candidate(store, candidate, case.package)
+    assert "first-upgrade installer" in str(refused.value)
+    assert "host update apply" not in str(refused.value) and "config apply" not in str(refused.value)
     assert read_rendered(case.root, previous.fingerprint).fingerprint == previous.fingerprint
 
 
@@ -1769,8 +1793,8 @@ def test_software_update_binds_mount_destination(staging_case, retarget):
     if link.is_symlink():
         alias.unlink()
         alias.symlink_to(second if retarget == "before" else case.root)
-        reason = "inputs changed" if retarget == "before" else "outputs unknown"
-        with pytest.raises(ConfigInputChanged, match=reason):
+        said = "Changed" if retarget == "before" else "take the mount out .*config apply. Left out"
+        with pytest.raises(ConfigInputChanged, match=f"local files changed.*{said}: .*/mounts/files -> {alias}"):
             _next_settings(case, current, record, previous)
         assert link.readlink() == alias
     else:
@@ -1823,9 +1847,10 @@ def test_software_update_after_mount_removal(staging_case, unexpected):
 
 
 @pytest.mark.parametrize("change, category", [
-    ("policy", "inputs changed"), ("mode", "inputs changed"),
+    ("policy", "local files changed.*stage-role.md"), ("mode", "local files changed.*stage-role.md"),
     ("switch", "switches changed"), ("withdrawn", "launch unknown"), ("notice", "restart notice"),
-    ("access", "inputs changed"), ("symlink", "linked declaration differs from its publication"),
+    ("access", "local files changed.*access.json"), ("access policy", "local files changed.*access.json"),
+    ("symlink", "linked declaration differs from its publication"),
     ("new team", "omits local"), ("sync", "input changed")])
 def test_software_update_requires_equal_settings(staging_case, monkeypatch, change, category):
     case = staging_case
@@ -1846,9 +1871,11 @@ def test_software_update_requires_equal_settings(staging_case, monkeypatch, chan
             flag.replace("acceptEdits", "plan") for flag in original(bot)])
     elif change == "notice":
         config.host_override_path().write_text("host:\n  jobs:\n    update-restart-notice: {enroll: false}\n")
-    elif change == "access":
+    elif change.startswith("access"):
         access = Path.home() / composer.telegram_channel_rel("primary_worker") / "access.json"
-        access.write_text(json.dumps({**json.loads(access.read_bytes()), "pending": {"new": {}}}))
+        # What the team's file sets there goes back with every render.
+        ours = {"dmPolicy": "pairing"} if change == "access policy" else {"pending": {"new": {}}}
+        access.write_text(json.dumps({**json.loads(access.read_bytes()), **ours}))
     elif change == "symlink":
         paths.projects_yaml.symlink_to(_write(paths.root / "another", "projects: {}\n"))
     elif change == "new team":
@@ -1871,6 +1898,24 @@ def test_software_update_requires_equal_settings(staging_case, monkeypatch, chan
         assert paths.projects_yaml.read_bytes() == b"projects: {}\n"
     assert not previous.directory.exists()
     assert source.read_bytes() == pending + (b"# saved during render\n" if change == "sync" else b"")
+
+
+def test_a_changed_access_file_of_a_channel_can_be_approved(staging_case):
+    """Another generated file whose published copy is gone is still held."""
+    from claudlobby.config_install import missing_review_output
+
+    case, source = staging_case, staging_case.paths.fleet_yaml
+    source.write_text(source.read_text().replace("  manager:", "  plugins: {include_defaults: false}\n  manager:"))
+    previous, current, _record = _published_settings(case)
+    shutil.rmtree(previous.directory)
+    access = Path.home() / composer.telegram_channel_rel("primary_worker") / "access.json"
+    access.write_text(json.dumps({**json.loads(access.read_bytes()), "pending": {"new": {}}}))
+    source.write_text(source.read_text().replace("primary-worker:\n", "primary-worker:\n      model: haiku\n"))
+    plan = config_staging.render_git_configuration([case.paths], revision=previous.revision, update_intent="settings")
+    changed = [_changes(plan)[path] for path in (access, case.paths.bot_runtime("primary-worker") / "bot.conf")]
+    assert all(change.after != _changes(previous)[Path(change.target)].after for change in changed)
+    assert [missing_review_output(SimpleNamespace(effects=plan.effects, changes=[change]), current)
+            for change in changed] == [False, True]
 
 
 def test_software_update_takes_what_only_the_version_changes_in_the_generated_files(staging_case, monkeypatch):

@@ -97,9 +97,10 @@ class Terminal:
             for one, before in self._ends.items():
                 signal.signal(one, before or signal.SIG_DFL)
 
-    def ask(self, prompt: str, *, ends: bool = False) -> str:
-        """One answer; "" for Enter alone, Ctrl-C or a terminal that is gone. With ``ends``, where Enter goes on, Ctrl-C ends the
-        command instead. What was typed or pasted before the question was on screen answers nothing."""
+    def ask(self, prompt: str, *, ends: bool = False, within: float | None = None) -> str:
+        """One answer; "" for Enter alone, Ctrl-C or a terminal that is gone, and for none in ``within`` seconds. With ``ends``,
+        where Enter goes on, Ctrl-C ends the command instead. What was typed or pasted before the question was on screen
+        answers nothing."""
         from .owner_terminal_consent import drop_typed_ahead
 
         try:
@@ -107,6 +108,9 @@ class Terminal:
             drop_typed_ahead(self._stream)
             self._stream.write(prompt)
             self._stream.flush()
+            if within is not None and not select.select([self._stream], [], [], within)[0]:
+                self.say("")
+                return ""
             return self._stream.readline().strip()
         except KeyboardInterrupt:
             self.say("")
