@@ -119,17 +119,21 @@ GITHUB = (*_ways("github.com"), *(_ways(host)[2] for host in ("ssh.github.com:44
 _GIST = _ways("gist.github.com")
 
 
-def git_addresses() -> str:
+def git_addresses(*, pushes_too: bool) -> str:
     """The part of a bot's gitconfig that says how GitHub is reached: over HTTPS, for every owner. A token works there alone,
     and git would tell one owner's addresses from the others' only in the letters' case that they are written in.
 
     It stands before the person's own config, which can turn HTTPS into SSH, and the person's key would sign in there. Git
     takes the longest prefix that fits, and of two that are as long the first. The computer's system-wide config comes before
     this one, so ``config validate`` names such a line there, and a longer one anywhere.
+
+    ``pushes_too``: whether that config, or the system-wide one, has a ``pushInsteadOf``, which counts for a push before any
+    ``insteadOf``. If not, none stands here: as soon as one fits an address of a remote, git leaves out each other address of
+    that remote that none fits, and says nothing. One in a checkout's own config isn't looked for, and counts there.
     """
+    settings = ("insteadOf", "pushInsteadOf") if pushes_too else ("insteadOf",)
     return "".join(f'\n[url "{ways[0]}"]\n' + "".join(
-        f"\t{setting} = {address}\n" for address in ways for setting in ("insteadOf", "pushInsteadOf"))
-        for ways in (GITHUB, _GIST))
+        f"\t{setting} = {address}\n" for address in ways for setting in settings) for ways in (GITHUB, _GIST))
 
 
 def git_part(logins: Logins, fleet: str, *, app_helper: str, gh: str | None) -> str:
