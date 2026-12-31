@@ -19,7 +19,7 @@ from typing import Literal
 from . import config, local_files
 from .active_config import _fingerprint, _validate_snapshot, snapshot_from_plan
 from .composer import LEAF_MANAGER_GATED_JOBS, _claude_flags, _resolve_timer_schedule
-from .config_plan import ConfigInputChanged, PlanError, RenderedConfiguration, _digest, _json
+from .config_plan import ConfigInputChanged, PlanError, RenderedConfiguration, _digest, _json, authored
 from .context import Context
 from .standalone.installation import Installation, InstallationError, checkout_revision
 from .known_values import KNOWN_EFFORTS, VALID_PERMISSION_MODES, is_known_model
@@ -602,11 +602,12 @@ def own_files(builder, contexts, package, accounts):
 def _output_digest(builder, contexts, package, content):
     """Compare every generated file, tree member, mode and link, including unclassified rows."""
     effects = builder.effects
+    settings_files = authored(effects)
     # The publication records a mount removal once. Later renders have no
     # row for that link, and _bot refuses any new cleanup in a software update.
     mounts = {Path(paths[0]) / "mounts" for paths in effects["bot_paths"].values()}
     outputs = {path: row.after for path, row in builder.changes.items()
-               if row.after["kind"] != "directory" and path != effects.get("authored_edit")
+               if row.after["kind"] != "directory" and path not in settings_files
                and not (row.after["kind"] == "absent" and Path(path).parent in mounts)}
     required = {builder.root / "runtime/_host/timers": "tree"}
     for context in contexts:

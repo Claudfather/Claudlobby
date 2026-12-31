@@ -392,6 +392,9 @@ def _untyped_upgrade(store, record):
         before, target, "--", "claudlobby/git_update.py", check=False).returncode != 0
 
 
+_CANNOT_VERIFY = "cannot verify local inputs for the current publication. Check claudlobby host update status --full"
+
+
 def _taken_as_they_are(rendered) -> bool | None:
     """Whether the person takes the computer's own files as they are now, where nobody can say what changed in them. None
     without a terminal."""
@@ -411,32 +414,46 @@ def _taken_as_they_are(rendered) -> bool | None:
                          "Check that these are the accounts that your bots have used so far.", "",
                          "With yes, the update takes these files as they are, and from now on it keeps a list that names what "
                          "changes. Without it, nothing changes here.", "")
-            # It ends by itself before the updater would stop this stage, and then says how to see it again.
-            return terminal.ask("Type yes to go on: ", within=_STAGE_TIMEOUT / 2).lower() in ("y", "yes")
+            # It ends by itself before the updater would stop this stage, also when the lists bring a second question, and
+            # then says how to see it again.
+            return terminal.ask("Type yes to go on: ", within=_STAGE_TIMEOUT / 3).lower() in ("y", "yes")
     except NoTerminal:
         return None
 
 
-def _require_published_inputs(store, record, rendered, package):
+def _require_the_same_files(was, rendered, root):
+    """``was``: the teams with their two lists, whose files were found as published, or were taken as they are. The one list
+    can bring a file that no bot had, so ``rendered`` only has to have read the same ones."""
+    from .local_files import begins, changes, named
+
+    found = changes(was.effects.get("local_files"), rendered.effects.get("local_files"))
+    if found is None:
+        raise UpdateError(_CANNOT_VERIFY)
+    if found:
+        raise UpdateError(begins(account=found.accounts or found.moved) + " That was while this update was being prepared. "
+                          f"To see it, run claudlobby host update apply again. Changed: {named(found, root)}.")
+
+
+def _require_published_inputs(store, record, rendered, account):
     """An explicit apply accepts the version's own changes. Local inputs such as a team's
-    library and templates need settings review even when its declarations are unchanged."""
+    library and templates need settings review even when its declarations are unchanged.
+    ``account`` is the `account_settings_digest` of this render."""
     from .active_config import read_current_config
-    from .config_evidence import account_settings_digest, compare_settings, refused_inputs
+    from .config_evidence import compare_settings, refused_inputs
     from .config_plan import _digest, _json
-    from .local_files import why_unproven
+    from .local_files import NOT_TAKEN, why_unproven
     from .update_operation import _require_published_declarations
 
     current = read_current_config(store.root, installation=store.installation, revision=record["before"])
-    # Older coordinators never set require_clean or check declarations at prepare.
-    if not record.get("require_clean"):
-        _require_published_declarations(rendered, current)
+    # Asked here too, and not only at prepare: before anybody is asked anything, and older coordinators never did.
+    _require_published_declarations(rendered, current)
     basis, why, untold = record.get("publication_basis"), None, False
     if basis is None:
         why, untold = why_unproven(rendered.effects.get("local_files"), store.root), True
     elif (isinstance(basis, dict) and basis.get("publication") == current["fingerprint"]
             and basis.get("revision") == current["revision"]
             and compare_settings(basis.get("settings"), rendered.effects.get("settings_proof"))["inputs"] != "unknown"):
-        why, untold = refused_inputs(basis, rendered.effects, store.root, account_settings_digest(rendered, package))
+        why, untold = refused_inputs(basis, rendered.effects, store.root, account)
         if why is None:
             return
     if why and record.get("require_clean"):
@@ -447,12 +464,14 @@ def _require_published_inputs(store, record, rendered, package):
         if untold and (taken := _taken_as_they_are(rendered)) is not None:
             if taken:
                 record["files_taken"] = shown
+                store.save(record)  # The lists can bring a second question, and a run can be cut off there.
                 return
-            why = ("you didn't say yes to this computer's own files as they are now. To see it again and answer, "
-                   "run claudlobby host update apply")
+            why = NOT_TAKEN
+        if untold:
+            record["needs_yes"] = True
+            store.save(record)
         raise UpdateError(why)
-    raise UpdateError("cannot verify local inputs for the current publication. "
-                      "Check claudlobby host update status --full")
+    raise UpdateError(_CANNOT_VERIFY)
 
 
 def _render_candidate(store, record, package):
@@ -461,8 +480,10 @@ def _render_candidate(store, record, package):
     The list of teams may be empty: a start record, and any later update of a
     computer whose committed configuration lists no team.
     """
+    from .config_evidence import account_settings_digest
     from .config_plan import ConfigInputChanged
     from .config_staging import render_git_configuration
+    from .connector_conversion import rewritten_files
     from .git_update import _FIRST_UPGRADE_PREDECESSOR
 
     # Both old coordinators retire the published render before this stage gets control.
@@ -498,15 +519,30 @@ def _render_candidate(store, record, package):
         from .bot_add import approved_declaration
         options["declaration_edit"] = approved_declaration(record)
     paths = _render_paths(store, record, package)
+    as_published, was = bool(record.get("require_clean") or _untyped_upgrade(store, record)), None
+
+    def as_it_was(render):
+        nonlocal was
+        was = render
+        if as_published:
+            _require_published_inputs(store, record, was, was.account_settings)
+
     try:
+        if files := rewritten_files(store, record, package, paths, as_it_was):
+            options["rewritten"] = files
         rendered = render_git_configuration(paths, revision=record["target"], root=store.root, package=package,
                                             validation_warning=warnings.append, **options)
     except ConfigInputChanged as exc:
+        if exc.needs_yes:
+            record["needs_yes"] = True
+            store.save(record)
         if not record.get("mission_edit") or not unconsented_candidate(record):
             raise
         raise MissionConflict(str(exc)) from exc
-    if record.get("require_clean") or _untyped_upgrade(store, record):
-        _require_published_inputs(store, record, rendered, package)
+    if as_published and files:
+        _require_the_same_files(was, rendered, store.root)
+    elif as_published:
+        _require_published_inputs(store, record, rendered, account_settings_digest(rendered, package))
     record["candidate_render"] = rendered.fingerprint
     record["restart_notice"] = {"on": rendered.effects["restart_notice"]}
     if not record.get("mission_edit"):  # a person waits for that edit alone, and the next update says them

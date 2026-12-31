@@ -16,7 +16,7 @@ import re
 import tempfile
 from typing import NamedTuple
 
-from .config_plan import RenderedConfiguration, PlanError
+from .config_plan import RenderedConfiguration, PlanError, authored
 from .context import BotNotFoundError, Context, resolve_paths
 from .paths import Paths
 from .standalone.resources import PackageResources, get_resources
@@ -276,7 +276,7 @@ def snapshot_from_plan(plan: RenderedConfiguration, installation: Installation, 
                 "units": plan.effects.get("units", []),
                 "identities": identities,
                 "owned_outputs": [{"target": change.target, "state": change.after} for change in plan.changes
-                                  if change.target != plan.effects.get("authored_edit")]}
+                                  if change.target not in authored(plan.effects)]}
     if supervision is not None:
         snapshot["supervision"] = supervision
     # Detach mutable plan dictionaries before returning the committed document.

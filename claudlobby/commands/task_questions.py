@@ -61,7 +61,8 @@ def _words(args):
 
 
 def tick(args) -> int:
-    """The every-minute job's step for one team (keepalive-all.sh): send the answers that wait for their bot."""
+    """The every-minute job's step for one team (keepalive-all.sh): send the answers that wait for their bot, and tell the
+    lead of a bot that left."""
     from ..command_result import execute
     return execute("task.question.send", lambda: _send_waiting(args), json_output=False)
 
@@ -69,6 +70,7 @@ def tick(args) -> int:
 def _send_waiting(args):
     from ..activation_identity import read_current_identity_bindings
     from ..application_questions import send_waiting_answers
+    from ..bot_left import tell_lead
     from ..operation_context import OperationContextError, resolve_operation_scope
     from ..runtime_admission import RuntimeIdentity, bound_runtime_release, mutation_admission
 
@@ -77,12 +79,12 @@ def _send_waiting(args):
         root, package = selected.paths.root, selected.paths.package
         expected = bound_runtime_release(package, generated=True)
         with mutation_admission(root, identity=RuntimeIdentity.current(), expected_release=expected):
-            sent = send_waiting_answers(selected, read_current_identity_bindings(root, selected.fleet.name,
-                                                                                 package=package))
+            bindings = read_current_identity_bindings(root, selected.fleet.name, package=package)
+            sent, told = send_waiting_answers(selected, bindings), tell_lead(selected, bindings)
     except (ActivationError, OperationContextError) as exc:
         raise CommandFailure("conflict", str(exc)) from exc
-    return CommandOutput({"answers": [{"question_id": item, "bot": bot, "notified": told} for item, bot, told in sent]},
-                         lines=tuple(f"answers: {item} to {bot}: {_LOGGED[told]}" for item, bot, told in sent)
+    return CommandOutput({"answers": [{"question_id": item, "bot": bot, "notified": came} for item, bot, came in sent]},
+                         lines=(*(f"answers: {item} to {bot}: {_LOGGED[came]}" for item, bot, came in sent), *told)
                          or ("answers: none went out",))
 
 

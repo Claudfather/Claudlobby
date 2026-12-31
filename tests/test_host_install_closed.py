@@ -6,6 +6,7 @@ import os
 import pytest
 
 from claudlobby import git_update as updater
+from claudlobby import local_files
 from claudlobby.standalone.installation import Installation
 from tests import test_update_later_version
 from tests.test_host_install import (NOW, REQUEST_ID, ROOT, STATUS_KEYS, SUMMARY_BASE, _commit, _installation,
@@ -39,7 +40,9 @@ REFUSED, TIMED_OUT = {"by_itself": True, "refused": True}, {"by_itself": True, "
 # The closings in their order, each with the record it left standing; the record that stands now; what is told.
 CLOSINGS = {
     "refused": ([(GONE, DONE, REFUSED)], DONE, ("update", "refused")),
+    "needs_a_yes": ([({**GONE, "needs_yes": True}, DONE, REFUSED)], DONE, ("update", "needs_yes")),
     "timed_out": ([(GONE, DONE, TIMED_OUT)], DONE, ("update", "timed_out")),
+    "a_wait_that_ran_out_needs_no_yes": ([({**GONE, "needs_yes": True}, DONE, TIMED_OUT)], DONE, ("update", "timed_out")),
     "an_addition": ([({**GONE, "addition_scope": {"manifests": {}}}, DONE, TIMED_OUT)], DONE,
                     ("addition", "timed_out")),
     "no_update_before_it": ([(GONE, None, REFUSED)], None, ("update", "refused")),
@@ -65,6 +68,24 @@ def test_an_update_that_closed_itself_is_told_as_long_as_the_updater_tells_it(st
                                 "at": at})
     # The updater's own words come and go with it.
     assert (updater._closed_since(store, standing) is not None) == (answer is not None)
+
+
+@pytest.mark.parametrize("how, more, why", [
+    (REFUSED, {"needs_yes": True}, "needs_yes"), (REFUSED, {"needs_yes": False}, "refused"),
+    (REFUSED, {"needs_yes": True, "reason": updater.FILES_CHANGED}, "needs_yes"),
+    # An older updater's note: the refusal comes from the new version, and the word for it is not in the note.
+    (REFUSED, {"reason": local_files.untold(account=False)}, "needs_yes"),
+    (REFUSED, {"reason": local_files.untold(account=True)}, "needs_yes"),
+    (REFUSED, {"reason": local_files.NOT_TAKEN}, "needs_yes"),
+    (REFUSED, {"reason": local_files.why_unproven({"leads": {"mounts/disk -> /": None}}, "/data")}, "needs_yes"),
+    (REFUSED, {"needs_yes": "yes"}, "refused"), (REFUSED, {"needs_yes": 1}, "refused"),
+    (TIMED_OUT, {"needs_yes": True}, "timed_out"), (REFUSED, {"refused": "yes", "needs_yes": True}, "timed_out")])
+def test_only_a_refusal_that_needs_a_yes_says_so(store, how, more, why):
+    """Whatever else a note holds, the answer has its five fields, and every other note is told as before."""
+    _change(**more)(_note(store, GONE, stands=DONE, **how))
+    module = payload()
+    answer = module.closed_since(module.closed_notes(store.root), module.summary(DONE))
+    assert answer["why"] == why and set(answer) == {"request_id", "target", "kind", "why", "at"}
 
 
 @pytest.mark.parametrize("name,text,why", [
@@ -234,5 +255,5 @@ def test_the_carrier_document_names_what_a_client_can_be_told():
     text = (ROOT / "documentation/architecture/owner-ssh-carrier.md").read_text()
     section = text.split("### Asking about an update that closed itself\n", 1)[1].split("\n#", 1)[0]
     words = {"closed_version", "closed", "request_id", "target", "kind", "update", "addition", "why", "refused",
-             "timed_out", "account_changed", "files_changed", "at"}
+             "needs_yes", "timed_out", "account_changed", "files_changed", "at"}
     assert {word for word in words if f"`{word}`" not in section} == set()

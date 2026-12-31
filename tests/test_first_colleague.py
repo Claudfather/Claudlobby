@@ -30,7 +30,7 @@ from tests.test_task_operations import estate  # noqa: F401
 from tests.test_team_answer import tmp_path  # noqa: F401
 from tests.test_team_bot import GIVES, _kept, _known, _nothing_of, joining
 from tests.test_team_bot import _rules as rules_on_disk
-from tests.test_team_from_choices import CAST, SEATS, _choices, _rules, made, made_before  # noqa: F401
+from tests.test_team_from_choices import CAST, SEATS, _choices, _rules, but_for, made, made_before  # noqa: F401
 from tests.test_team_grows import SHARES, STEP, _about, _up, _whole
 from tests.test_team_lead import _decide, _sends_meanwhile, team  # noqa: F401
 from tests.test_team_run_choices import bot, choices, computer  # noqa: F401
@@ -135,7 +135,7 @@ def test_a_bot_that_an_earlier_version_made_gets_its_first_colleague(made):  # n
     assert takes_bot(yaml.safe_load(before)["fleet"]) == "needs_lead"
     joins = {key: value for key, value in whole["bots"][1].items() if key != "id"}
     file = one_more(joins, made.package).grown(before, "dee", today.names.project, made.package, projects, True)
-    assert yaml.safe_load(file) == yaml.safe_load(today.content)
+    assert yaml.safe_load(but_for("mcp", file)) == yaml.safe_load(but_for("connectors", today.content))
     assert as_made(made.folder / "fleet.yaml", file, paths, made.package, projects)
 
 

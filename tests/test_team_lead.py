@@ -30,7 +30,7 @@ from claudlobby.plane.owner_access import AccessDenied
 from claudlobby.runtime_admission import RuntimeIdentity
 from claudlobby.stdio_json import wire
 from claudlobby.team_choices import BOTS_MAX, takes_lead
-from claudlobby.team_from_choices import TEAMS, Differs, as_made, led_by
+from claudlobby.team_from_choices import TEAMS, Differs, as_made, led_by, without
 from tests.test_add_team_or_bot import _Killed, _native, _publication
 from tests.test_message_write_cli import _human
 from tests.test_projects_edit import from_git_checkouts
@@ -38,7 +38,7 @@ from tests.test_task_operations import estate  # noqa: F401
 from tests.test_task_write_cli import _call
 from tests.test_team_answer import Team, permissions, tasks, tmp_path  # noqa: F401
 from tests.test_team_bot import GIVES, TEAM, _kept, _rules, joining
-from tests.test_team_from_choices import SEATS, SHIPPED, _choices, _marks, made, made_before, went_on  # noqa: F401
+from tests.test_team_from_choices import SEATS, SHIPPED, _choices, _marks, but_for, made, made_before, went_on  # noqa: F401
 from tests.test_team_from_choices import _rules as rules_of
 from tests.test_team_projects import Channel
 from tests.test_team_run_choices import computer  # noqa: F401
@@ -161,13 +161,13 @@ def test_the_first_words_of_any_version_go_to_the_new_lead_in_todays(made, words
 
 
 def test_a_team_that_an_earlier_version_made_gets_another_lead(made):  # noqa: F811
-    """Its lead was told to leave the apostrophe of a name out. The file comes out as that of the team made today with this lead."""
+    """Its lead was told to leave the apostrophe of a name out. But for one line the file is that of the team made today."""
     whole = _choices(["cast.dee", "cast.ivo", "online-store.reviewer"], name="Zoë's shop", lead=1)
     for bot, name in zip(whole["bots"], ("Dée", "Ivo O'Hara Jr.", "Prue")):
         bot["name"] = name
     today, _, paths = made(whole)
     after = _led(made, made_before(made, "three"), "ivo-o-hara-jr")
-    assert after == today.content and _as_made(made, after, paths)
+    assert but_for("mcp", after) == but_for("connectors", today.content) and _as_made(made, after, paths)
 
 
 def test_what_a_person_chose_stays_with_each_bot(made):  # noqa: F811
@@ -849,3 +849,32 @@ def test_the_longest_card_fits_one_line():
     ({"fleet": TEAM, "lead": None}, False), ({"fleet": TEAM, "lead": ["zoe"]}, False), ({"fleet": TEAM, "lead": "x" * 65}, False), (True, False)])
 def test_the_start_names_one_team_and_one_bot(value, right):
     assert owner_stdio._names(value, "lead") is right
+
+
+@pytest.mark.parametrize("place", ["the team", "one bot"])
+def test_a_service_in_any_spelling_is_not_as_made(made, place):  # noqa: F811
+    """The one list and the two before it, for the whole team and for one bot. An empty list gives nothing."""
+    was, _, paths = made(_choices(_marks("online-store"), team="online-store"))
+    led = _led(made, was.content, "pat1")
+    for key, service in (("connectors", "gmail"), ("mcp", "github"), ("integrations", "gmail")):
+        for services in ([service], []):
+            def named(team):
+                if place == "the team" and key != "connectors":  # as a team made before the one list has it
+                    assert team["defaults"].pop("connectors") == []
+                (team["defaults"] if place == "the team" else team["bots"]["pat2"])[key] = services
+            assert _as_made(made, _changed(led, named), paths) is not bool(services), (key, services)
+
+
+@pytest.mark.parametrize("team,other", SWAPS)
+def test_a_team_made_before_the_one_list_changes_in_the_same_way(made, team, other):  # noqa: F811
+    """Another lead, and a bot less. Until an update rewrites it, such a team has ``mcp:`` where one made now has
+    ``connectors:`` (#2156)."""
+    was, _, paths = made(_choices(_marks(team), team=team))
+    before = was.content.replace(b"    connectors:", b"    mcp:")
+    for change in (led_by, without):
+        new, old = (change(content, f"pat{other}", made.package, Path.home().resolve() / "claudfather-projects")
+                    for content in (was.content, before))
+        now, then = (yaml.safe_load(content) for content in (new, old))
+        then["fleet"]["defaults"]["connectors"] = then["fleet"]["defaults"].pop("mcp")
+        assert old != new and now == then  # only the line's place may differ: it comes last
+        assert _as_made(made, new, paths) and _as_made(made, old, paths)

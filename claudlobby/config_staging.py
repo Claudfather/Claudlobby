@@ -240,12 +240,14 @@ def _bot(builder, context, bot, delay, cascade, log, *, committed_trees, publish
 def render_git_configuration(fleet_paths: list[Paths], *, revision: str, root: Path | None = None,
                              package=None, log=lambda message: None,
                              validation_warning=None, declaration_edit=None,
-                             published_review=None, update_intent=None) -> RenderedConfiguration:
+                             published_review=None, update_intent=None, rewritten=None) -> RenderedConfiguration:
     """Render candidate resources once with final installation paths, without a release seal.
 
     `root` and `package` name the computer itself. The list of teams may be
     empty, for a computer started with no team; then they are required and the
     plan holds the computer's own host resources only.
+    `rewritten` maps each settings file that this update rewrites by itself to its bytes now and then
+    (`connector_conversion`); it is published with the rest.
     """
     if fleet_paths:
         root = fleet_paths[0].root if root is None else root
@@ -256,10 +258,12 @@ def render_git_configuration(fleet_paths: list[Paths], *, revision: str, root: P
     if (installation is None or installation.data_root != root
             or package.source_revision != revision or package.artifact_id):
         raise PlanError("Git rendering requires the exact candidate installation/revision binding")
+    if rewritten and published_review is not None:
+        raise PlanError("software updates cannot write declarations")
     builder = ConfigPlanBuilder(installation.data_root, effects={})
     _render_configuration(fleet_paths, builder, root=root, package=package, log=log,
                           validation_warning=validation_warning, declaration_edit=declaration_edit,
-                          published_review=published_review, update_intent=update_intent)
+                          published_review=published_review, update_intent=update_intent, rewritten=rewritten)
     return builder.freeze(revision)
 
 
@@ -336,8 +340,11 @@ def _published_resources(fleet_paths, resources):
 
 @env_tiers.places_kept()
 def _render_configuration(fleet_paths, builder, *, root, package, log, validation_warning, declaration_edit,
-                          published_review=None, update_intent=None):
-    """Render the managed Git candidate using final runtime paths."""
+                          published_review=None, update_intent=None, rewritten=None, as_it_was=False):
+    """Render the managed Git candidate using final runtime paths. With ``as_it_was`` the teams are read from the
+    ``rewritten`` files' bytes of now, and all else is as with the new ones: what differs then is what a bot gets.
+    With ``published_review`` too, both are only compared: a software update writes no such file, and what would refuse the
+    version anyway does so as the files are."""
     from . import local_files
     from .config_evidence import account_after_start, account_digest, compare_settings, own_files, refused_inputs, settings_proof
     if any(paths.root != root or paths.package != package or paths.seed for paths in fleet_paths):
@@ -346,6 +353,7 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
     edited_path = declaration_edit[0] if declaration_edit is not None else None
     if edited_path is not None and edited_path not in manifests:
         raise PlanError("reviewed declaration is outside the original fleet scope")
+    edits = {**(rewritten or {}), **({edited_path: declaration_edit[1:]} if declaration_edit is not None else {})}
     if len(manifests) != len(fleet_paths):
         raise PlanError("duplicate fleet declaration in host plan")
     # Local declarations are host-owned. Vault discovery alone does not establish
@@ -398,12 +406,13 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
             item = published[paths.fleet_yaml]
             fleet_content, fleet_digest = builder.published_input(paths.fleet_yaml, item["fleet"])
             projects_content, projects_digest = builder.published_input(paths.projects_yaml, item["projects"])
-        if paths.fleet_yaml == edited_path:
-            _, original, replacement = declaration_edit
+        if paths.fleet_yaml in edits:
+            original, replacement = edits[paths.fleet_yaml]
             if fleet_content != original:
                 raise ConfigInputChanged("the reviewed declaration changed during rendering")
-            fleet_digest = builder.edit_declaration(edited_path, original, replacement)
-            fleet_content = replacement
+            if published is None:
+                fleet_digest = builder.edit_declaration(paths.fleet_yaml, original, replacement)
+            fleet_content = original if as_it_was else replacement
         elif fleet_content is None:
             if edited_path is not None:
                 raise ConfigInputChanged("a published team declaration disappeared during rendering")
@@ -495,6 +504,8 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         # renders again for a change before its approval, and publishes what was approved after it.
         "switches": {"host": switches.pop(None), "fleets": switches},
     }
+    if rewritten:
+        builder.effects["rewritten"] = sorted(map(str, rewritten))
     if accounts_after_start:
         builder.effects["accounts_after_start"] = accounts_after_start
     if update_intent is not None:
@@ -556,12 +567,13 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         authored = {path for path in builder.inputs if any(Path(path).is_relative_to(d) for d in overlays)}
         nested = {link for root in authored for link in builder.asset_links.get(root, ())}
         builder.effects["settings_sources"] = sorted(authored | nested | copied_voices)
+    builder.account_settings = account_digest(builder, contexts)
     proof = settings_proof(builder, contexts, package, host_jobs, tier_order)
     builder.effects["settings_proof"] = proof
     if found := own_files(builder, contexts, package,
                           {path: local_files.account(*held) for path, held in account_plugins.items()}):
         builder.effects["local_files"] = found
-    if published is not None:
+    if published is not None and (as_it_was or not rewritten):
         if any(item["path"] in builder.changes for pair in builder.effects["fleet_sources"].values()
                for item in pair.values()):
             raise PlanError("software updates cannot write declarations")
@@ -570,9 +582,9 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
             raise ConfigInputChanged("the selected publication or fleet scope changed during rendering")
         if published_review.get("restart_notice") is not builder.effects["restart_notice"]:
             raise ConfigInputChanged("published settings changed: restart notice")
-        why, _ = refused_inputs(published_review, builder.effects, root, account_digest(builder, contexts))
+        why, untold = refused_inputs(published_review, builder.effects, root, builder.account_settings)
         if why:
-            raise ConfigInputChanged(f"cannot preserve published settings: {why}")
+            raise ConfigInputChanged(f"cannot preserve published settings: {why}", needs_yes=untold)
         for targets in builder.effects["bot_paths"].values():
             for access in targets[1:]:
                 if builder.inputs[access]["state"]["node"] != builder.changes[access].after:
