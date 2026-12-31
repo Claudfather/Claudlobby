@@ -114,6 +114,21 @@ class TestSharedCauseIsOneLine:
         report = _validate(fleet_dir)
         assert _of(report, "voice-legacy-path") == [] and _of(report, "voice-missing") == []
 
+    def test_a_mount_that_is_left_out_is_named_with_its_bots(self, fleet_dir, monkeypatch, tmp_path):
+        """Its bots start without the folder, and nothing else says so."""
+        _env(monkeypatch)
+        home = tmp_path / "somebody"
+        (home / "notes").mkdir(parents=True)
+        (home / "circle").symlink_to(home / "circle")
+        monkeypatch.setenv("HOME", str(home))
+        _grow(fleet_dir, defaults="    mounts: {disk: /}\n",
+              bots={"w2": "      mounts: {notes: ~/notes, 7: ~/notes, empty: , circle: ~/circle, theirs: ~no-such-account/x}\n"})
+        circle, disk, empty, theirs = sorted(_of(_validate(fleet_dir), "mount-left-out"))
+        assert circle.startswith("there is no folder at mount 'circle' (~/circle): ") and circle.endswith("1 bot(s): w2")
+        assert "mount 'empty' (None)" in empty
+        assert "~no-such-account/x" in theirs and theirs.endswith("1 bot(s): w2")
+        assert "mount 'disk' (/): it leads out of the home folder" in disk and "affects 6 bot(s)" in disk
+
     def test_a_retired_key_in_one_bots_own_stanza_stays_that_bots(
         self, fleet_dir, monkeypatch
     ):
