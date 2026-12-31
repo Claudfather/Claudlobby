@@ -19,7 +19,7 @@ import yaml
 
 from claudlobby import config_staging, git_update as updater, local_files
 from claudlobby.commands import connector_keys
-from claudlobby.config import DEFAULT_MARKETPLACES, HOST_OVERRIDE_ENV
+from claudlobby.config import DEFAULT_MARKETPLACES, DEFAULT_PLUGINS, HOST_OVERRIDE_ENV
 from claudlobby.config_evidence import refused_inputs
 from claudlobby.git_update import ACCOUNT_CHANGED, FILES_CHANGED, UpdateError
 from tests.conftest import constructed_env
@@ -382,9 +382,14 @@ def test_the_first_start_of_a_team_with_plugins_is_no_change(tmp_path, monkeypat
     _start(case, {path: yaml.safe_dump(declared).encode()})
     assert updater.healthy_done(case.run_job())
     later, _ = _recorded_source(case, tmp_path)
-    settings = _a_bot_starts(tmp_path / "home/account")
+    account = tmp_path / "home/account"
+    settings = _a_bot_starts(account)
     settings.write_text(json.dumps({**json.loads(settings.read_text()), "enabledPlugins": {CLAUDNA: True},
                                     "extraKnownMarketplaces": MARKET}))
+    for plugin in DEFAULT_PLUGINS:
+        _write(account / plugin / ".claude-plugin/plugin.json", json.dumps({"name": plugin.split("@")[0]}))
+    _write(account / "plugins/installed_plugins.json", json.dumps({"plugins": {
+        plugin: [{"scope": "user", "installPath": str(account / plugin)}] for plugin in DEFAULT_PLUGINS}}))
     _later_reads_more(monkeypatch, later)
     updater._fetch_prepared_target(case.installation, later)
     updater.apply_or_continue(case.installation, target=later, update_intent="software", from_prepared_remote=False)
