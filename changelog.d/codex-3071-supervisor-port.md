@@ -4,6 +4,8 @@ Fleet status, doctor, bot operations and managed updates now share a Python adap
 
 On Linux the Python adapter stops and restores timed jobs in groups. It verifies each unit separately and resumes an interrupted group one unit at a time. A missed timer does not run its job during restore.
 
+On macOS, `host update plan` starts each system job inspection with less overhead. It still checks the complete inventory twice within the same eight-second limit.
+
 When a ready bot has lost its service, `fleet reconcile` now shows the repair command. Run `bot start NAME --adopt` to checkpoint that bot and return it to supervision with its session intact. On macOS, a full socket queue no longer counts as proof that the bot stopped.
 
 The legacy bot installers have been removed. The old reconcile script’s `--enroll` option still prunes fleet state and leaves running sessions alone. Software-only updates verify the launcher from the installed revision, including after a rollback to the earlier layout.

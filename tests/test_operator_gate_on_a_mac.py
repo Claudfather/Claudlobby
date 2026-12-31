@@ -338,6 +338,21 @@ def test_a_call_that_runs_into_its_limit_is_a_refusal(mac, monkeypatch, function
     assert "run the command again" in mac.hint
 
 
+def test_forecast_only_spawns_the_system_print_as_a_leaf(mac, monkeypatch):
+    from claudlobby.standalone import supervisor_launchd as launchd
+
+    probe = ["launchctl", "print", "gui/501/alpha.worker0"]
+    options = dict(env=dict(os.environ), timeout=3, capture_output=True, text=True)
+    # A PATH wrapper still runs with the normal group and descriptor protections.
+    assert launchd.run_forecast_probe(probe, **options).returncode == 0
+    assert mac.calls("print") == 1
+    monkeypatch.setattr(launchd.shutil, "which", lambda *a, **kw: "/bin/launchctl")
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: (argv, kw))
+    argv, passed = launchd.run_forecast_probe(probe, **options)
+    assert argv == ["/bin/launchctl", *probe[1:]]
+    assert passed == dict(options, close_fds=False)
+
+
 def test_a_fault_of_our_own_is_not_taken_for_a_refusal(mac, monkeypatch):
     monkeypatch.setattr(inventory, "_launchd_jobs", lambda *_: 1 / 0)
     with pytest.raises(ZeroDivisionError):

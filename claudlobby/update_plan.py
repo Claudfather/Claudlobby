@@ -11,6 +11,7 @@ from pathlib import Path
 import plistlib
 import re
 import subprocess
+import sys
 import time
 
 from .command_result import CommandFailure
@@ -171,9 +172,14 @@ def summarize(installation, head, requested, inputs, deadline):
     if package.source_revision != head:
         return {**header, "blockers": ["source_changed"]}
 
+    runner = None
+    if sys.platform == "darwin":
+        from .standalone.supervisor_launchd import run_forecast_probe
+        runner = run_forecast_probe
+
     def gate(until=deadline):
         _remaining(until)
-        adapter = Adapter(package, batch_launchd=True, remaining=lambda: _remaining(until))
+        adapter = Adapter(package, runner=runner, batch_launchd=True, remaining=lambda: _remaining(until))
         return _read_operator_context(root, adapter=adapter)
 
     def changed():

@@ -4,9 +4,10 @@ import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import time
 
-from .supervision_inventory import InventoryError, _darwin_disabled, _darwin_print, _launchd_header, _launchd_row
+from .supervision_inventory import Adapter, InventoryError, _darwin_disabled, _darwin_print, _launchd_header, _launchd_row
 from .supervisor_lifecycle import Lifecycle, PrivateServer, definition
 from .supervisor import (
     ActivationResult, Caller, Catalog, FailedUnits, JobEffect, JobStopResult, JobWitness, ManagerReload, PropertyRead,
@@ -15,6 +16,17 @@ from .supervisor import (
 
 
 _SHARED_DIRECTORIES = ("/Library/LaunchAgents", "/System/Library/LaunchAgents")
+
+
+def run_forecast_probe(command, *, env, **options):
+    """Use posix_spawn for the installed forecast's two full passes over launchd."""
+    # The inspection child inherits only the two locks. _verify_inherited_lock
+    # has marked both non-inheritable before either pass. Only the system print
+    # command is a leaf. Wrappers still need process-group cleanup on timeout.
+    if (command[:2] == ["launchctl", "print"]
+            and shutil.which("launchctl", path=env.get("PATH", os.defpath)) == "/bin/launchctl"):
+        return subprocess.run(["/bin/launchctl", *command[1:]], env=env, close_fds=False, **options)
+    return Adapter._run(command, env=env, **options)
 
 
 def darwin_native_children_owned(text: str, target: str) -> bool:

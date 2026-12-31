@@ -2607,7 +2607,7 @@ def test_plan_rechecks_catalog_and_never_retries_stable_denial(tmp_path, monkeyp
     catalog = f"manager\tLinux\ndirectory\t{tmp_path}\n"
 
     class Native:
-        def __init__(self, package, *, batch_launchd, remaining):
+        def __init__(self, package, *, runner, batch_launchd, remaining):
             assert batch_launchd and 0 < remaining() <= 5
             self.package = package
 
