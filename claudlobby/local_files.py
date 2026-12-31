@@ -121,11 +121,24 @@ def changes(was, now) -> Changes | None:
         before = was["accounts"].get(path)
         if not before or before["leads"] != found["leads"]:
             continue
-        ours = {key: {*own, *before["ours"].get(key, ())} for key, own in found["ours"].items()}
-        if rows := _settings(before["settings"], found["settings"], ours):
+        if rows := _settings(before["settings"], found["settings"], _ours(before, found)):
             bots = sorted(bot for bot, own in now["bots"].items() if own == path)
             accounts.append({"file": path, "bots": bots, "settings": rows})
     return Changes(sorted(files), accounts, sorted(moved))
+
+
+def unasked(was, now):
+    """``now`` with each account that changed as it was in ``was``, for a publication that asked nobody about it, such as that
+    of a new team. So the next update still names what changed."""
+    found, accounts = changes(was, now), dict(now["accounts"])
+    for path in [row["file"] for row in found.accounts] if found else ():
+        accounts[path] = {**was["accounts"][path], "ours": _ours(was["accounts"][path], accounts[path])}
+    return {**now, "accounts": accounts}
+
+
+def _ours(before, after):
+    """What a start makes in an account's file by what either of two versions or publications declares."""
+    return {key: sorted({*own, *before["ours"].get(key, ())}) for key, own in after["ours"].items()}
 
 
 def _settings(was, now, ours):
@@ -134,7 +147,7 @@ def _settings(was, now, ours):
         before, after = was.get(key), now.get(key)
         lists = all(isinstance(side, list | None) for side in (before, after))
         if lists:
-            came, went = set(after or ()) - set(before or ()) - ours.get(key, set()), set(before or ()) - set(after or ())
+            came, went = set(after or ()) - set(before or ()) - set(ours.get(key, ())), set(before or ()) - set(after or ())
         if before == after or lists and not came and not went:
             continue
         rows.append({"setting": _NAMES.get(key, "another setting"),
