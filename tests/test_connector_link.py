@@ -57,7 +57,7 @@ class GitHub:
         self.keys, self.folder, self.signed = keys, folder, []
         self.installations = [self.on("acme")]
         self.repositories = ["acme/site", "acme/api"]
-        self.app = {"id": 42, "slug": "crew-bots", "name": "Crew bots", "owner": {"login": "acme"}}
+        self.app = {"id": 42, "slug": "crew-bots", "name": "Crew bots", "owner": self.account("acme")}
         self.refused = (401, {"date": formatdate(usegmt=True)}, {"message": "A JSON web token could not be decoded"})
         fake.on("GET", "/gh/app", fn=lambda req: self._as_app(req, self.app))
         fake.on("GET", r"/gh/app/installations\?per_page=100&page=(\d+)", fn=lambda req: self._as_app(req, self._page(
@@ -66,12 +66,18 @@ class GitHub:
         fake.on("GET", r"/gh/installation/repositories\?per_page=1", fn=lambda req: self._with_token(
             req, {"total_count": len(self.repositories), "repositories": []}))
         fake.on("GET", r"/gh/installation/repositories\?per_page=100&page=(\d+)", fn=lambda req: self._with_token(
-            req, {"repositories": [{"full_name": one} for one in self._page(self.repositories, req)]}))
+            req, {"repositories": [one if isinstance(one, dict) else {"full_name": one}
+                                   for one in self._page(self.repositories, req)]}))
         fake.on("GET", "/gh/users/crew-bots%5Bbot%5D", fn=lambda req: self._with_token(req, {"id": 9001}))
 
     @staticmethod
-    def on(account: str, number: int = 777, suspended=None, **permissions) -> dict:
-        return {"id": number, "account": {"login": account}, "permissions": ALL | permissions, "suspended_at": suspended}
+    def account(name: str) -> dict:
+        return {"login": name, "id": sum(name.encode())}
+
+    @classmethod
+    def on(cls, account: str, number: int = 777, suspended=None, **permissions) -> dict:
+        return {"id": number, "account": cls.account(account), "permissions": ALL | permissions, "suspended_at": suspended,
+                "repository_selection": "selected"}
 
     @staticmethod
     def _page(items: list, req) -> list:
@@ -296,7 +302,8 @@ def test_a_suspended_app_is_named(crew, github, link, keys):  # noqa: F811
 
 
 @pytest.mark.parametrize("case, says", [
-    ("another key", "GitHub knows no App 42 with this key"), ("another number", "GitHub knows no App 43 with this key"),
+    ("another key", "GitHub knows no App with that number and this key"),
+    ("another number", "GitHub knows no App with that number and this key"),
     ("no key", "not an RSA private key"), ("a slow clock", "clock is about 20 min behind GitHub's"),
     ("a fast clock", "clock is about 20 min ahead of GitHub's"), ("no answer", "GitHub: HTTP 503"),
     ("an odd name", "a form that it doesn't use"), ("an odd repository", "a form that it doesn't use"),

@@ -9,6 +9,9 @@ living until someone rotates it.
 This is App-auth (epic #1270). It is **opt-in and dormant**: a fleet that declares no
 `github_app:` composes exactly as before.
 
+To see your own projects at GitHub from this computer, without giving a bot anything, link an App to
+[the computer itself](../key-commands.md#github-for-this-computer) instead.
+
 ## Why installation tokens
 
 - A personal PAT scopes to one human's repo access — it misses org repos that human is not

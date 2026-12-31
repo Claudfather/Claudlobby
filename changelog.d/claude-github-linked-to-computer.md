@@ -1,0 +1,3 @@
+### Added — GitHub can be linked to a computer itself, before it has a team (#3403)
+
+`claudlobby host github link --existing` asks in your own terminal for the ID and the key file of a GitHub App that you made for this computer, shows the projects it reaches, and saves on your yes. `claudlobby host github list` asks GitHub which projects those are now, with `--json` for programs. The App needs one permission, to read and write the content of the projects that you choose. No bot is given it, and each bot's settings get deny rules for its folder and for these two commands. A team's own link to GitHub stays as it is.

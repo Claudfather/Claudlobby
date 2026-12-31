@@ -395,7 +395,7 @@ For OS-level isolation, `sandbox.filesystem.denyRead`/`denyWrite` paths (merged 
 }
 ```
 
-`<sibling_dir>` is absolute, so those two rules begin `//`. `deny` also holds, for every bot, narrow denies for operator-only commands (`bot remove`, `fleet move`, `host job run`, `host repos pull`, `host channels approve`, `host owner`, `task permission approve|decline|revoke`); workers also get the sudo denies, a bot with `projects` the git-project rules, and a bot with shared-config isolation those rules, besides what guardrails, expertise and `tool_permissions.deny` add. A non-empty `allow` also gets `Read`, `Grep` and `Glob`, except any that `tool_permissions.deny` names.
+`<sibling_dir>` is absolute, so those two rules begin `//`. `deny` also holds, for every bot, narrow denies for operator-only commands (`bot remove`, `fleet move`, `host job run`, `host repos pull`, `host channels approve`, `host owner`, `host github`, `task permission approve|decline|revoke`) and for two places that belong to the computer, `state/left/` and `state/keys/.github/`; workers also get the sudo denies, a bot with `projects` the git-project rules, and a bot with shared-config isolation those rules, besides what guardrails, expertise and `tool_permissions.deny` add. A non-empty `allow` also gets `Read`, `Grep` and `Glob`, except any that `tool_permissions.deny` names.
 
 `ask` is written only when a rule survives, so a bot with none keeps the same file. It holds the `ask_grants` of the bot's skills and integrations, less any rule the fleet names in exact text under `tool_permissions.allow`; the same skills' and integrations' `deny_grants` are appended to `deny`.
 

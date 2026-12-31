@@ -36,6 +36,8 @@ NEEDS = {
 _LEVELS = ("read", "write", "admin")
 _ACCOUNT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}")
 _REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}/[A-Za-z0-9._-]{1,100}")
+#: What git takes as a branch's name, and a little more.
+_BRANCH = re.compile(r"[^\x00-\x20\x7f~^:?*\[\\\ud800-\udfff]{1,255}")
 #: What GitHub sends the browser back with, once the person confirmed.
 _CODE = re.compile(r"[A-Za-z0-9_-]{1,200}")
 #: How long an App's name can be there.
@@ -62,16 +64,22 @@ class Installation:
     account: str
     permissions: dict[str, str]
     suspended: bool
+    account_id: str = ""  # which stays when the account gets another name
+    all: bool = False  # it is on every repository of the account, later ones too
 
     @property
     def lacks(self) -> list[str]:
         """Each of ``NEEDS`` that it may not do there, in the words of GitHub's page."""
+        return self.lacking(NEEDS)
+
+    def lacking(self, needs: dict[str, tuple[str, str, str]]) -> list[str]:
+        """The same for other ``needs`` in the form of ``NEEDS``."""
         def level(name: str) -> int:
             has = self.permissions.get(name)
             return _LEVELS.index(has) if has in _LEVELS else -1
 
         return [f"{title}: {'Read-only' if least == 'read' else 'Read and write'}, {why}"
-                for name, (title, least, why) in NEEDS.items() if level(name) < _LEVELS.index(least)]
+                for name, (title, least, why) in needs.items() if level(name) < _LEVELS.index(least)]
 
 
 @dataclass(frozen=True)
@@ -81,6 +89,7 @@ class App:
     owner: str
     installations: tuple[Installation, ...]
     of_an_organization: bool = False
+    owner_id: str | None = None  # None for an enterprise's, whose number is of another kind
 
     @property
     def install_page(self) -> str:
@@ -100,32 +109,61 @@ class Reach:
     repositories: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class Project:
+    """A repository, as GitHub has it in a list."""
+
+    number: int  # which stays when it gets another name or owner
+    name: str
+    main_branch: str  # GitHub names one for an empty repository too
+    private: bool
+    archived: bool
+    size_kb: int
+    pushed: str  # when something last came to it, or ""
+
+
 def look_up(session, number: str, key: str) -> App:
     """The App with this ``number``, which ``key`` signs for."""
     jwt = _signed(session, number, key)
     reply = session.fetch("GET", f"{session.endpoints.github}/app", _github_headers(jwt))
     if reply.status in (401, 404) and session.incident(session.github_page) is None:
-        raise _refused(reply, number, key)
+        raise _refused(reply, key)
     said = _json(session, reply)
     account = _of(said, "owner", dict)
     return App(number, _form(_GITHUB_APP_SLUG_RE, said.get("slug")), _account(account), tuple(
-        Installation(str(_of(one, "id", int)), _account(_of(one, "account", dict)), _of(one, "permissions", dict, empty=True),
-                     one.get("suspended_at") is not None)
-        for one in _pages(session, "/app/installations", jwt)), account.get("type") == "Organization")
+        Installation(str(_of(one, "id", int)), _account(on := _of(one, "account", dict)),
+                     _of(one, "permissions", dict, empty=True), one.get("suspended_at") is not None, str(_of(on, "id", int)),
+                     one.get("repository_selection") == "all")
+        for one in _pages(session, "/app/installations", jwt)), account.get("type") == "Organization",
+        str(_of(account, "id", int)) if account.get("login") else None)
 
 
 def reach(session, app: App, installation: Installation, key: str) -> Reach:
     """What ``app`` reaches at ``installation``, by a new token for it, as the bots get one for each call."""
-    jwt = _signed(session, app.number, key)  # anew, since a person can have taken minutes to choose
-    reply = session.fetch("POST", f"{session.endpoints.github}/app/installations/{installation.number}/access_tokens",
-                          _github_headers(jwt))
-    token = _of(_json(session, reply), "token", str)
-    session.hold(token)
+    token = _token(session, app, installation, key)
     names = tuple(_form(_REPOSITORY, one.get("full_name")) for one in
                   _pages(session, "/installation/repositories", token, "repositories"))
     user = _json(session, session.fetch("GET", f"{session.endpoints.github}/users/{quote(f'{app.name}[bot]')}",
                                         _github_headers(token)))
     return Reach(_of(user, "id", int), names)
+
+
+def projects(session, app: App, installation: Installation, key: str) -> tuple[Project, ...]:
+    """Every repository that ``app`` reaches at ``installation``, with what a person picks one by."""
+    return tuple(Project(
+        _of(one, "id", int), _form(_REPOSITORY, one.get("full_name")), _form(_BRANCH, one.get("default_branch")),
+        one.get("private") is not False, one.get("archived") is True, _of(one, "size", int, empty=True),
+        str(one.get("pushed_at") or ""))
+        for one in _pages(session, "/installation/repositories", _token(session, app, installation, key), "repositories"))
+
+
+def _token(session, app: App, installation: Installation, key: str) -> str:
+    jwt = _signed(session, app.number, key)  # anew, since a person can have taken minutes to choose
+    reply = session.fetch("POST", f"{session.endpoints.github}/app/installations/{installation.number}/access_tokens",
+                          _github_headers(jwt))
+    token = _of(_json(session, reply), "token", str)
+    session.hold(token)
+    return token
 
 
 def whose(session, name: str) -> tuple[str, str | None]:
@@ -180,7 +218,7 @@ def _signed(session, number: str, key: str) -> str:
     return jwt
 
 
-def _refused(reply, number: str, key: str) -> NotTold:
+def _refused(reply, key: str) -> NotTold:
     """GitHub's 401 has one text for every cause but the clock, which its answer tells."""
     if minutes := _clock_is_off(reply):
         return NotTold(f"this computer's clock is about {abs(minutes)} min {'ahead of' if minutes > 0 else 'behind'} GitHub's, "
@@ -188,7 +226,7 @@ def _refused(reply, number: str, key: str) -> NotTold:
     public, _failed = _openssl(["pkey", "-pubout", "-outform", "DER"], key.encode(), "that file")
     print_ = base64.b64encode(hashlib.sha256(public).digest()).decode()
     return NotTold(
-        f"GitHub knows no App {number} with this key",
+        "GitHub knows no App with that number and this key",
         "Open the App's page at GitHub. Its App ID is the number at the top, not the Client ID below it. Under \"Private keys\" "
         f"it shows each key that it takes, and the one in your file is SHA256:{print_}. When that isn't there, the file is "
         "another App's, or the key was deleted: generate a new one there")

@@ -127,6 +127,8 @@ claudlobby workstream open --plan DIR  # a plan's folder, as /claudna:forge writ
 claudlobby --json workstream open --plan DIR --as-shown CODE --request-id UUID  # without a terminal: records what the call without --as-shown and --request-id showed
 claudlobby workstream <open|progress|renew|block|unblock|close|prune> ...  # change it; each takes --request-id
 claudlobby brief --bot <name> [--json] # one read door over fleet state for a bot; a manager's also says how each bot of the team stands
+claudlobby host github link --existing  # link GitHub to this computer itself, for no team: asks for the ID and the key file of a GitHub App that you made, shows what it reaches and saves on your yes
+claudlobby host github list [WORD]  # which of your projects at GitHub this computer reaches now, or only those with WORD in their name
 claudlobby host cache warm  # download what the MCP servers start from now; an update and a daily job also do
 claudlobby bot move <bot> --to <fleet> # refuses today: Git roster changes are not yet supported
 
@@ -435,6 +437,41 @@ With `--json`, `connector keys list` puts these in `data`. No field has a value,
 | `github_logins[]` | For each `bot` its `gh` and `git`, each with `login` (`computer`, `app` or `key`), `key`, the name of that key or null, and `owners`, the same two for each owner with another login; and `servers`, the login of each GitHub server it has |
 | `unread[]` | Each `bot` and `tool` whose keys are not listed, because the tool cannot be read, and the `problem` |
 | `record_unusable` | Why the last tests cannot be read, or null |
+
+## GitHub for this computer
+
+`host github` links GitHub to the computer itself. That is apart from a team's own link (`connector link github`), and no bot is
+given it. It needs no team, so you can link GitHub first and see your projects before you start one. For now it lists them;
+nothing is fetched or sent yet.
+
+It takes a GitHub App of its own, not the one of a team. At GitHub, under the settings of the account that has your projects,
+make a new App: no webhook, only for that account, and one permission, "Contents: Read and write". GitHub adds "Metadata:
+Read-only" itself. Generate a private key there, install the App and choose its projects. Then run
+`claudlobby host github link --existing` in your own terminal. It asks for the App ID and the path of the key file, and shows the
+App and its projects before it asks for your yes.
+
+- **What it may do** is what you gave it at GitHub: read and write the content of the projects you chose. It can't open pull
+  requests or issues, or change a project's settings.
+- **Where the key is:** in a file under the installation's `state/keys/.github/`, one for each account at GitHub. Delete the file
+  that you downloaded when you don't need it any more.
+- **Other projects, or none:** choose them on the App's page at GitHub. `list` asks GitHub each time, so it always has your last
+  choice.
+- **Projects in two accounts,** such as your own and an organization's: link one App for each. Another App for the same account
+  takes the place of the first.
+- **To end it,** delete the App at GitHub, then the account's file in that folder.
+
+With `--json`, `list` puts this in `data`:
+
+| Field | What it has |
+| --- | --- |
+| `accounts[]` | One for each linked account. An empty list when GitHub isn't linked |
+| `accounts[].state` | `linked`; `waits` for you at GitHub, to choose projects or, when it is `suspended`, to lift that; or `not_told`, with the reason in `why` and what to do in `hint` |
+| `accounts[].id`, `name`, `page` | GitHub's number for the account and its name, and the page where its projects are chosen. The last two can be null when it is not told |
+| `accounts[].all_projects`, `projects`, `lacks[]` | Whether the App is on all projects of the account, later ones too, how many it reaches now, and each permission that it lacks |
+| `projects[]` | At most 100, and as many as fit in 30 KiB, the ones that somebody last pushed to first: `id`, `name`, `main_branch`, `private`, `archived` and `size_kb` |
+| `total` | How many projects there are, or how many with WORD in their name |
+
+`link --json` has the same fields for the account it was run for, and `saved`.
 
 ## Preview a managed update
 
