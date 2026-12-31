@@ -146,7 +146,8 @@ class ComputerWindow(AppWindow):
             if isinstance(exc, NotKnown) and link == self._made and link not in self._apps:
                 exc = NotTold("it doesn't know the new App yet")
             elif isinstance(exc, NotKnown):
-                state, self._apps[link] = "gone", None
+                state = "gone"
+                self._apps[link] = None
             its = github_computer.not_told(link, exc)
         return {"state": state, "account": its.account, "why": its.why, "hint": its.hint, "can_begin_again": True,
                 "replaced": self._replaced} | (_about(app) if app else {"app": None}) | github_computer.told([its])
