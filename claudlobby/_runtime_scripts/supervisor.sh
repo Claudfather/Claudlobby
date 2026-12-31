@@ -1090,10 +1090,33 @@ _svc_activation_show() {
     systemctl --user show --property=Id,LoadState,ActiveState,SubState,UnitFileState,FragmentPath,ControlGroup,MainPID,ControlPID "$@"
 }
 
+# _svc_activation_show_each <target>...
+# One _svc_activation_show of all these units. SVC_ACT_BLOCKS is then one block
+# per unit, in order, or empty: another number of blocks, or a block that is
+# empty or has no Id line, is no whole read of every unit.
+_svc_activation_show_each() {
+    local shown line block="" i=0 nl=$'\n'
+    SVC_ACT_BLOCKS=()
+    shown=$(_svc_activation_show "$@") || return 0
+    while IFS= read -r line; do
+        if [ -n "$line" ]; then
+            block="${block:+$block$nl}$line"
+        else
+            SVC_ACT_BLOCKS[${#SVC_ACT_BLOCKS[@]}]="$block"; block=""
+        fi
+    done <<EOF
+$shown
+EOF
+    SVC_ACT_BLOCKS[${#SVC_ACT_BLOCKS[@]}]="$block"
+    [ "${#SVC_ACT_BLOCKS[@]}" -eq "$#" ] || SVC_ACT_BLOCKS=()
+    while [ "$i" -lt "${#SVC_ACT_BLOCKS[@]}" ]; do
+        case "$nl${SVC_ACT_BLOCKS[$i]}" in *"${nl}Id="*) i=$((i + 1)) ;; *) SVC_ACT_BLOCKS=() ;; esac
+    done
+}
+
 # _svc_activation_read <file> <target> [shown]
-# SHOWN, Linux only, is this unit's block of one _svc_activation_show of
-# several units (svc_activation_assert_external_each); it is checked exactly
-# as the read of this unit alone.
+# SHOWN, Linux only, is this unit's block of one _svc_activation_show_each; it
+# is checked exactly as the read of this unit alone.
 _svc_activation_read() {
     local file="$1" target="$2" output key value seen=" " uid manager pid status label extra count=0
     case "$file" in /*) ;; *) _svc_activation_unknown "installed path is not absolute"; return 3 ;; esac
@@ -1277,7 +1300,7 @@ PY
 
 svc_activation_snapshot() {
     [ -f "$1" ] || { _svc_activation_unknown "missing installed file: $1"; return 3; }
-    _svc_activation_read "$1" "$2" || { _svc_activation_unknown "$2 state"; return 3; }
+    _svc_activation_read "$@" || { _svc_activation_unknown "$2 state"; return 3; }
     case "$SVC_ACT_FILE_STATE" in enabled|enabled-runtime|disabled|static|masked|masked-runtime|unchanged) ;; *) return 3 ;; esac
     printf '%s %s %s\n' "$SVC_ACT_FILE_STATE" "$SVC_ACT_LOAD" "$SVC_ACT_ACTIVE"
 }
@@ -1348,9 +1371,9 @@ svc_activation_assert_external() {
 # target; otherwise each unit is read alone. One supervisor-caller.py answers
 # every unit that needs a kernel ancestry check, reading that ancestry once.
 svc_activation_assert_external_each() {
-    local caller="${1:-}" python="${CLAUDLOBBY_NATIVE_PYTHON-python3}" nl=$'\n'
-    local shown="" line block="" i=0 j=0 n output failed=3
-    local -a files=() targets=() blocks=() kinds=() statuses=() args=() asked=()
+    local caller="${1:-}" python="${CLAUDLOBBY_NATIVE_PYTHON-python3}"
+    local named="" line i=0 j=0 n output failed=3
+    local -a files=() targets=() kinds=() statuses=() args=() asked=()
     [ "$#" -ge 3 ] && [ $(( ($# - 1) % 2 )) -eq 0 ] || return 3
     shift
     while [ "$#" -gt 0 ]; do
@@ -1358,38 +1381,22 @@ svc_activation_assert_external_each() {
         shift 2
     done
     n=${#targets[@]}
+    SVC_ACT_BLOCKS=()
     if [ "$_OS" = Linux ]; then
-        shown=checked
+        named=checked
         while [ "$i" -lt "$n" ]; do
-            case "${files[$i]}" in /*) ;; *) shown="" ;; esac
-            case "${targets[$i]}" in -*) shown="" ;; esac
-            _svc_activation_linux_target "${files[$i]}" "${targets[$i]}" || shown=""
+            case "${files[$i]}" in /*) ;; *) named="" ;; esac
+            case "${targets[$i]}" in -*) named="" ;; esac
+            _svc_activation_linux_target "${files[$i]}" "${targets[$i]}" || named=""
             i=$((i + 1))
         done
-        if [ -n "$shown" ] && shown=$(_svc_activation_show "${targets[@]}"); then
-            while IFS= read -r line; do
-                if [ -n "$line" ]; then
-                    block="${block:+$block$nl}$line"
-                else
-                    blocks[${#blocks[@]}]="$block"; block=""
-                fi
-            done <<EOF
-$shown
-EOF
-            blocks[${#blocks[@]}]="$block"
-        fi
-        [ "${#blocks[@]}" -eq "$n" ] || blocks=()
-        # An empty block, or one without its Id line, is no whole unit read:
-        # then every unit is read alone.
-        i=0
-        while [ "$i" -lt "${#blocks[@]}" ]; do
-            case "$nl${blocks[$i]}" in *"${nl}Id="*) i=$((i + 1)) ;; *) blocks=() ;; esac
-        done
+        # Without a whole block for each, every unit is read alone.
+        [ -z "$named" ] || _svc_activation_show_each "${targets[@]}"
     fi
     i=0
     while [ "$i" -lt "$n" ]; do
-        if [ "${#blocks[@]}" -eq "$n" ]; then
-            _svc_activation_external_check "${files[$i]}" "${targets[$i]}" "${blocks[$i]}" || true
+        if [ "${#SVC_ACT_BLOCKS[@]}" -eq "$n" ]; then
+            _svc_activation_external_check "${files[$i]}" "${targets[$i]}" "${SVC_ACT_BLOCKS[$i]}" || true
         else
             _svc_activation_external_check "${files[$i]}" "${targets[$i]}" || true
         fi
@@ -1613,6 +1620,140 @@ svc_activation_start() {
     printf 'start-requested\n' # native acknowledgement, not application readiness
 }
 
+# The three calls below are for many units at once, on Linux only: starting a
+# call, and the manager reading all its units again after it, is most of what
+# one unit costs. Each prints one line per unit, in order, and a line that
+# starts with 0 says of its unit what the call for one unit says with status 0.
+# Any other line, or any other status of the whole call, says nothing: the
+# caller then asks for that unit by itself, and that call decides and says why.
+
+# svc_activation_look_each <function> <file> <target> [<function> <file> <target>]...
+# svc_inventory_state, svc_activation_snapshot or svc_activation_quiet (without
+# a known cgroup or a wait) for each unit, from one show of them all: its
+# status, a tab, its answer.
+svc_activation_look_each() {
+    local i=0 rc answer
+    local -a asks=() files=() targets=()
+    [ "$_OS" = Linux ] && [ "$#" -ge 3 ] && [ $(($# % 3)) -eq 0 ] || return 3
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            svc_inventory_state|svc_activation_snapshot) asks[${#asks[@]}]="$1" ;;
+            svc_activation_quiet) asks[${#asks[@]}]=_svc_activation_quiet_look ;;
+            *) return 3 ;;
+        esac
+        case "$3" in -*) return 3 ;; esac
+        _svc_activation_linux_target "$2" "$3" || return 3
+        files[${#files[@]}]="$2"; targets[${#targets[@]}]="$3"
+        shift 3
+    done
+    _svc_activation_show_each "${targets[@]}"
+    [ "${#SVC_ACT_BLOCKS[@]}" -gt 0 ] || return 3
+    while [ "$i" -lt "${#targets[@]}" ]; do
+        rc=0
+        answer=$("${asks[$i]}" "${files[$i]}" "${targets[$i]}" "${SVC_ACT_BLOCKS[$i]}") || rc=$?
+        printf '%s\t%s\n' "$rc" "$answer"
+        i=$((i + 1))
+    done
+}
+_svc_activation_quiet_look() { _svc_activation_quiet_once "$1" "$2" "" "$3"; }
+
+# svc_activation_pause_each <caller> <file> <target> [<file> <target>]...
+# svc_activation_pause for timers, or for the services that they start: once
+# none of them is seen to host CALLER, one mask takes them all, and once every
+# mask is seen to hold, one stop names them all. The failure that the mask itself
+# leaves on a waiting timer is cleared; a service that failed keeps its own turn.
+svc_activation_pause_each() {
+    local caller="${1:-}" i=0 answer
+    local -a pairs=() files=() targets=() failed=()
+    [ "$_OS" = Linux ] && [ "$#" -ge 3 ] && [ $(($# % 2)) -eq 1 ] || return 3
+    shift
+    pairs=("$@")
+    while [ "$#" -gt 0 ]; do
+        case "$2" in -*) return 3 ;; *.timer|*.service) ;; *) return 3 ;; esac
+        _svc_activation_linux_target "$1" "$2" || return 3
+        files[${#files[@]}]="$1"; targets[${#targets[@]}]="$2"
+        shift 2
+    done
+    answer=$(svc_activation_assert_external_each "$caller" "${pairs[@]}") || return 3
+    [ "$answer" = "$(printf '%.0s0\n' "${targets[@]}")" ] || return 3
+    systemctl --user mask --runtime "${targets[@]}" >&2 || return $?
+    _svc_activation_show_each "${targets[@]}"
+    [ "${#SVC_ACT_BLOCKS[@]}" -gt 0 ] || return 3
+    while [ "$i" -lt "${#targets[@]}" ]; do
+        _svc_activation_read "${files[$i]}" "${targets[$i]}" "${SVC_ACT_BLOCKS[$i]}" || return 3
+        [ "$SVC_ACT_LOAD" = masked ] || { _svc_activation_unknown "${targets[$i]} mask did not take precedence"; return 3; }
+        i=$((i + 1))
+    done
+    # Its status is about all of them together. Each unit's own state decides.
+    systemctl --user stop "${targets[@]}" >&2 || true
+    _svc_activation_show_each "${targets[@]}"
+    # A masked timer has no unit to trigger, and systemd marks one that waited
+    # as failed. As in svc_activation_pause, stop does not clear that.
+    i=0
+    while [ "$i" -lt "${#SVC_ACT_BLOCKS[@]}" ]; do
+        if [ "${targets[$i]##*.}" = timer ] \
+                && _svc_activation_read "${files[$i]}" "${targets[$i]}" "${SVC_ACT_BLOCKS[$i]}" \
+                && [ "$SVC_ACT_LOAD $SVC_ACT_ACTIVE" = 'masked failed' ]; then
+            failed[${#failed[@]}]="${targets[$i]}"
+        fi
+        i=$((i + 1))
+    done
+    if [ "${#failed[@]}" -gt 0 ]; then
+        systemctl --user reset-failed "${failed[@]}" >&2 || true
+        _svc_activation_show_each "${targets[@]}"
+    fi
+    i=0
+    while [ "$i" -lt "${#SVC_ACT_BLOCKS[@]}" ]; do
+        if _svc_activation_read "${files[$i]}" "${targets[$i]}" "${SVC_ACT_BLOCKS[$i]}" \
+                && [ "$SVC_ACT_LOAD $SVC_ACT_ACTIVE" = 'masked inactive' ]; then
+            printf '0\n'
+        else
+            printf '3\n'
+        fi
+        i=$((i + 1))
+    done
+}
+
+# svc_activation_resume_each <file> <target> <saved> [<file> <target> <saved>]...
+# svc_activation_resume for timers, or for the services that they start: one
+# unmask takes them all, and once each is seen enabled and loaded as in SAVED,
+# one start names those that ran.
+svc_activation_resume_each() {
+    local i=0
+    local -a files=() targets=() saved=() starts=()
+    [ "$_OS" = Linux ] && [ "$#" -ge 3 ] && [ $(($# % 3)) -eq 0 ] || return 3
+    while [ "$#" -gt 0 ]; do
+        [ -f "$1" ] || { _svc_activation_unknown "restore installed file before resume: $1"; return 3; }
+        case "$2" in -*) return 3 ;; *.timer|*.service) ;; *) return 3 ;; esac
+        _svc_activation_linux_target "$1" "$2" || return 3
+        _svc_activation_saved "$3" && [ "$SVC_ACT_OLD_LOAD" = loaded ] || return 3
+        [ "$SVC_ACT_OLD_ACTIVE" = inactive ] || starts[${#starts[@]}]="$2"
+        files[${#files[@]}]="$1"; targets[${#targets[@]}]="$2"; saved[${#saved[@]}]="$3"
+        shift 3
+    done
+    systemctl --user unmask --runtime "${targets[@]}" >&2 || return $?
+    _svc_activation_show_each "${targets[@]}"
+    [ "${#SVC_ACT_BLOCKS[@]}" -gt 0 ] || return 3
+    while [ "$i" -lt "${#targets[@]}" ]; do
+        _svc_activation_read "${files[$i]}" "${targets[$i]}" "${SVC_ACT_BLOCKS[$i]}" || return 3
+        [ "$SVC_ACT_FILE_STATE $SVC_ACT_LOAD" = "${saved[$i]% *}" ] || return 3
+        i=$((i + 1))
+    done
+    # Its status is about all of them together. Each unit's own state decides.
+    [ "${#starts[@]}" -eq 0 ] || systemctl --user start "${starts[@]}" >&2 || true
+    _svc_activation_show_each "${targets[@]}"
+    i=0
+    while [ "$i" -lt "${#SVC_ACT_BLOCKS[@]}" ]; do
+        if _svc_activation_read "${files[$i]}" "${targets[$i]}" "${SVC_ACT_BLOCKS[$i]}" \
+                && [ "$SVC_ACT_FILE_STATE $SVC_ACT_LOAD $SVC_ACT_ACTIVE" = "${saved[$i]}" ]; then
+            printf '0\n'
+        else
+            printf '3\n'
+        fi
+        i=$((i + 1))
+    done
+}
+
 # Print the processes in a Linux v2 cgroup tree, one pid per line: none for an
 # empty cgroup, or for one already removed (systemd removes an emptied unit's
 # cgroup, and the kernel removes only an empty one, so a tree that vanishes
@@ -1648,10 +1789,10 @@ _svc_stopped_members() {
 
 # One reading of the proof below. rc 0 prints the verdict, rc 3 refuses, and
 # rc 4 means inactive with processes still in the cgroup named by
-# _SVC_QUIET_CGROUP.
+# _SVC_QUIET_CGROUP. A fourth argument is _svc_activation_read's SHOWN.
 _svc_activation_quiet_once() {
     local file="$1" target="$2" known="${3:-}" cgroup members
-    _svc_activation_read "$file" "$target" || return 3
+    _svc_activation_read "$file" "$target" ${4:+"$4"} || return 3
     if [ "$_OS:$SVC_ACT_ACTIVE" != Linux:failed ]; then
         [ "$SVC_ACT_ACTIVE" = inactive ] || { _svc_activation_unknown "$target remains active"; return 3; }
     else
@@ -1927,7 +2068,7 @@ svc_inventory_disabled() {
 # A parked file is legitimate during activation recovery. Unlike snapshot,
 # this query does not require source bytes to remain at the installed path.
 svc_inventory_state() {
-    _svc_activation_read "$1" "$2" || return 3
+    _svc_activation_read "$@" || return 3
     printf '%s %s %s\n' "$SVC_ACT_FILE_STATE" "$SVC_ACT_LOAD" "$SVC_ACT_ACTIVE"
 }
 
