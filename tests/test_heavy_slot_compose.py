@@ -9,6 +9,7 @@ not a hook that checks a switch and exits.
 from __future__ import annotations
 
 import json
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 import pytest
@@ -129,7 +130,15 @@ class TestTheRewriteHidesNoDeny:
                 if not rewritten(front + job)] == []
         hidden = []
         for rule in deny:
-            head = rule[len("Bash("):-1].split("*", 1)[0].rstrip(": ")
+            named = rule[len("Bash("):-1]
+            if named.startswith("*"):
+                # It names a text anywhere in a command, so the rewrite has to keep that text.
+                text = named.replace("*", "")
+                typed = [f"{front}{job} {text}" for front in self.FRONTS for job in self.JOBS]
+                hidden += [command for command in typed
+                           if not fnmatchcase(rewritten(command) or command, named)]
+                continue
+            head = named.split("*", 1)[0].rstrip(": ")
             hidden += [f"{front}{head} {job}" for front in self.FRONTS for job in self.JOBS
                        if rewritten(f"{front}{head} {job}")]
         assert hidden == []
