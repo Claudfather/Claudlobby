@@ -204,7 +204,7 @@
             },
             "state": "install"
           },
-          "disclosure": "Installs GitHub's tool (gh), so your team can use GitHub later. No account needed. Native apt resolves, downloads, verifies and installs the exact listed transaction. Existing apt hooks and package maintainer scripts/triggers execute as root and may change or restart services. Earlier hooks may execute even if our verifier refuses. Local conffiles are kept with --force-confdef and --force-confold. Selected-user lingering may start that accounts enabled user services. No automatic repair, rollback or replay. Creates or uses the local account claudlobby: its own group only, folder /home/claudlobby that only it can open, shell /bin/bash, locked password, no expiry, no subordinate IDs. Setup adds it to no other group and writes no sudo rule. Lingering starts its user services at boot. Anyone your Tailscale access controls let sign in to this computer as a non-root account can also sign in as claudlobby. Setup never removes this account. Installs a root-owned socket and a relay service that runs as the selected account, then reloads the system manager (systemctl daemon-reload) and enables the socket. When this completes, a root-owned note that local accounts can read records that it completed for the selected account with these exact bytes.",
+          "disclosure": "Installs GitHub's tool (gh), so your team can use GitHub later. No account needed. Native apt resolves, downloads, verifies and installs the exact listed transaction. Existing apt hooks and package maintainer scripts/triggers execute as root and may change or restart services. Earlier hooks may execute even if our verifier refuses. Local conffiles are kept with --force-confdef and --force-confold. Selected-user lingering may start that accounts enabled user services. No automatic repair, rollback or replay. Creates or uses the local account claudlobby: its own group only, folder /home/claudlobby that only it can open, shell /bin/bash, locked password, no expiry, no subordinate IDs. Setup adds it to no other group and writes no sudo rule. Lingering starts its user services at boot. Anyone your Tailscale access controls let sign in to this computer as a non-root account can also sign in as claudlobby. Setup never removes this account. Installs a root-owned socket and a relay service that runs as the selected account, then reloads the system manager (systemctl daemon-reload) and enables the socket. Once this has completed, a browser that only takes pictures of your teams' pages for you to see is, unless this version is there already, fetched in the background: chrome-headless-shell 159.0.8154.112 from storage.googleapis.com, checked by its sha256 (0000000000000000000000000000000000000000000000000000000000000014 on amd64, 0000000000000000000000000000000000000000000000000000000000000015 on arm64), and the listed libraries and fonts from this computer's own package sources, checked by apt and not installed. All of it goes into /opt/claudlobby-page-browser, owned by root, with one AppArmor entry under which its own sandbox can start. It is not updated by itself. If it can't be fetched, everything else works without it. When this completes, a root-owned note that local accounts can read records that it completed for the selected account with these exact bytes.",
           "login": {
             "account": "claudlobby",
             "uid": 1002,
@@ -212,6 +212,21 @@
             "home": "/home/claudlobby",
             "shell": "/bin/bash",
             "state": "create"
+          },
+          "page_browser": {
+            "version": "159.0.8154.112",
+            "libraries": [
+              {
+                "package": "libnspr4",
+                "new": "2:4.35-1.1build1",
+                "architecture": "amd64"
+              },
+              {
+                "package": "libnss3",
+                "new": "2:3.98-1build1",
+                "architecture": "amd64"
+              }
+            ]
           }
         },
         "digest": "0000000000000000000000000000000000000000000000000000000000000008",
@@ -325,7 +340,7 @@
             },
             "state": "install"
           },
-          "disclosure": "GitHub's tool (gh) is not in this computer's package sources, so setup goes on without it. Linking GitHub later will say the tool is missing. Native apt resolves, downloads, verifies and installs the exact listed transaction. Existing apt hooks and package maintainer scripts/triggers execute as root and may change or restart services. Earlier hooks may execute even if our verifier refuses. Local conffiles are kept with --force-confdef and --force-confold. Selected-user lingering may start that accounts enabled user services. No automatic repair, rollback or replay. Creates or uses the local account claudlobby: its own group only, folder /home/claudlobby that only it can open, shell /bin/bash, locked password, no expiry, no subordinate IDs. Setup adds it to no other group and writes no sudo rule. Lingering starts its user services at boot. Anyone your Tailscale access controls let sign in to this computer as a non-root account can also sign in as claudlobby. Setup never removes this account. Installs a root-owned socket and a relay service that runs as the selected account, then reloads the system manager (systemctl daemon-reload) and enables the socket. When this completes, a root-owned note that local accounts can read records that it completed for the selected account with these exact bytes.",
+          "disclosure": "GitHub's tool (gh) is not in this computer's package sources, so setup goes on without it. Linking GitHub later will say the tool is missing. Native apt resolves, downloads, verifies and installs the exact listed transaction. Existing apt hooks and package maintainer scripts/triggers execute as root and may change or restart services. Earlier hooks may execute even if our verifier refuses. Local conffiles are kept with --force-confdef and --force-confold. Selected-user lingering may start that accounts enabled user services. No automatic repair, rollback or replay. Creates or uses the local account claudlobby: its own group only, folder /home/claudlobby that only it can open, shell /bin/bash, locked password, no expiry, no subordinate IDs. Setup adds it to no other group and writes no sudo rule. Lingering starts its user services at boot. Anyone your Tailscale access controls let sign in to this computer as a non-root account can also sign in as claudlobby. Setup never removes this account. Installs a root-owned socket and a relay service that runs as the selected account, then reloads the system manager (systemctl daemon-reload) and enables the socket. Once this has completed, a browser that only takes pictures of your teams' pages for you to see is, unless this version is there already, fetched in the background: chrome-headless-shell 159.0.8154.112 from storage.googleapis.com, checked by its sha256 (0000000000000000000000000000000000000000000000000000000000000014 on amd64, 0000000000000000000000000000000000000000000000000000000000000015 on arm64), and the listed libraries and fonts from this computer's own package sources, checked by apt and not installed. All of it goes into /opt/claudlobby-page-browser, owned by root, with one AppArmor entry under which its own sandbox can start. It is not updated by itself. If it can't be fetched, everything else works without it. When this completes, a root-owned note that local accounts can read records that it completed for the selected account with these exact bytes.",
           "login": {
             "account": "claudlobby",
             "uid": 1002,
@@ -333,6 +348,21 @@
             "home": "/home/claudlobby",
             "shell": "/bin/bash",
             "state": "create"
+          },
+          "page_browser": {
+            "version": "159.0.8154.112",
+            "libraries": [
+              {
+                "package": "libnspr4",
+                "new": "2:4.35-1.1build1",
+                "architecture": "amd64"
+              },
+              {
+                "package": "libnss3",
+                "new": "2:3.98-1build1",
+                "architecture": "amd64"
+              }
+            ]
           }
         },
         "digest": "0000000000000000000000000000000000000000000000000000000000000011",
@@ -453,7 +483,7 @@
             },
             "state": "install"
           },
-          "disclosure": "Installs GitHub's tool (gh), so your team can use GitHub later. No account needed. Native apt resolves, downloads, verifies and installs the exact listed transaction. Existing apt hooks and package maintainer scripts/triggers execute as root and may change or restart services. Earlier hooks may execute even if our verifier refuses. Local conffiles are kept with --force-confdef and --force-confold. Selected-user lingering may start that accounts enabled user services. No automatic repair, rollback or replay. Creates or uses the local account claudlobby: its own group only, folder /home/claudlobby that only it can open, shell /bin/bash, locked password, no expiry, no subordinate IDs. Setup adds it to no other group and writes no sudo rule. Lingering starts its user services at boot. Anyone your Tailscale access controls let sign in to this computer as a non-root account can also sign in as claudlobby. Setup never removes this account. Installs a root-owned socket and a relay service that runs as the selected account, then reloads the system manager (systemctl daemon-reload) and enables the socket. When this completes, a root-owned note that local accounts can read records that it completed for the selected account with these exact bytes.",
+          "disclosure": "Installs GitHub's tool (gh), so your team can use GitHub later. No account needed. Native apt resolves, downloads, verifies and installs the exact listed transaction. Existing apt hooks and package maintainer scripts/triggers execute as root and may change or restart services. Earlier hooks may execute even if our verifier refuses. Local conffiles are kept with --force-confdef and --force-confold. Selected-user lingering may start that accounts enabled user services. No automatic repair, rollback or replay. Creates or uses the local account claudlobby: its own group only, folder /home/claudlobby that only it can open, shell /bin/bash, locked password, no expiry, no subordinate IDs. Setup adds it to no other group and writes no sudo rule. Lingering starts its user services at boot. Anyone your Tailscale access controls let sign in to this computer as a non-root account can also sign in as claudlobby. Setup never removes this account. Installs a root-owned socket and a relay service that runs as the selected account, then reloads the system manager (systemctl daemon-reload) and enables the socket. Once this has completed, a browser that only takes pictures of your teams' pages for you to see is, unless this version is there already, fetched in the background: chrome-headless-shell 159.0.8154.112 from storage.googleapis.com, checked by its sha256 (0000000000000000000000000000000000000000000000000000000000000014 on amd64, 0000000000000000000000000000000000000000000000000000000000000015 on arm64), and the listed libraries and fonts from this computer's own package sources, checked by apt and not installed. All of it goes into /opt/claudlobby-page-browser, owned by root, with one AppArmor entry under which its own sandbox can start. It is not updated by itself. If it can't be fetched, everything else works without it. When this completes, a root-owned note that local accounts can read records that it completed for the selected account with these exact bytes.",
           "login": {
             "account": "claudlobby",
             "uid": 1002,
@@ -461,6 +491,21 @@
             "home": "/home/claudlobby",
             "shell": "/bin/bash",
             "state": "present"
+          },
+          "page_browser": {
+            "version": "159.0.8154.112",
+            "libraries": [
+              {
+                "package": "libnspr4",
+                "new": "2:4.35-1.1build1",
+                "architecture": "amd64"
+              },
+              {
+                "package": "libnss3",
+                "new": "2:3.98-1build1",
+                "architecture": "amd64"
+              }
+            ]
           }
         },
         "digest": "0000000000000000000000000000000000000000000000000000000000000012",
@@ -559,7 +604,7 @@
             },
             "state": "present"
           },
-          "disclosure": "GitHub's tool (gh) is already installed on this computer. Native apt resolves, downloads, verifies and installs the exact listed transaction. Existing apt hooks and package maintainer scripts/triggers execute as root and may change or restart services. Earlier hooks may execute even if our verifier refuses. Local conffiles are kept with --force-confdef and --force-confold. Selected-user lingering may start that accounts enabled user services. No automatic repair, rollback or replay. Creates or uses the local account claudlobby: its own group only, folder /home/claudlobby that only it can open, shell /bin/bash, locked password, no expiry, no subordinate IDs. Setup adds it to no other group and writes no sudo rule. Lingering starts its user services at boot. Anyone your Tailscale access controls let sign in to this computer as a non-root account can also sign in as claudlobby. Setup never removes this account. Installs a root-owned socket and a relay service that runs as the selected account, then reloads the system manager (systemctl daemon-reload) and enables the socket. When this completes, a root-owned note that local accounts can read records that it completed for the selected account with these exact bytes.",
+          "disclosure": "GitHub's tool (gh) is already installed on this computer. Native apt resolves, downloads, verifies and installs the exact listed transaction. Existing apt hooks and package maintainer scripts/triggers execute as root and may change or restart services. Earlier hooks may execute even if our verifier refuses. Local conffiles are kept with --force-confdef and --force-confold. Selected-user lingering may start that accounts enabled user services. No automatic repair, rollback or replay. Creates or uses the local account claudlobby: its own group only, folder /home/claudlobby that only it can open, shell /bin/bash, locked password, no expiry, no subordinate IDs. Setup adds it to no other group and writes no sudo rule. Lingering starts its user services at boot. Anyone your Tailscale access controls let sign in to this computer as a non-root account can also sign in as claudlobby. Setup never removes this account. Installs a root-owned socket and a relay service that runs as the selected account, then reloads the system manager (systemctl daemon-reload) and enables the socket. Once this has completed, a browser that only takes pictures of your teams' pages for you to see is, unless this version is there already, fetched in the background: chrome-headless-shell 159.0.8154.112 from storage.googleapis.com, checked by its sha256 (0000000000000000000000000000000000000000000000000000000000000014 on amd64, 0000000000000000000000000000000000000000000000000000000000000015 on arm64), and the listed libraries and fonts from this computer's own package sources, checked by apt and not installed. All of it goes into /opt/claudlobby-page-browser, owned by root, with one AppArmor entry under which its own sandbox can start. It is not updated by itself. If it can't be fetched, everything else works without it. When this completes, a root-owned note that local accounts can read records that it completed for the selected account with these exact bytes.",
           "login": {
             "account": "claudlobby",
             "uid": 1002,
@@ -567,6 +612,21 @@
             "home": "/home/claudlobby",
             "shell": "/bin/bash",
             "state": "present"
+          },
+          "page_browser": {
+            "version": "159.0.8154.112",
+            "libraries": [
+              {
+                "package": "libnspr4",
+                "new": "2:4.35-1.1build1",
+                "architecture": "amd64"
+              },
+              {
+                "package": "libnss3",
+                "new": "2:3.98-1build1",
+                "architecture": "amd64"
+              }
+            ]
           }
         },
         "digest": "0000000000000000000000000000000000000000000000000000000000000009",

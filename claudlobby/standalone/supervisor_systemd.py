@@ -3,6 +3,7 @@
 import json
 import os
 import stat
+import subprocess
 import sys
 from pathlib import Path
 from typing import NamedTuple
@@ -23,6 +24,17 @@ _SERVICE = ("ControlGroup", "MainPID", "ControlPID")
 
 _CGROUP_ROOT = Path("/sys/fs/cgroup")
 SYSTEMCTL = "/usr/bin/systemctl"
+
+
+def page_picture_command(unit: str, rules: dict[str, str], argv: list[str]) -> list[str]:
+    """The approval card keeps the pipes to its transient browser service."""
+    return ["/usr/bin/systemd-run", "--user", "--quiet", "--collect", "--pipe", f"--unit={unit}",
+            *(f"--property={name}={value}" for name, value in rules.items()), "--", *argv]
+
+
+def stop_page_picture(unit: str) -> None:
+    """End the card's own service when closing its pipes did not suffice."""
+    subprocess.run([SYSTEMCTL, "--user", "stop", unit], stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
 
 
 class RelayManager:

@@ -267,8 +267,9 @@ def _verify_notice(store, record, current):
         raise UpdateError("cannot verify the original restart notice choice and committed generation")
 
 
-def _authorize_current(store, installation, package, *, mission_owner=False):
-    """The current application's operator gate, then its committed native placement.
+def _authorize_current(store, installation, package, *, mission_owner=False, puts_back=False):
+    """The current application's operator gate, then its committed native placement. ``puts_back``: the request
+    is a review of settings, which writes a missing published service file again.
 
     The gate reads itself again while its only refusal is the unit catalog changing
     during its inventory, and at most 3 times within 5 s while it finds only loaded
@@ -288,7 +289,7 @@ def _authorize_current(store, installation, package, *, mission_owner=False):
         admitted_action(check)(SimpleNamespace(root=store.root, package=package))
     else:
         from .commands.operator_context import require_operator_context
-        require_operator_context(store.root)
+        require_operator_context(store.root, puts_back=puts_back)
     from .supervision_inventory import Adapter
     snapshot = read_current_config(store.root, installation=installation, revision=package.source_revision)
     return _publication_facts(store, snapshot, Adapter(package))
@@ -347,7 +348,8 @@ def _authorize(store, installation, package, record, proposed, args):
             return _authorize_conversion(store, package)
         if scope is not None:
             return _authorize_initialization(store, scope, package)
-        return _authorize_current(store, installation, package, mission_owner=args.mission_owner)
+        return _authorize_current(store, installation, package, mission_owner=args.mission_owner,
+                                  puts_back=args.settings or pending and record.get("update_intent") == "settings")
     except CommandFailure as refused:
         hint = refused.error.hint
         raise UpdateError(f"{hint}; {refused.error.message}" if isinstance(hint, str)
@@ -630,12 +632,16 @@ def main(argv=None):
     parser.add_argument("request_id")
     parser.add_argument("runtime_fd", type=int, nargs="?")
     parser.add_argument("--mission-owner", action="store_true")
+    parser.add_argument("--settings", action="store_true")
     parser.add_argument("--require-basis", choices=["software", "settings"])
     parser.add_argument("--initialization-scope")
     parser.add_argument("--convert-sealed", action="store_true")
     args = parser.parse_args(argv)
     if args.mission_owner and (args.stage != "authorize" or args.convert_sealed or args.initialization_scope is not None):
         raise UpdateError("invalid mission owner admission")
+    if args.settings and (args.stage != "authorize" or args.mission_owner or args.convert_sealed
+                          or args.initialization_scope is not None):
+        raise UpdateError("a settings review is named only at its operator authorization")
     if args.initialization_scope is not None and args.stage != "authorize":
         raise UpdateError("initialization consent is accepted only at operator authorization")
     if args.convert_sealed and (args.stage != "authorize" or args.initialization_scope is not None):

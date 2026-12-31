@@ -2073,7 +2073,7 @@ def test_schedule_pause_notice_groups_once_across_attempts_but_keeps_each_incide
     updater._run_native_update(installation)
     first, second = [row[-1] for row in _posted(installation)]
     assert "incident 2" in first and "planned pause for 2 schedules" in first and "sample.timer" not in first
-    assert "lead (team studio) stays stopped, but its service could not be put back" in second
+    assert "lead (team studio) could not start: its service could not be put back" in second
     assert "planned pause" not in second
     assert "restore failed" not in second, "an error's own text stays in the record"
     assert all(f"host update continue --expected-request {record['request_id']}" in text for text in (first, second))
@@ -5611,7 +5611,7 @@ def test_the_update_authorize_reads_its_gate_again_only_while_the_catalog_moves(
     installation, before, _, _ = update
     calls, waits = [], settle_clock(monkeypatch)
 
-    def gate_read(root=None):
+    def gate_read(root=None, **_kwargs):
         calls.append(root)
         if gate == "other_refusal":
             cause = "incomplete enrollment inventory: worker.service: loaded data/fleet/release identity differs"
@@ -5655,18 +5655,19 @@ def test_a_refused_operator_check_says_what_to_do_before_a_long_list_of_names(up
     settle_clock(monkeypatch)
     moved = "loaded launchd jobs changed: appeared " + ", ".join(f"com.example.application{n}" for n in range(40))
 
-    def gate_read(root=None):
+    def gate_read(root=None, *, puts_back):
+        assert puts_back  # as asked for below
         raise CommandFailure("unavailable", "operator ancestry could not be verified: " + moved) from CatalogChanged(moved)
 
     def run_stage(store, stage, command, **_kwargs):
         with pytest.raises(UpdateError) as refused:
             update_entry._authorize(store, installation, SimpleNamespace(source_revision=before), None, None,
-                                    SimpleNamespace(convert_sealed=False, mission_owner=False))
+                                    SimpleNamespace(convert_sealed=False, mission_owner=False, settings="--settings" in command))
         return subprocess.CompletedProcess(command, 6, "", f"{refused.value}\n")
     monkeypatch.setattr(operator_context, "_read_operator_context", gate_read)
     monkeypatch.setattr(updater, "_run_stage", run_stage)
     with UpdateStore(installation) as store, pytest.raises(UpdateError) as shown:
-        updater._application_stage(store, "authorize", python=Path(sys.executable).resolve())
+        updater._application_stage(store, "authorize", python=Path(sys.executable).resolve(), settings=True)
     message = str(shown.value)
     assert message.startswith("application stage authorize refused (exit 6): services or apps kept starting or stopping")
     assert "): run the command again; operator ancestry could not be verified: " + moved[:60] in message
@@ -5960,6 +5961,7 @@ def _progress_record():
         rows[name] = {"intent": {"target": name, "manager": "Linux",
                       "installed": [{"path": "/native/" + name}], "scheduled": name == "sample.service",
                       "restore_native": "enabled loaded active", "declaration": {"fleet": "studio", "bot": "lead"},
+                      "disposition": "running" if bot else "resident",
                       "bot_binding": ["/private/lead", "lead", "/private"] if bot else None}}
         if not bot:
             rows[name]["stop"] = "done"
@@ -6110,7 +6112,8 @@ def test_progress_only_reports_a_current_proved_wait():
     frame = _frame(record)
     assert (frame["state"], frame["worker"], frame["automatic"], frame["next"]) == ("waiting", "running", True, "wait")
     assert frame["wait"] == {"reason": "native_idle", "seconds": 30, "limit_s": 900, "fleet": "studio", "bot": "lead"}
-    assert frame["units"] == {"done": 2, "total": 3, "bots_done": 0, "bots_total": 1, "other_done": 2, "other_total": 2}
+    assert frame["units"] == {"done": 2, "total": 3, "bots_done": 0, "bots_total": 1, "running_done": 0,
+                              "running_total": 1, "checking": False, "other_done": 2, "other_total": 2}
     assert frame["schedules"] == {"held": 1, "restored": 0, "success_after_restore": None}
     assert frame["prior_error"] and frame["since_unit_s"] is None
     assert "studio/lead" in updater._progress_text(frame)
@@ -6838,6 +6841,72 @@ def test_progress_read_checks_native_binding_deadline_and_record_again(update, m
         jobs.observe_update_job = lambda *_a, **_kw: {"target": job.target, "state": next(states)}
         assert read()["state"] == "unknown"
         assert read()["state"] == "interrupted"
+        # An updater writes after each unit. A look that takes as long counts all the same, with what stands there by
+        # then, and only for the same update, attempt and process.
+        path = installation.data_root / "state/update.json"
+        saved = path.read_bytes()
+        def write(change):
+            current = json.loads(path.read_bytes())
+            change(current)
+            path.write_text(json.dumps(current))
+        def meanwhile(change, state="running"):
+            def observe(*_a, **_kw):
+                write(change)
+                return {"target": job.target, "state": state}
+            jobs.observe_update_job = observe
+        def one_less(current):
+            next(row for row in current["consumers"].values() if row.get("stop") == "done").pop("stop")
+        def look(change, state="running"):
+            path.write_bytes(saved)
+            meanwhile(change, state)
+            return read()
+        frame = look(one_less)
+        assert (frame["state"], frame["worker"], frame["units"]["done"]) == ("running", "running", 1)
+        with monkeypatch.context() as patch:
+            # It writes once more, after the look at its process.
+            view, writes = updater.progress_view, [one_less]
+            def viewed(record, *args, **kwargs):
+                if writes:
+                    write(writes.pop())
+                return view(record, *args, **kwargs)
+            patch.setattr(updater, "progress_view", viewed)
+            frame = look(lambda _current: None)
+            assert (frame["state"], frame["units"]["done"], writes) == ("running", 1, [])
+            # Its job had ended by the look: then no later write counts.
+            writes.append(one_less)
+            assert (look(lambda _current: None, "inactive")["state"], writes) == ("unknown", [])
+        def another_attempt(current):
+            current["job_dispatch"]["attempt"] += 1
+            current["runner_progress"]["attempt"] += 1
+        for change in (another_attempt, lambda current: current["runner_progress"].update(pid=os.getpid() + 1),
+                       lambda current: current["runner_progress"].update(birth="another process")):
+            frame = look(change)
+            assert (frame["state"], frame["worker"], frame["next"]) == ("unknown", "unknown", "inspect")
+            path.write_bytes(saved)
+            with pytest.raises(UpdateError, match="update changed or observation expired"):
+                updater._observe_progress(store, store.load())
+        with pytest.raises(updater.NotContinuable):
+            look(lambda current: current.update(request_id="00000000-0000-4000-8000-000000000099"))
+        with monkeypatch.context() as patch:
+            # A watch lives through a record that is written during every single look.
+            waits, shown = [], []
+            def there_and_back(current):
+                row = current["consumers"]["sample.timer"]
+                row.pop("stop") if row.get("stop") else row.update(stop="done")
+            def rests(seconds):
+                waits.append(seconds)
+                if len(waits) == 6:
+                    raise KeyboardInterrupt
+            path.write_bytes(saved)
+            meanwhile(there_and_back)
+            patch.setattr(updater, "time", SimpleNamespace(**{**vars(time), "sleep": rests}))
+            patch.setattr(updater, "print", lambda line, **_kw: shown.append(line), raising=False)
+            args = SimpleNamespace(expected_request=REQUEST, watch=True, json=True)
+            assert updater._follow_progress(installation, args) == 130
+            assert waits == [2] * 6 and [json.loads(line)["state"] for line in shown] == ["running"] * 6
+        # One that ended has written its last word: a record that still changes proves nothing.
+        assert look(one_less, "inactive")["state"] == "unknown"
+        path.write_bytes(saved)
         def reenter(*_a, **_kw):
             current = store.load()
             updater._begin_progress(current, entering=True)
@@ -6851,6 +6920,38 @@ def test_progress_read_checks_native_binding_deadline_and_record_again(update, m
         assert changed["worker"] == "unknown" and changed["next"] == "inspect"
         monkeypatch.setattr(updater, "_retained_job", lambda *_a, **_kw: (_ for _ in ()).throw(TimeoutError()))
         assert read()["state"] == "unknown"
+
+
+@pytest.mark.parametrize("worker", ["running", "inactive"])
+def test_a_look_speaks_only_for_the_run_that_it_was_made_of(tmp_path, monkeypatch, worker):
+    from types import SimpleNamespace
+    from claudlobby import git_update as updater
+    def a_unit_less(record):
+        record["consumers"]["sample.timer"].pop("stop")
+    def another_phase(record):
+        record["phase"] = record["runner_progress"]["phase"] = "restore"
+        record["runner_progress"].pop("wait")
+    def another_entry(record):
+        record["runner_progress"]["entry_seq"] += 1
+    def ended(record):
+        record["job_dispatch"]["state"] = "finished"
+        record["runner_progress"].pop("wait")
+        record["job_outcome"] = record["runner_progress"]["outcome"] = {
+            "attempt": record["job_dispatch"]["attempt"], "at": 144, "result": "finished"}
+    record = _progress_record()
+    monkeypatch.setattr(updater, "_point", lambda: dict(at=145, monotonic=55))
+    monkeypatch.setattr(updater, "_observe_progress", lambda *_: dict(
+        key=updater._observation_key(record), state=worker, repeated=True, deadline=57))
+    for change in (a_unit_less, another_phase, another_entry, ended):
+        # The record was written after the look.
+        later = deepcopy(record)
+        change(later)
+        reads, stamps = iter([record, later]), iter([None, "written since"])
+        monkeypatch.setattr(updater.UpdateStore, "load", lambda _, reads=reads: next(reads))
+        monkeypatch.setattr(updater, "update_record_stamp", lambda _, stamps=stamps: next(stamps))
+        frame = updater._read_progress(SimpleNamespace(data_root=tmp_path), REQUEST)
+        told = change is a_unit_less and worker == "running"
+        assert (frame["state"], frame["worker"]) == (("waiting", "running") if told else ("unknown", "unknown")), change
 
 
 def test_progress_cli_is_independent_bounded_and_keeps_private_evidence_local(update, monkeypatch, capsys):

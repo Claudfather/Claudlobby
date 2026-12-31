@@ -375,7 +375,7 @@ def test_only_the_named_readers_and_only_on_a_mac_read_in_groups(mac, monkeypatc
         def catalog(self):
             return "manager\tLinux\ndirectory\t/units\n"
 
-    def collect(_root, _declarations, *, adapter):
+    def collect(_root, _declarations, *, adapter, absent):
         read.append(adapter.batch_launchd)
         raise inventory.InventoryError("far enough")
     monkeypatch.setattr(inventory, "collect_enrollment", collect)

@@ -15,7 +15,7 @@ from tests.package_fixtures import RecordedQuiet
 import base64
 from contextlib import contextmanager, redirect_stderr, suppress
 from copy import copy, deepcopy
-from dataclasses import replace
+from dataclasses import asdict, replace
 import hashlib
 import json
 import os
@@ -40,6 +40,7 @@ from claudlobby.active_config import read_current_config
 from claudlobby.config_plan import read_rendered
 from claudlobby.git_update import UpdateStore, read_update
 from claudlobby.standalone.installation import install_launcher, install_updater
+from claudlobby.supervision_inventory import FileSnapshot, _json_value
 from tests.package_fixtures import source_package
 from tests.test_package_resources import _run, _source_installation
 
@@ -330,7 +331,7 @@ class Case:
         # The native layer.
         monkeypatch.setattr(platform, "system", lambda: "Linux")
         monkeypatch.setattr(
-            operator_context, "require_operator_context", lambda root=None: None
+            operator_context, "require_operator_context", lambda root=None, **_kwargs: None
         )
         monkeypatch.setattr(
             supervision_inventory, "Adapter", lambda _package: self.native
@@ -379,7 +380,7 @@ class Case:
         return later
 
     def _inventory(
-        self, data_root, declarations, *, adapter=None, only_names=None, **_kwargs
+        self, data_root, declarations, *, adapter=None, only_names=None, absent=None, **_kwargs
     ):
         """The enrollment inventory of the native directory, as the unit table reads it."""
         rows = []
@@ -389,11 +390,18 @@ class Case:
                 continue
             installed = self.directory / name
             state = self.native.state(installed, name)
+            generated = _snapshot(declaration.source) if declaration.source.exists() else None
+            if generated is None:
+                copies = [FileSnapshot.read(installed)] if installed.exists() else []
+                generated = absent[str(declaration.source)].stand_in(declaration.source, copies)
+                if generated is None:
+                    continue
+                generated = _json_value(asdict(generated))
             rows.append(
                 {
                     "target": name,
                     "installed": [_snapshot(installed)] if installed.exists() else [],
-                    "generated": _snapshot(declaration.source),
+                    "generated": generated,
                     "declaration": {
                         "source": str(declaration.source),
                         "scope": declaration.scope,
@@ -450,12 +458,15 @@ class Case:
         initialization=None,
         convert_sealed=False,
         mission_owner=False,
+        settings=False,
         require_basis=None,
     ):
         """One application stage, as update_entry.main runs it, in this process."""
         store._assert_locked()
         if mission_owner:
             assert stage == "authorize" and initialization is None and not convert_sealed
+        if settings:
+            assert stage == "authorize" and initialization is None and not convert_sealed and not mission_owner
         record = store.load()
         self.trace.append(stage)
         if stage == "authorize":

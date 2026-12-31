@@ -23,6 +23,8 @@ From a local operator shell, the stable launcher (`INSTALL/bin/claudlobby`) sele
 
 **Software.** `update` follows the tested version of the official prepared source. It checks the installed revision, publication, launcher, updater and dependency lock. A verified same or older tested version leaves sessions running. A missing or divergent marker stops selection. A newer version may change what it ships, such as its skills, templates and scripts. It must preserve the published roster and the teams' effective settings: how each bot starts, the jobs and their times, the switches, the connectors, and your own files beside `fleet.yaml` and `projects.yaml` that a team uses. Excluded edits need no prompt. A host with a canary policy still needs its exact approval. When one of these would change, for example by a new default, or can't be compared, `update` stops before any bot does and names `host update apply`, which takes that version as it is. When a file of your own has changed since the last update, it names the file and `config apply` instead. Runtime secrets are still read at startup.
 
+<a id="a-missing-service-file"></a>**A missing service file.** While the published service file of a bot or a job is missing from its generated folder, `host update apply` and commands such as `bot start` refuse and name it, and `update` refuses too. `config apply` puts it back: the review names the file, and after your yes it has its published content and mode again. As with every `config apply`, what runs on the computer stops and starts again. The content is proven by the hash that the publication recorded. The service manager's own copy has to match it. Where a stopped bot has no copy there, the file gets what this `config apply` renders for it, and the review says when an edit of yours changes it. The command still refuses when the service manager's copy is another version, when a job is loaded without a copy, or when a bot's whole folder is gone: bring that back from a backup. A service file that was changed by hand is never overwritten. Move your version away, then run `config apply`. `update` and `host update apply` still refuse in both cases.
+
 **Website installations on `2502c6a6`.** Leave the original published render in place for a reviewed first upgrade that explicitly supports this version. The old updater retires that render before the target can check its inputs, even on a clean team. Do not run the installer for `5da37808` or use `08be6e86` as a stepping stone. The latter can take unpublished team edits. If you already tried a named update and it refused, ignore the old command's automatic retry advice. Inspect `host update status --full`, preserve pending files and recover the complete verified pre-update snapshot before proceeding.
 
 **First managed Linux upgrade from `5da37808`.** This is a one-use path for an official installation originally prepared at the fixed commit `73339db2`. Use it only with an explicitly approved first release and a healthy completed request. Pause any automation that runs the old update command. Verify that you can recover a consistent snapshot of the installation and its data root, including private update state and pending files, before starting. The old `host update apply` can discard the evidence needed for this transition before the new release even runs.
@@ -68,7 +70,7 @@ When publication succeeds but restoration is incomplete, exit 6 can include `com
 
 <a id="notes-an-update-ends"></a>**A bot with a [note to be left alone](key-commands.md#leave-a-bot-alone-for-now) is restarted too if it runs,** and that ends its note. A bot whose session is gone stays down and keeps its note. `update` and `host update apply` name each such note once, when they begin and before any bot is stopped: the bot, until when, who set it and why. Ctrl-C still ends the preparation then. The line asks nothing and holds nothing up. After five notes it only says how many more there are; `claudlobby --fleet TEAM fleet status` shows every note of a team. A note that is set after the line isn't named, an update that goes on after it stopped doesn't repeat the line, and `config apply` ends a note without naming it.
 
-<a id="apply-stays-until-the-end"></a>**At a terminal, `apply` and `continue` stay until the update has ended.** While the update is being prepared, the command itself does the work and every bot still runs. Then it hands over to the updater's own job and says so: `The update to VERSION has been started, as a job of its own. Closing this terminal or Ctrl-C only ends the watching.` From there on, one line shows what the update does, such as `Waiting for acme/ada to finish its turn, 3 minutes so far.` or `Starting: 7 of 18 bots, 40 of 62 jobs and services.` At the end it says how the update went:
+<a id="apply-stays-until-the-end"></a>**At a terminal, `apply` and `continue` stay until the update has ended.** While the update is being prepared, the command itself does the work and every bot still runs. Then it hands over to the updater's own job and says so: `The update to VERSION has been started, as a job of its own. Closing this terminal or Ctrl-C only ends the watching.` From there on, one line shows what the update does, such as `Waiting for acme/ada to finish its turn, 3 minutes so far.` or `Starting: 7 of 18 bots, 40 of 62 jobs and services.` While it stops things, the bots in it are those that ran when the update began. While it starts things, new ones are in it too. `config apply` and `claudlobby update` check their prepared files again first, and the line says `Checking everything once more before anything stops.` until the first stop. At the end it says how the update went:
 
 | Exit status | What it says at the end |
 |---|---|
@@ -287,8 +289,9 @@ preparation, sends a message or attempts recovery.
   An earlier error is historical. **Resolving** means a live worker has
   recorded an error or outcome and may still be exiting.
 - **Unknown** includes an old coordinator without runner entry evidence,
-  changed records, unavailable retained support and inconclusive native
-  state. A replacement worker can use the same job name. Live entries
+  a record that went on to another attempt, entry or phase, or whose job
+  ended, during the look, unavailable retained support and
+  inconclusive native state. A replacement worker can use the same job name. Live entries
   require matching process start and native membership evidence.
   Recheck the original request and inspect local `status --full`
   and the native job privately. Record age alone never proves interruption.
@@ -304,7 +307,9 @@ of at most 32 KiB. `request_id`, `attempt`, `entry_seq` and `phase` identify
 the work. `worker` reports the verified native state. `automatic` is true
 only for a live entered worker within the applicable limit. `wait` identifies
 the current blocker. `units` breaks completions into bots and other units,
-excluding failed restores. `schedules.success_after_restore` stays null
+excluding failed restores. Its `running_done` and `running_total` leave out
+bots that were down when the update began, and new ones while things stop. `checking`
+is true before the first stop of an update that checks its prepared files again. `schedules.success_after_restore` stays null
 because some schedules have no work signal. `record_written_at` is separate from
 `last_progress_at`, `since_unit_s` and `stage_inactive_s`. `since_unit_s` counts
 from the last unit done, or in a restore tried without success, which `units`

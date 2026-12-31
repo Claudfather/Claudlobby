@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import base64
 from copy import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import os
@@ -196,8 +196,9 @@ def _check(snapshot):
 
 
 def _check_generated(row):
-    """The published file is still the frozen one."""
-    _check(row["generated"])
+    """The published file is still the frozen one, or still missing where the preparation found it so."""
+    if not row.get("puts_back") or os.path.lexists(row["generated"]["path"]):
+        _check(row["generated"])
 
 
 def _enabling_links(installed):
@@ -356,10 +357,20 @@ def freeze_service_intent(current_snapshot, adapter, install_directory, *, candi
             raise UpdateError("initial native preparation requires exact candidate render")
         rows = []
     else:
-        declarations = current_git_declarations(current_snapshot, manager)
+        # Only the render of `config apply` writes a missing file again. Every other update refuses for it.
+        # A file with no copy left that the render doesn't have either needs nothing here, so it has no row.
+        absent = {} if rendered is not None and rendered.effects.get("update_intent") == "settings" else None
+        declarations = current_git_declarations(current_snapshot, manager, absent)
+        if absent:
+            again = {str(declaration.source): content for declaration, _, content
+                     in staged_git_declarations(candidate_snapshot, rendered, manager)}
+            absent = {source: replace(file, content=again.get(source)) for source, file in absent.items()}
         inventory = read_whole_inventory(lambda: collect_enrollment(
-            Path(current_snapshot["data_root"]), declarations, adapter=_in_groups(adapter)).require_complete())
+            Path(current_snapshot["data_root"]), declarations, adapter=_in_groups(adapter), absent=absent).require_complete())
         rows = inventory.payload()["units"]
+        for row in rows:
+            if row["declaration"]["source"] in (absent or ()):
+                row["puts_back"] = True
     scheduled = {row["declaration"]["service"] for row in rows
                  if row["target"].endswith(".timer")}
     for row in rows:
@@ -737,11 +748,13 @@ class _OneLook:
 
 
 def _in_one_go(row):
-    """Whether the calls for many units take this one: a timer, or a service that one starts, with a file of its own."""
+    """Whether the calls for many units take this one: a timer, or a service that one starts, with a file of its own.
+    One whose published file was missing has its own turn: a joint call is only for units that are as they were frozen."""
     if row.get("kind") == "added":
         return row["manager"] == "Linux" and row["scheduled"] and row["enroll"] and row["enabled"]
     return (row["manager"] == "Linux" and (row["scheduled"] or row["target"].endswith(".timer")) and not row["bot_binding"]
-            and not is_unit_template(row["target"]) and not row.get("legacy_parked") and bool(row["installed"])
+            and not is_unit_template(row["target"]) and not row.get("legacy_parked") and not row.get("puts_back")
+            and bool(row["installed"])
             and row["restore_native"].split()[1] == "loaded")
 
 

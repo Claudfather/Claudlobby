@@ -32,7 +32,7 @@ def run(tmp_path, monkeypatch):
 
     def situation(*_args):
         events.append("read")
-        return SimpleNamespace(alias="human:ada", fleet="example", replay=False,
+        return SimpleNamespace(alias="human:ada", fleet="example", replay=False, project=None, commit=None,
                                permission=SimpleNamespace(scope=SimpleNamespace(digest="0" * 64)))
 
     def approve(action, card, **_kwargs):

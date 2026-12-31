@@ -4855,7 +4855,7 @@ def _unattended(access, request, monkeypatch, *, gate=None):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(host_owner.sys.stdin, "isatty", lambda: False)
     monkeypatch.setattr(host_owner, "_terminal", lambda root: pytest.fail("a terminal was opened"))
-    monkeypatch.setattr(operator_context, "_read_operator_context", gate or (lambda root=None: None))
+    monkeypatch.setattr(operator_context, "_read_operator_context", gate or (lambda root=None, **_: None))
     return host_owner.dispatch(SimpleNamespace(root=str(access.root), fleet=None, seed=False, json=False,
                                                owner_action="setup", finish_setup=list(request.values()),
                                                target_fleet=None))
@@ -5297,7 +5297,7 @@ def test_gate_unknown_unattended_writes_nothing(setup_authority, monkeypatch):
     access = setup_authority[1]
     monkeypatch.setattr(guide, "_CardEffects", lambda *_: pytest.fail("the finish ran past the gate"))
 
-    def unknown(root=None):
+    def unknown(root=None, **_kwargs):
         raise CommandFailure("unavailable", "operator ancestry could not be verified")
     with pytest.raises(CommandFailure, match="could not be verified"):
         _unattended(access, request, monkeypatch, gate=unknown)
@@ -5315,7 +5315,7 @@ def _catalog_gate(changes):
     from claudlobby.supervision_inventory import CatalogChanged
     calls = []
 
-    def gate(root=None):
+    def gate(root=None, **_kwargs):
         calls.append(root)
         if changes is None or len(calls) <= changes:
             raise CommandFailure("unavailable", "operator ancestry could not be verified: " + _CATALOG_MOVED) \
@@ -5490,7 +5490,7 @@ def test_an_interrupt_in_the_unattended_gate_records_the_page_finishes(setup_aut
     _keep(access, grant, {"starter": "computer"}, key="finish")
     monkeypatch.setattr(guide, "_CardEffects", lambda *_: pytest.fail("the finish ran past the gate"))
 
-    def gate(root=None):
+    def gate(root=None, **_kwargs):
         raise stop()
     with pytest.raises(stop):
         _unattended(access, request, monkeypatch, gate=gate)
@@ -5507,7 +5507,7 @@ def test_sigterm_during_the_unattended_gate_is_an_interrupt(setup_authority, mon
     _keep(access, grant, {"starter": "computer"}, key="finish")
     monkeypatch.setattr(guide, "_CardEffects", lambda *_: pytest.fail("the finish ran past the gate"))
 
-    def gate(root=None):
+    def gate(root=None, **_kwargs):
         os.kill(os.getpid(), signal.SIGTERM)
     with pytest.raises(KeyboardInterrupt):
         _unattended(access, request, monkeypatch, gate=gate)

@@ -12,4 +12,4 @@ The legacy bot installers have been removed. The old reconcile script’s `--enr
 
 After a rollback, `claudlobby update` verifies the recovery updater against the original request’s starting revision, even after the operator declines a settings change. Pending fleet edits can stay on disk while the operator selects the next tested release.
 
-If a generated service file is missing, bot start and restart now point to the matching installed copy or a backup. They leave the service untouched.
+If a generated service file is missing, bot start and restart point to `claudlobby config apply` for a reviewed repair. They leave the service untouched.

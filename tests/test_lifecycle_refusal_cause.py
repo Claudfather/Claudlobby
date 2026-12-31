@@ -284,18 +284,19 @@ def test_each_door_names_a_generated_unit_that_differs_from_its_committed_config
     rc = main(["--root", str(worker.root), "--json", *DRIFT_COMMANDS[command]])
     body = json.loads(capsys.readouterr().out)
     expected_rc, code, refusal = _drift_refusal(command)
-    cause = f"current generated unit differs from its committed configuration: {unit} (changed: other mode)"
+    cause = f"a service file is not as it was published: {unit} (changed: other mode)"
     assert (rc, body["ok"], body["error"]["code"]) == (expected_rc, False, code), body
     assert body["error"]["message"] == f"{refusal}: {cause}"
     assert body["data"]["cause"] == cause
     assert body["data"]["drift"] == [{"path": str(unit), "state": "changed: other mode"}]
+    assert body["error"]["hint"].startswith("Move your version of a changed file away, then run claudlobby config apply")
     assert worker.native.actions == []
     # Without --json the same message is the first line on stderr.
     assert main(["--root", str(worker.root), *DRIFT_COMMANDS[command]]) == expected_rc
     assert capsys.readouterr().err.splitlines()[0] == body["error"]["message"]
 
 
-def test_start_names_the_installed_copy_without_changing_it(cold, monkeypatch, capsys):
+def test_start_points_to_config_apply_without_changing_the_installed_copy(cold, monkeypatch, capsys):
     worker = _worker_cli(cold, monkeypatch, capsys)
     source = worker.root / "runtime/bots/worker/com.example.worker.service"
     installed = worker.host.directory / source.name
@@ -304,9 +305,7 @@ def test_start_names_the_installed_copy_without_changing_it(cold, monkeypatch, c
     refused = worker.call("bot", "start", "worker", expected=4)
     assert refused["data"]["drift"] == [{"path": str(source), "state": "missing"}]
     hint = refused["error"]["hint"]
-    assert str(installed) in hint and "backup" in hint
-    assert "claudlobby config diff" in hint and "bot.conf" in hint and "claudlobby config apply" in hint
-    assert "host update apply" not in hint
+    assert hint == "Run claudlobby config apply: it puts a missing file back as it was published"
     assert installed.read_bytes() == content and worker.native.actions == []
 
 

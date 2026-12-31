@@ -196,7 +196,12 @@ def test_fixed_root_exception_does_not_grow_into_bot_supervision():
     # activation: daemon-reload, enable --no-reload, daemon-reload, start, and
     # disable --no-reload when the second check refuses (#3241).
     assert source.count("[SYSTEMCTL,") == 8
-    assert current == {"systemctl": 1, "systemd-run": 1, "loginctl": 1, "launchctl": 0, "/usr/sbin/useradd": 1}
+    # systemd-run: the card's own worker, and the unit that fetches the page browser
+    # once the card has completed. That one runs this same bundle and nothing else.
+    fetches = source[source.index("def page_browser_start("):].split("\n\n\n")[0]
+    assert fetches.count('"/usr/bin/systemd-run"') == 1
+    assert '"/bin/sh", str(artifact_path(record["artifact_sha256"])), "_page_browser", record["request_id"]])' in fetches
+    assert current == {"systemctl": 1, "systemd-run": 2, "loginctl": 1, "launchctl": 0, "/usr/sbin/useradd": 1}
     tools = ("useradd", "usermod", "userdel", "groupadd", "groupmod", "groupdel", "gpasswd", "chage", "passwd",
              "chpasswd", "adduser", "deluser", "newusers")
     assert re.findall(r'"/usr/s?bin/(' + "|".join(tools) + r')"', source) == ["useradd"]

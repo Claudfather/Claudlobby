@@ -167,6 +167,8 @@ def dispatch(args) -> CommandOutput:
                 f"look at what failed with bot status, then run {start} again: a bot that runs is left as it is"
                 if action == "start" else
                 "inspect the failed bot before resuming the remaining sweep") if exc.bot else None
+        if "drift" in data:
+            hint = exc.__cause__.way_out
         raise CommandFailure("unavailable" if exc.effect_attempted or exc.unavailable else "conflict",
                              message, data=data, release_id=exc.release_id,
                              retryable=exiting or busy or getattr(exc.__cause__, "held", True) is False,
