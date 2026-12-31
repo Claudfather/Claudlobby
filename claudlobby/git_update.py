@@ -6258,8 +6258,9 @@ def _unit_summary(record):
         done = field and _unit_done(item, field)
         bots += bot
         bots_done += bool(bot and done)
-        # A bot that was down has units to put back too, so `total` keeps it: `healthy` needs every unit.
-        ran = bot and intent.get("disposition") == "running"
+        # A bot that was down has units to put back too, so `total` keeps it: `healthy` needs every unit. A new one
+        # has nothing to stop, and starts like the others.
+        ran = bot and intent.get("disposition") == "running" and (field != "stop" or intent.get("kind") != "added")
         running += ran
         running_done += bool(ran and done)
         other_done += bool(not bot and done)
@@ -6273,7 +6274,8 @@ def _unit_summary(record):
     units = {"done": bots_done + other_done if field else None, "total": len(rows),
              "bots_done": bots_done if field else None, "bots_total": bots,
              "running_done": running_done if field else None, "running_total": running,
-             # Prepared files are checked twice more before the first stop (`_quiesce`); any other update stops at once.
+             # Prepared files are checked in full twice more before the first stop (`_quiesce`). Any other update only
+             # compares its input files there.
              "checking": record["phase"] == "quiesce" and "update_intent" in record and not stops_begun(record),
              "other_done": other_done if field else None, "other_total": len(rows) - bots}
     return units, {"held": held, "restored": restored, "success_after_restore": None}

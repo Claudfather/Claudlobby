@@ -17,6 +17,7 @@ import pytest
 
 from claudlobby import git_update as updater
 from claudlobby.git_update import NotContinuable, UpdateStore, read_update
+from claudlobby.update_services import consumer_scope
 from tests.prepared_computer import saved_copies_unchanged  # noqa: F401
 from tests.test_git_update import REQUEST, _completed_coverage, _frame, _progress_record, update  # noqa: F401
 from tests.test_git_update import _bound_native_job, install_launcher, prepare
@@ -61,6 +62,12 @@ def _at(phase, *done, field=None):
     return record
 
 
+def _intent(record, name, **more):
+    """What was planned for a unit, before the update froze it."""
+    record["consumers"][name]["intent"].update(more)
+    record["scope"] = consumer_scope([item["intent"] for item in record["consumers"].values()])
+
+
 def _follows(monkeypatch, capsys, frames, record=None, root=Path("/nowhere"), *, final_json=False, settings=False):
     """What a person reads while the update goes through `frames`: (exit status, what is printed, what is on stderr)."""
     left = iter(frames)
@@ -103,7 +110,7 @@ def test_one_plain_line_says_what_the_update_does_now(record, worker, said):
 
 def test_an_update_that_checks_its_files_again_says_so_until_the_first_stop_begins():
     record, stops = _at("quiesce"), "Stopping: 0 of 1 bots, 0 of 2 jobs and services."
-    assert updater._live_words(_frame(record)) == stops  # `host update apply` stops at once
+    assert updater._live_words(_frame(record)) == stops  # `host update apply` compares its files only
     record["update_intent"] = "settings"
     assert updater._live_words(_frame(record)) == "Checking everything once more before anything stops."
     # Its stop has begun, and nothing is down yet.
@@ -117,13 +124,21 @@ def test_a_bot_that_was_down_is_neither_stopped_nor_started():
         starting = _at("restore", "lead.service", "sample.service", field="restore")
         for record, said in ((stopping, "Stopping: 1 of 2 jobs and services."),
                              (starting, "Starting: 1 of 2 jobs and services.")):
-            record["consumers"]["lead.service"]["intent"]["disposition"] = disposition
+            _intent(record, "lead.service", disposition=disposition)
             frame = _frame(record)
             assert updater._live_words(frame) == said
             # Its units still have to be put back, and the browser is told of every one.
             assert (frame["units"]["bots_total"], frame["units"]["total"]) == (1, 3)
             assert set(updater._browser_status_v2(record, frame)["progress"]["units"]) == {
                 "done", "total", "bots_done", "bots_total", "other_done", "other_total"}
+
+
+def test_a_new_bot_has_nothing_to_stop_and_starts_like_the_others():
+    for record, said in ((_at("quiesce", "sample.timer", field="stop"), "Stopping: 1 of 2 jobs and services."),
+                         (_at("restore", "sample.service", field="restore"),
+                          "Starting: 0 of 1 bots, 1 of 2 jobs and services.")):
+        _intent(record, "lead.service", kind="added")
+        assert updater._live_words(_frame(record)) == said
 
 
 def test_a_long_wait_names_its_minutes_and_where_to_read_more():
