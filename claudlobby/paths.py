@@ -609,7 +609,11 @@ class Paths:
         return out
 
     def find_voice_file(self, rel_path: str) -> Path | None:
-        """Voice file lookup. `rel_path` is relative to library/voices/ (e.g. 'erlich-bachman.md').
+        """The first of `voice_places` that is there."""
+        return next((place for place in self.voice_places(rel_path) if place.is_file()), None)
+
+    def voice_places(self, rel_path: str) -> list[Path]:
+        """Where a voice is looked for. `rel_path` is relative to library/voices/ (e.g. 'erlich-bachman.md').
 
         Accepts a bare voice name, the 'voices/<name>.md' that fleet.yaml
         declares, or 'library/voices/<name>.md'. Order: the overlay's
@@ -621,16 +625,9 @@ class Paths:
             if rel_path.startswith(prefix):
                 clean = rel_path[len(prefix):]
                 break
-        candidates = []
-        candidates.append(self.overlay_voices / clean)
-        candidates.append(self.legacy_overlay_voices / clean)
-        # Also support a path relative to the selected fleet source directory.
-        candidates.append(self.source_dir / rel_path)
-        candidates.append(self.base_voices / clean)
-        for c in candidates:
-            if c.is_file():
-                return c
-        return None
+        # The third supports a path relative to the selected fleet source directory.
+        return [self.overlay_voices / clean, self.legacy_overlay_voices / clean, self.source_dir / rel_path,
+                self.base_voices / clean]
 
     # --- shared documentation ---
 

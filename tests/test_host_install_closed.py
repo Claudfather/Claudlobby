@@ -80,6 +80,7 @@ def test_a_file_that_changed_since_it_was_published_has_its_own_word(case, tmp_p
     module, root = payload(), case.installation.data_root
     told = module.closed_since(module.closed_notes(root), module.summary(updater.read_update(case.installation)))
     assert (told["target"], told["kind"], told["why"]) == (case.later, "update", why)
+    assert module.CHANGED_FILES == {"account_changed": updater.ACCOUNT_CHANGED, "files_changed": updater.FILES_CHANGED}
 
 
 def _link(path):
