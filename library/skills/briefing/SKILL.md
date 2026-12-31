@@ -55,13 +55,9 @@ Read **only** sources listed in `BRIEFING_SOURCES` and equipped on this bot. Fol
 
 For example, read Printify orders when its guide and skill are present, even without an MCP server. If the installed `.claude/skills/printify/SKILL.md` has a **Briefing orders** section, run `.claude/skills/printify/printify_api.sh orders 10` directly from the bot directory. The helper checks for `jq` itself.
 
-If that section is missing, the older helper may return raw orders or expose customer details in errors. In that case use this guarded command only if both parts are authorized. Otherwise mark Printify unavailable.
+If that section is missing, skip the helper. Mark Printify unavailable and recommend updating the Printify skill and helper together. Older copies can expose customer details even on a successful read.
 
-```sh
-jq --version >/dev/null && .claude/skills/printify/printify_api.sh orders 10 2>/dev/null
-```
-
-If the selected command cannot run or fails, mark Printify unavailable. Never retry without the safeguards or use `order`, `raw` or the skill's pagination instructions. The summary counts only the returned page. If it contains 10 orders, keep those results and mark Printify coverage incomplete in the footer. Never give an all-clear on partial coverage.
+If the command cannot run or fails, mark Printify unavailable. Never retry without the safeguards or use `order`, `raw` or the skill's pagination instructions. The summary counts only the returned page. If it contains 10 orders, keep those results and mark Printify coverage incomplete in the footer. Never give an all-clear on partial coverage.
 
 If the bot has no authorized way to read a listed source, label it `not equipped` in the footer. If an equipped read fails, label it `unavailable`. Keep results from the other sources. Never invent a result.
 
