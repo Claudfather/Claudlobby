@@ -459,6 +459,7 @@ def test_the_card_says_what_gh_does_on_this_computer(monkeypatch):
             module.DROPPED.extend(dropped)
             return {"seeds": seeds, "actions": [], "architecture": "amd64", "config_digest": "d" * 64, "hooks": []}
         monkeypatch.setattr(module, "package_plan", package_plan)
+        monkeypatch.setattr(module, "page_browser_plan", lambda packages: None)
         plan = module.inspect_plan("system", dict(selection(), account="fixture"), None)
         return plan["disclosure"], plan["packages"]["seeds"]
     text, seeds = disclosure(["gh"], [])
@@ -1113,6 +1114,9 @@ INSTALLED = ("ii  git 1:2.43.0-1ubuntu7 amd64\nii  python3-venv 3.12.3-0ubuntu1 
              "ii  ca-certificates 20240203 all\nii  tmux 3.4-1build1 amd64\nii  gh 2.45.0-1ubuntu0.3 amd64\n")
 SIMULATED = ("Inst libjq1 (1.7.1-3build1 Ubuntu:24.04/noble [amd64])\n"
              "Inst jq (1.7.1-3build1 Ubuntu:24.04/noble [amd64])\n")
+# What the page browser's libraries would add, beside this card's own packages.
+PAGE_LIBRARIES = ("Inst libnspr4 (2:4.35-1.1build1 Ubuntu:24.04/noble [amd64])\n"
+                  "Inst libnss3 (2:3.98-1build1 Ubuntu:24.04/noble [amd64])\n")
 
 
 def native_root(module, monkeypatch, accounts=None, units=None, effects=None):
@@ -1164,8 +1168,9 @@ def native_root(module, monkeypatch, accounts=None, units=None, effects=None):
         if argv[0] == "/usr/bin/dpkg-query":
             return INSTALLED
         assert argv[:3] == ["/usr/bin/apt-get", "--no-install-recommends", "--no-remove"]
-        assert argv[-4:] == ["--simulate", "install", "--", "jq"]
-        return SIMULATED
+        assert argv[3:][argv[3:].index("--simulate"):][:4] == ["--simulate", "install", "--", "jq"]
+        assert argv[argv.index("--") + 2:] in ([], [*module.PAGE_BROWSER_SEEDS])
+        return SIMULATED + (PAGE_LIBRARIES if argv[-1] != "jq" else "")
     monkeypatch.setattr(module, "native", native)
     return calls
 
@@ -1393,12 +1398,12 @@ def test_an_absent_team_account_gets_a_create_proposal(computer):
     team = {"account": "claudlobby", "uid": 1002, "gid": 1002, "home": TEAM_HOME, "node_key": NODE_KEY, "profile_id": "p001"}
     assert record["selection"] == team and record["proposal"]["binding"]["selection"] == team
     proposal = record["proposal"]
-    assert set(proposal) == {"kind", "binding", "packages", "manager", "relay", "disclosure", "login"}
+    assert set(proposal) == {"kind", "binding", "packages", "manager", "relay", "page_browser", "disclosure", "login"}
     assert list(proposal["login"]) == ["account", "uid", "gid", "home", "shell", "state"]
     assert proposal["login"] == {"account": "claudlobby", "uid": 1002, "gid": 1002, "home": TEAM_HOME,
                                  "shell": "/bin/bash", "state": "create"}
     assert proposal["disclosure"] == " ".join((module.DISCLOSURE.replace(module.GH_LINE, module.GH_PRESENT_LINE), module.TEAM_DISCLOSURE, module.RELAY_DISCLOSURE,
-                                               module.SETTLED_DISCLOSURE))
+                                               module.PAGE_BROWSER_DISCLOSURE, module.SETTLED_DISCLOSURE))
     assert "Setup never removes this account." in proposal["disclosure"]
     assert "serve-config" in computer.daemon.reads and computer.effects == []
     # Only the team's system proposal carries the block.
@@ -2506,7 +2511,7 @@ def test_the_system_proposal_carries_the_relay_block_and_its_disclosure(monkeypa
     derived = module.derive_selection(minimal_selection(), Daemon(STAMP))
     proposal = module.inspect_plan("system", derived, Daemon(STAMP))
     assert proposal["relay"]["state"] == "install" and len(proposal["relay"]["units"]) == 2
-    assert proposal["disclosure"].endswith(module.RELAY_DISCLOSURE + " " + module.SETTLED_DISCLOSURE)
+    assert proposal["disclosure"].endswith(" ".join((module.RELAY_DISCLOSURE, module.PAGE_BROWSER_DISCLOSURE, module.SETTLED_DISCLOSURE)))
     assert "systemctl daemon-reload" in module.RELAY_DISCLOSURE
     monkeypatch.setattr(module, "relay_state", lambda uid, account, home: "present")
     assert module.inspect_plan("system", derived, Daemon(STAMP))["relay"]["state"] == "present"
@@ -3016,3 +3021,195 @@ def test_status_says_when_a_running_install_last_did_something(tmp_path, monkeyp
         answer = module.observe(broken, None)
         assert answer["state"] == "running" and "last_activity_at" not in answer
     assert "last_activity_at" not in module.observe({**record, "state": "completed"}, None)
+
+
+# The browser that takes a picture of a page: in one folder, by a unit of its own, after the card.
+
+def test_the_card_names_the_page_browser_and_exactly_the_libraries_its_own_packages_do_not_bring(monkeypatch):
+    module = payload(); native_root(module, monkeypatch)
+    derived = module.derive_selection(minimal_selection(), Daemon(STAMP))
+    proposal = module.inspect_plan("system", derived, Daemon(STAMP))
+    assert proposal["page_browser"] == {"version": module.PAGE_BROWSER["version"], "libraries": [
+        {"package": "libnspr4", "new": "2:4.35-1.1build1", "architecture": "amd64"},
+        {"package": "libnss3", "new": "2:3.98-1build1", "architecture": "amd64"}]}
+    # They are not packages of this card: the transaction the person approves stays as it was.
+    assert [row["package"] for row in proposal["packages"]["actions"]] == ["libjq1", "jq"]
+    assert module.PAGE_BROWSER["amd64"][2] in proposal["disclosure"] and "not updated by itself" in proposal["disclosure"]
+
+
+def test_a_computer_without_its_libraries_gets_the_same_card_and_is_told(monkeypatch):
+    module = payload(); native_root(module, monkeypatch)
+    derived, native = module.derive_selection(minimal_selection(), Daemon(STAMP)), module.native
+    def lacking(argv, effect=False):
+        if "libgbm1" in argv:
+            raise module.Refusal("native_inspection_failed")
+        return native(argv, effect)
+    monkeypatch.setattr(module, "native", lacking)
+    proposal = module.inspect_plan("system", derived, Daemon(STAMP))
+    assert proposal["page_browser"] is None and proposal["packages"]["seeds"] == ["jq"]
+    assert module.PAGE_BROWSER_NONE_DISCLOSURE in proposal["disclosure"] and "sha256" not in proposal["disclosure"]
+
+
+def page_browser_starts(computer):
+    return [argv for argv in computer.effects if "_page_browser" in argv]
+
+
+def test_the_page_browser_starts_only_once_the_card_is_saved_as_completed(computer):
+    seen, effect = [], computer.effect
+    def watched(argv):
+        if "_page_browser" in argv:
+            seen.append(computer.module.load(RID)["state"])
+        return effect(argv)
+    computer.effect = watched
+    native_root(computer.module, computer.monkeypatch, accounts=computer.users, units=computer.units, effects=watched)
+    assert computer.run()["state"] == "completed" and seen == ["completed"]
+    (argv,) = page_browser_starts(computer)
+    assert argv[0] == "/usr/bin/systemd-run" and "--unit=claudlobby-page-browser-install.service" in argv
+    assert "--property=RuntimeMaxSec=1800" in argv and "--wait" not in argv
+    assert argv[-3:] == [str(computer.module.artifact_path(computer.sha)), "_page_browser", RID]
+
+
+@pytest.mark.parametrize("failure", ["refused", "lost"])
+def test_a_page_browser_that_can_not_start_leaves_the_card_completed(computer, failure):
+    module, effect = computer.module, computer.effect
+    def fails(argv):
+        if "_page_browser" in argv:
+            raise module.Refusal("native_inspection_failed") if failure == "refused" else subprocess.TimeoutExpired(argv, 15)
+        return effect(argv)
+    native_root(module, computer.monkeypatch, accounts=computer.users, units=computer.units, effects=fails)
+    final = computer.run()
+    assert final["state"] == "completed" and "code" not in final
+    # The next step is planned at once: nothing about the browser is looked at.
+    assert computer.inspect(kind="index-refresh", request_id=LATER)["state"] == "planned"
+
+
+@pytest.mark.parametrize("why", ["the card failed", "no libraries"])
+def test_no_page_browser_is_started_without_a_completed_card_that_names_it(computer, why):
+    if why == "the card failed":
+        computer.apt_rc = 100
+    else:
+        computer.monkeypatch.setattr(computer.module, "page_browser_plan", lambda packages: None)
+    assert computer.run()["state"] == ("completed" if why == "no libraries" else "failed_partial")
+    assert page_browser_starts(computer) == []
+
+
+def page_browser_fixture(tmp_path, monkeypatch):
+    """The browser's own step, with a small archive and packages of plain files."""
+    import hashlib
+    import zipfile
+    module = payload()
+    monkeypatch.setattr(module, "OWNER", os.geteuid())
+    monkeypatch.setattr(module, "trusted_parents", lambda path: None)
+    monkeypatch.setattr(module, "PAGE_BROWSER_HOME", tmp_path / "opt")
+    monkeypatch.setattr(module, "PAGE_BROWSER_ENTRY", tmp_path / "entry")
+    monkeypatch.setattr(module.shutil, "disk_usage", lambda path: types.SimpleNamespace(free=4 * 1024 ** 3))
+    archive, top = tmp_path / "source.zip", "chrome-headless-shell-linux64"
+    with zipfile.ZipFile(archive, "w") as files:
+        for name, mode in (("chrome-headless-shell", 0o100755), ("locales/en-US.pak", 0o100644)):
+            row = zipfile.ZipInfo(f"{top}/{name}"); row.external_attr = mode << 16
+            files.writestr(row, name)
+    data = archive.read_bytes()
+    monkeypatch.setitem(module.PAGE_BROWSER, "amd64", ("linux64", len(data), hashlib.sha256(data).hexdigest()))
+    class Opener:
+        def open(self, address, timeout):
+            assert address == (module.PAGE_BROWSER_SOURCE + module.PAGE_BROWSER["version"] + "/linux64/" + top + ".zip")
+            return io.BufferedReader(io.BytesIO(archive.read_bytes()))
+    monkeypatch.setattr(module.urllib.request, "build_opener", lambda *handlers: Opener())
+    def download(argv, cwd, **kwargs):
+        assert argv[-1] == "libnss3=2:3.98-1build1" and "download" in argv and kwargs["env"] == module.ENV
+        (Path(cwd) / "libnss3.deb").write_bytes(b"deb")
+        return types.SimpleNamespace(returncode=0)
+    monkeypatch.setattr(module.subprocess, "run", download)
+    def native(argv, effect=False):
+        assert effect
+        if argv[0] == "/usr/bin/dpkg-deb":
+            library = Path(argv[-1]) / "usr/lib/libnss3.so.1"
+            library.parent.mkdir(parents=True); library.write_bytes(b"library"); library.chmod(0o4755)
+            (library.parent / "libnss3.so").symlink_to("libnss3.so.1")
+            (library.parent / "absolute").symlink_to("/etc/passwd")
+            (library.parent / "climbs").symlink_to("../../../../outside")
+        else:
+            assert argv == ["/usr/sbin/apparmor_parser", "-r", str(module.PAGE_BROWSER_ENTRY)]
+        return 0
+    monkeypatch.setattr(module, "native", native)
+    plan = {"version": module.PAGE_BROWSER["version"], "libraries": [
+        {"package": "libnss3", "new": "2:3.98-1build1", "architecture": "amd64"}]}
+    return module, plan, archive, module.PAGE_BROWSER_HOME / module.PAGE_BROWSER["version"]
+
+
+def test_the_page_browser_gets_its_name_whole_with_plain_modes_and_no_link_out(tmp_path, monkeypatch):
+    module, plan, _, final = page_browser_fixture(tmp_path, monkeypatch)
+    (module.PAGE_BROWSER_HOME / "100.0.0.1").mkdir(parents=True)
+    # What a run cut off by a restart left goes first, so that it never takes the room this one needs.
+    (module.PAGE_BROWSER_HOME / ".new-cut-off").mkdir()
+    monkeypatch.setattr(module.shutil, "disk_usage", lambda path: types.SimpleNamespace(
+        free=0 if (path / ".new-cut-off").exists() else 4 * 1024 ** 3))
+    before = os.umask(0o077)
+    try:
+        module.page_browser_install(plan, "amd64")
+    finally:
+        os.umask(before)
+    assert [path.name for path in module.PAGE_BROWSER_HOME.iterdir()] == [final.name]  # the older one is gone
+    modes = {str(path.relative_to(final)): path.lstat().st_mode & 0o7777 for path in final.rglob("*") if not path.is_symlink()}
+    assert modes == {"chrome-headless-shell": 0o755, "locales": 0o755, "locales/en-US.pak": 0o644, "system": 0o755,
+                     "system/usr": 0o755, "system/usr/lib": 0o755, "system/usr/lib/libnss3.so.1": 0o755}
+    assert final.stat().st_mode & 0o777 == module.PAGE_BROWSER_HOME.stat().st_mode & 0o777 == 0o755
+    assert {path.name for path in final.rglob("*") if path.is_symlink()} == {"libnss3.so"}
+    # Again: what is there stays, and nothing is fetched a second time.
+    monkeypatch.setattr(module, "page_browser_fetch", lambda *args: pytest.fail("fetched twice"))
+    module.page_browser_install(plan, "amd64")
+
+
+@pytest.mark.parametrize("case,word", [("other bytes", "page_browser_mismatch"), ("too long", "page_browser_download"),
+                                       ("cut short", "page_browser_mismatch"), ("no space", "page_browser_space"),
+                                       ("no library", "page_browser_libraries"), ("disk full", None)])
+def test_a_page_browser_that_can_not_be_fetched_leaves_nothing_behind(tmp_path, monkeypatch, case, word):
+    module, plan, archive, final = page_browser_fixture(tmp_path, monkeypatch)
+    data = archive.read_bytes()
+    if case == "other bytes": archive.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+    if case == "too long": archive.write_bytes(data + b"x")
+    if case == "cut short": archive.write_bytes(data[:-1])
+    if case == "no space": monkeypatch.setattr(module.shutil, "disk_usage", lambda path: types.SimpleNamespace(free=1024 ** 3))
+    if case == "no library": monkeypatch.setattr(module.subprocess, "run", lambda *args, **kwargs: types.SimpleNamespace(returncode=100))
+    if case == "disk full":
+        def full(*args):
+            raise OSError(28, "No space left on device")
+        monkeypatch.setattr(module.shutil, "copyfileobj", full)
+    with pytest.raises(OSError if word is None else module.Refusal) as error:
+        module.page_browser_install(plan, "amd64")
+    assert word is None or error.value.code == word
+    assert list(module.PAGE_BROWSER_HOME.iterdir()) == []
+
+
+@pytest.mark.parametrize("name,mode", [("chrome-headless-shell-linux64/../../x", 0o100644), ("elsewhere/x", 0o100644),
+                                       ("chrome-headless-shell-linux64/x", 0o120777), ("chrome-headless-shell-linux64//x", 0o100644)])
+def test_the_page_browsers_archive_holds_only_plain_files_of_its_own_folder(tmp_path, monkeypatch, name, mode):
+    import zipfile
+    module, _, _, _ = page_browser_fixture(tmp_path, monkeypatch)
+    with zipfile.ZipFile(tmp_path / "bad.zip", "w") as files:
+        row = zipfile.ZipInfo(name); row.external_attr = mode << 16
+        files.writestr(row, "x")
+    (tmp_path / "files").mkdir()
+    with pytest.raises(module.Refusal) as error:
+        module.page_browser_unpack(tmp_path / "bad.zip", tmp_path / "files", "chrome-headless-shell-linux64")
+    assert error.value.code == "page_browser_archive" and list((tmp_path / "files").iterdir()) == []
+
+
+def test_the_page_browsers_own_step_tries_three_times_and_only_for_its_completed_card(monkeypatch):
+    module, tries, waits = payload(), [], []
+    record = {"state": "completed", "proposal": {"kind": "system", "packages": {"architecture": "amd64"}, "page_browser": {"version": "1"}}}
+    monkeypatch.setattr(module, "private_record", lambda request_id, source: record)
+    monkeypatch.setattr(module.time, "sleep", waits.append)
+    def install(plan, architecture):
+        tries.append((plan, architecture))
+        raise module.Refusal("page_browser_download")
+    monkeypatch.setattr(module, "page_browser_install", install)
+    with pytest.raises(module.Refusal) as error:
+        module.private_page_browser(RID, Path("/fixture"))
+    assert error.value.code == "page_browser_download" and tries == [({"version": "1"}, "amd64")] * 3 and waits == [20, 20]
+    for change in ({"state": "running"}, {"proposal": {**record["proposal"], "page_browser": None}},
+                   {"proposal": {**record["proposal"], "kind": "ingress"}}):
+        monkeypatch.setattr(module, "private_record", lambda request_id, source, change=change: {**record, **change})
+        with pytest.raises(module.Refusal) as error:
+            module.private_page_browser(RID, Path("/fixture"))
+        assert error.value.code == "page_browser_not_admitted" and len(tries) == 3

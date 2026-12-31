@@ -260,6 +260,11 @@ REQUIRED = {
     "the_lingering_effect": (('"/usr/bin/loginctl", "enable-linger"', '"/usr/bin/loginctl", "enable-linger", "--now"'),),
     "a_higher_tailscale_minimum": (("MINIMUM = (1, 104, 7)", "MINIMUM = (1, 120, 0)", "native_versions.py"),),
     "the_entry_preflight": (("_BODY_LIMIT = 262144", "_BODY_LIMIT = 524288", "workspace_entry_preflight.py"),),
+    "where_the_page_browser_comes_from": (("chrome-for-testing-public/", "elsewhere/"),),
+    "where_the_page_browser_goes": (('Path("/opt/claudlobby-page-browser")', 'Path("/opt/elsewhere")'),),
+    "what_its_apparmor_entry_allows": (("  userns,", "  userns,\\n  capability,"),),
+    "how_long_the_page_browser_may_take": (("PAGE_BROWSER_SECONDS = 600", "PAGE_BROWSER_SECONDS = 6000"),),
+    "how_much_of_the_page_browser_is_taken": (("seen <= size and ", ""),),
     "the_local_api_the_worker_is_handed": (('require(uid == 0 and pid > 1, "not_native_root_daemon")',
                                             'require(pid > 1, "not_native_root_daemon")'),),
 }
@@ -291,8 +296,16 @@ def test_only_the_seed_lists_and_wording_are_left_out():
     assert sorted(set(definitions) - set(code)) == ["main", "read_request"]
     assert sorted(set(values) - set(constants)) == []
     assert sorted(name for name in constants if pack.CARVED_OUT.fullmatch(name)) == [
-        "DISCLOSURE", "DROPPED", "GH_DROPPED_LINE", "GH_LINE", "GH_PRESENT_LINE", "OPTIONAL", "RELAY_DISCLOSURE",
+        "DISCLOSURE", "DROPPED", "GH_DROPPED_LINE", "GH_LINE", "GH_PRESENT_LINE", "OPTIONAL", "PAGE_BROWSER",
+        "PAGE_BROWSER_DISCLOSURE", "PAGE_BROWSER_NONE_DISCLOSURE", "PAGE_BROWSER_SEEDS", "RELAY_DISCLOSURE",
         "SEEDS", "SETTLED_DISCLOSURE", "TEAM_DISCLOSURE"]
+
+
+@pytest.mark.parametrize("old,new", [('"version": "159.0.8154.112"', '"version": "160.0.1.1"'), ('"698e182d', '"00000000'),
+                                     ('"libgbm1", ', "")])
+def test_which_page_browser_it_is_may_change_without_asking_every_computer(old, new):
+    """Without the newest one a card shows an older browser's picture, or says that it has none."""
+    assert pack.contract(_changed(old, new)) == ledger()["CONTRACT"]
 
 
 CHANGES = {
@@ -358,7 +371,7 @@ def test_a_package_installed_below_its_floor_is_planned(monkeypatch):
 
 # Every root door and proposal section is classified.
 
-LASTING = {"account", "packages", "linger", "relay", "trial"}
+LASTING = {"account", "packages", "linger", "relay", "trial", "page_browser"}
 DOORS = {
     ("private_worker", "/usr/sbin/useradd"): "account",
     ("private_worker", "/usr/bin/apt-get"): "packages",  # install, and index-refresh's update
@@ -366,6 +379,10 @@ DOORS = {
     ("relay_activate", "/usr/bin/systemctl"): "relay",
     ("trial_control", "/usr/bin/systemctl"): "trial",
     ("execute", "/usr/bin/systemd-run"): "worker",  # the transient worker unit, gone when it ends
+    ("page_browser_start", "/usr/bin/systemd-run"): "worker",  # the same, for the page browser alone
+    ("page_browser_libraries", "/usr/bin/dpkg-deb"): "page_browser",
+    ("page_browser_install", "/usr/sbin/apparmor_parser"): "page_browser",
+    ("page_browser_plan", "/usr/bin/apt-get"): "inspection",  # --simulate
     ("apt_configuration", "/usr/bin/apt-config"): "inspection",
     ("apt_configuration", "/usr/bin/apt-get"): "inspection",
     ("manager_plan", "/usr/bin/systemctl"): "inspection",
@@ -379,7 +396,7 @@ DOORS = {
 }
 # The System tools proposal's sections: the part each leaves, or None for none.
 SECTIONS = {"kind": None, "binding": None, "packages": "packages", "manager": "linger", "relay": "relay",
-            "login": "account", "disclosure": None}
+            "login": "account", "page_browser": "page_browser", "disclosure": None}
 
 
 def _door(node, local, definitions, values):
@@ -423,6 +440,9 @@ def test_every_system_proposal_section_is_classified():
         elif (isinstance(item, ast.Call) and isinstance(item.func, ast.Attribute) and item.func.attr == "update"
                 and isinstance(item.func.value, ast.Name) and item.func.value.id == "plan"):
             keys |= {keyword.arg for keyword in item.keywords}
+        elif isinstance(item, ast.Assign):
+            keys |= {target.slice.value for target in item.targets if isinstance(target, ast.Subscript)
+                     and isinstance(target.value, ast.Name) and target.value.id == "plan"}
     assert keys == set(SECTIONS)
 
 

@@ -1466,7 +1466,7 @@ def root(tmp_path, monkeypatch):
             names = argv[argv.index("--") + 1:]
             if "gh" in names and not offered:
                 raise module.Refusal("native_inspection_failed")
-            return (jq if "jq" in names else "") + (gh if "gh" in names else "")
+            return (jq if "jq" in names else "") + (gh if "gh" in names else "") + (root_steps.PAGE_LIBRARIES if "libnss3" in names else "")
 
         patched.setattr(module, "native", apt)
         plan("read-the-package-lists-again", "index-refresh")
