@@ -3171,7 +3171,7 @@ def page_browser_fixture(tmp_path, monkeypatch):
 
 def test_the_page_browser_gets_its_name_whole_with_plain_modes_and_no_link_out(tmp_path, monkeypatch):
     module, plan, _, final = page_browser_fixture(tmp_path, monkeypatch)
-    (module.PAGE_BROWSER_HOME / "100.0.0.1").mkdir(parents=True)
+    (module.PAGE_BROWSER_HOME / "100.0.4896.60").mkdir(parents=True)
     # What a run cut off by a restart left goes first, so that it never takes the room this one needs.
     (module.PAGE_BROWSER_HOME / ".new-cut-off").mkdir()
     monkeypatch.setattr(module.shutil, "disk_usage", lambda path: types.SimpleNamespace(

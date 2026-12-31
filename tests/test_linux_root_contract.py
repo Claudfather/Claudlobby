@@ -301,7 +301,7 @@ def test_only_the_seed_lists_and_wording_are_left_out():
         "SEEDS", "SETTLED_DISCLOSURE", "TEAM_DISCLOSURE"]
 
 
-@pytest.mark.parametrize("old,new", [('"version": "159.0.8154.112"', '"version": "160.0.1.1"'), ('"698e182d', '"00000000'),
+@pytest.mark.parametrize("old,new", [('"version": "159.0.8154.112"', '"version": "160.0.8200.10"'), ('"698e182d', '"00000000'),
                                      ('"libgbm1", ', "")])
 def test_which_page_browser_it_is_may_change_without_asking_every_computer(old, new):
     """Without the newest one a card shows an older browser's picture, or says that it has none."""
