@@ -14,7 +14,7 @@
 #   status                 real shop(s) + which is current — no mock fallback
 #   products [limit]       list products (id, title, description length, tags)
 #   product <product_id>   ONE product with its FULL description (MCP drops this)
-#   orders [limit]         recent orders  [contains customer PII — redact]
+#   orders [limit]         recent order summaries (requires jq, no customer details)
 #   order <order_id>       one order      [contains customer PII — redact]
 #   raw <api/path.json>    raw authenticated GET passthrough (escape hatch)
 #
@@ -413,15 +413,14 @@ case "$cmd" in
     else printf '%s\n' "$out"; fi
     ;;
   orders)
-    need_shop; limit="${2:-5}"
-    # Orders carry real customer PII (name/email/address) — redact before sharing.
-    out="$(api_get "shops/$SHOP/orders.json?limit=$limit")"
-    if have_jq; then
-      printf '%s' "$out" | jq '{
-        total: (.data | length),
-        orders: [ .data[] | { id, shop_order_label: .metadata.shop_order_label, status, created_at, line_items: (.line_items | length) } ]
-      }'
-    else printf '%s\n' "$out"; fi
+    need_shop; need_jq; limit="${2:-5}"
+    # Both the HTTP error body and parser diagnostics can contain customer data.
+    out="$(api_get "shops/$SHOP/orders.json?limit=$limit" 2>/dev/null)" \
+      || die "orders: request failed" "$?"
+    printf '%s' "$out" | jq -es 'select(length == 1) | .[0] | select(.data | type == "array") | {
+      total: (.data | length),
+      orders: [ .data[] | { id, shop_order_label: .metadata.shop_order_label, status, created_at, line_items: (.line_items | length) } ]
+    }' 2>/dev/null || die "orders: invalid response"
     ;;
   order)
     need_shop; id="${2:?usage: printify_api.sh order <order_id>}"
