@@ -35,8 +35,10 @@ _TIMED_FROM = {"last_tool_call_epoch": ".last-tool-call", "last_no_turn_epoch": 
 
 _COLOUR = re.compile(r"\x1b\[[0-9;:?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 #: The signs of a turn lib-common.sh's pane_is_busy has built in, taken wider: any words
-#: before the ellipsis, since a line that only looks like one costs a "can't tell".
-_TURN = re.compile(r"[Ee]sc to int|^[^\S\n]*(?:[^\x00-\x7f]|\*) +\S.*…(?: \(|\s*$)", re.M)
+#: before the ellipsis, since a line that only looks like one costs a "can't tell". Not a line that begins
+#: with a frame, a bar or the sign of a tool's output (``│ ├ ▎ ⎿``): Claude Code never draws a turn's own line
+#: that way, and one that was cut off with an ellipsis stays on the screen long after its turn.
+_TURN = re.compile(r"[Ee]sc to int|^[^\S\n]*(?:(?![─-▟⎿])[^\x00-\x7f]|\*) +\S.*…(?: \(|\s*$)", re.M)
 _PROMPT = re.compile(r"\s*[❯>](?:\s+(.*))?$")
 _HINT = re.compile(r'Try ".*"$|(?:Resend your|Send a) message to try again$')
 #: The errors that have alerts of their own: a usage limit, and a sign-in Claude refused.
