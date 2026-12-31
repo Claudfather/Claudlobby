@@ -194,6 +194,7 @@ WARNING_CATEGORIES: dict[str, str] = {
     "resource-missing": "a declared resource is not in any library/resources/",
     "lesson-missing": "a declared lesson is not in any library/lessons/",
     "post-action-missing": "a declared post_action is not in any library/post_actions/",
+    "mount-left-out": "a bot has no folder at a mount: it leads out of the home folder, can't be followed, or its place is taken",
     # credentials
     "env-empty": "a required var is assigned the EMPTY string at some .env tier, which wins over any upstream value",
     "env-unset": "a required var resolves to no value at any .env tier",
@@ -3108,9 +3109,26 @@ def validate(
                     "library/mcp/<name>.json and library/integrations/<name>.md")
     _validate_mcp_packages(fleet, paths, report)
     _validate_isolation(fleet, paths, report, published=published)
+    _validate_mounts(fleet, paths, report)
     _note_sandbox_off(fleet, report)
 
     return report
+
+
+def _validate_mounts(fleet: FleetConfig, paths: Paths, report: ValidationReport) -> None:
+    """Name every mount that a render leaves out or that nobody can follow. Its bot starts without the folder, and nothing
+    else says so."""
+    from .composer import resolve_mount_sources
+    from .installation import mount_destination
+
+    shared = _Fold()
+    for bot in fleet.bots.values():
+        placed = resolve_mount_sources(bot, paths.bot_runtime(bot.bot_id), lambda _: None)
+        for name, target in bot.mounts.items():
+            if name not in placed or mount_destination(placed[name]) is None:
+                shared.add("mount-left-out", f"there is no folder at mount '{name}' ({target}): it leads out of the home folder, "
+                           "it can't be followed, or something else stands at the link's place", bot.bot_id)
+    shared.emit(report)
 
 
 def _validate_isolation(fleet: FleetConfig, paths: Paths, report: ValidationReport, *, published=None) -> None:
