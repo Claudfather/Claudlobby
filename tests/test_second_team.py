@@ -10,7 +10,7 @@ import sqlite3
 
 import pytest
 
-from claudlobby import team_add
+from claudlobby import git_update, team_add
 from claudlobby.commands import host_owner_setup as guide
 from claudlobby.git_update import read_update
 from claudlobby.plane import team_projects, team_start
@@ -20,6 +20,7 @@ from tests.connected_session import change_connection
 from tests.test_plane_owner_setup import ALIAS
 from tests.test_team_bot import TEAM, joining
 from tests.test_team_run import Channel, _run
+from tests.test_team_start import _stopped
 from tests.test_team_run_choices import OTHER, _refusal, asks, bot, computer  # noqa: F401
 from tests.test_team_answer import tmp_path  # noqa: F401
 
@@ -120,7 +121,11 @@ IN_THE_WAY = {
     "recording_off": lambda first, patch: patch.setenv("PLANE_EMIT_DISABLED", "1"),
     "prefix_taken": lambda first, patch: patch.setattr(team_add, "_own_prefix", _taken),
     "too_many_restarts": lambda first, patch: patch.setattr(team_projects, "RESTART_LIMIT", 2),
-    "unreadable": lambda first, patch: patch.setattr(team_add, "_ready", _breaks)}
+    "busy": lambda first, patch: patch.setattr(git_update, "clear_unfinalized_addition", _closed)}
+
+
+def _closed(*_args, **_kwargs):
+    raise git_update.UpdateError("synthetic: the last update was closed, and a bot is down")
 
 
 def _taken(_current, _team):
@@ -134,6 +139,15 @@ def test_what_stands_in_the_way_is_told_while_every_bot_still_runs(first, monkey
         IN_THE_WAY[code](first, patch)
         assert _refusal(first.computer, tea()) == (code, {}, [])
     assert _here(first.computer) == before
+
+
+@pytest.mark.parametrize("why", [RuntimeError("synthetic"), team_add.TeamAddRefused("team_file", "synthetic")])
+def test_a_team_here_that_cannot_be_read_is_told_as_that(first, monkeypatch, why):
+    def fails(*_args):
+        raise why
+    with monkeypatch.context() as patch:
+        patch.setattr(team_add, "_own_prefix", fails)
+        assert _refusal(first.computer, tea()) == ("unreadable", {}, [])
 
 
 @pytest.mark.parametrize("code", ["bot_waiting", "unpublished_changes", "recording_off"])
@@ -153,6 +167,40 @@ def test_a_bot_that_would_restart_without_being_on_the_card_ends_the_start(first
         channel = Channel(during=lambda: patch.setattr(team_projects, "restarting", real))
         assert _refusal(first.computer, tea(), channel) == ("preview_lapsed", {}, ["start_team"])
     assert [row["bot"] for row in channel.scopes[0]["restart"]] == ["dee", "zoe"] and _here(first.computer) == before
+
+
+@pytest.mark.parametrize("change,code", [("ended", "setup_denied"), ("another person", "preview_lapsed")])
+def test_a_yes_from_a_connection_that_changed_meanwhile_starts_nothing(first, change, code):
+    before = _here(first.computer)
+    channel = Channel(during=lambda: change_connection(first.computer.access, change))
+    assert _refusal(first.computer, tea(), channel) == (code, {}, ["start_team"])
+    assert _here(first.computer) == before
+
+
+def test_of_two_open_cards_only_the_later_one_can_start(first):
+    computer = first.computer  # noqa: F811
+    before = _here(computer)
+    channel = Channel(during=lambda: _refusal(computer, tea(THIRD, name="Third"), Channel(decline=True)))
+    assert _refusal(computer, tea(), channel) == ("preview_lapsed", {}, ["start_team"])
+    assert _here(computer) == before
+
+
+def test_a_start_that_was_cut_off_leaves_the_first_team_and_the_next_press_goes_on(first, monkeypatch):
+    computer = first.computer  # noqa: F811
+    stands, states = computer.team(), dict(computer.case.native.states)
+    _stopped(computer, monkeypatch, "after the team file", lambda: _run(computer, tea(), Channel()))
+    assert computer.team() == stands and stands["state"] == "running" and computer.case.native.states == states
+    _begun(computer, tea())
+    assert computer.fleets() == {TEAM, "tea-room"} and computer.team()["state"] == "unfinished"
+
+
+def test_a_project_that_a_team_here_has_by_now_goes_to_no_other(computer, monkeypatch):  # noqa: F811
+    """A start that stopped left the project behind, and the first team took it up. Nobody has worked in it yet."""
+    _stopped(computer, monkeypatch, "after the project folder", lambda: _run(computer, asks(projects=["tea-room"]), Channel()))
+    joining(computer, monkeypatch, projects=["tea-room"])
+    assert _refusal(computer, tea(projects=["tea-room"])) == ("project_exists", {"field": "projects"}, [])
+    assert _refusal(computer, tea(), channel := Channel(decline=True))[0] == "declined"
+    assert channel.scopes[0]["team"]["name"] == "tea-room" and channel.scopes[0]["project"] == "tea-room-2"
 
 
 def test_an_earlier_start_that_no_finish_can_take_up_is_passed_over(first):
@@ -248,6 +296,17 @@ def test_a_name_that_is_not_proven_theirs_is_numbered_and_the_team_starts(known,
     assert _kept(known.computer, "tea-room")["actor_uid"] == _recorded(known.computer, f"{ALIAS}-2") != _recorded(known.computer, ALIAS)
 
 
+@pytest.mark.parametrize("change", ["UPDATE identity_registry SET uid='actor_other' WHERE kind='actor' AND uid=?",
+                                    "UPDATE events SET event='project_merged' WHERE event='operator_first_seen' AND subject_uid=?"])
+def test_a_name_is_theirs_only_under_the_id_that_the_records_first_heard_of_there(known, change):
+    computer = known.computer  # noqa: F811
+    uid = _recorded(computer, ALIAS)
+    assert team_start.own_names(computer.access) == {ALIAS: uid}
+    with closing(connect(db_file(computer.root))) as conn, conn:
+        assert conn.execute(change, (uid,)).rowcount == 1
+    assert team_start.own_names(computer.access) == {}
+
+
 def test_a_start_whose_connection_changed_gives_nobody_a_name(known):
     _, ids = _begun(known.computer, tea())
     before = _may(known.computer)
@@ -268,7 +327,7 @@ def test_a_start_in_another_form_numbers_the_name_as_before(known):
 
 
 @pytest.mark.parametrize("where", ["in the new team", "in another one"])
-def test_a_bot_with_the_same_short_name_keeps_it(known, where):
+def test_a_person_whose_name_a_bot_has_gets_a_numbered_one(known, where):
     more = {}
     if where == "in the new team":
         more["bots"] = [bot("b1", "cast.dee", "Dee"), bot("b2", "cast.ivo", "Ada Lovelace"), bot("b3", "cast.rhea", "Rhea")]

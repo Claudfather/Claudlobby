@@ -858,17 +858,17 @@ has. `runs/choices` has the card, the endings and every code the choices can be 
   allows neither and leaves that permission as it is. When messages are allowed under the card's name and answers under
   another, both stay as they are.
 - **Form 3 also starts a team beside others.** It is form 1 with `answers`, `true` or `false`, which asks for answers as
-  form 2 does. Send it only from a page that shows what is new on its card. `restart` has every bot of the teams here that
+  form 2 does. Send it only from a page that shows `restart` and `names`. `restart` has every bot of the teams here that
   restarts for this start, each with its `fleet` and its `step` as on [a change of a team's
   card](#changing-a-team-or-a-bot), and `names` the names a person gave them. A team that is called like the new one isn't in
   `names`: show its short name, so nobody takes one for the other. With no team here `restart` is empty, as it always is
   in the other two forms, which start a team only where there is none.
 - **What stands in its way is told before the card,** while every team still works: `bot_waiting` while a bot here waits for
-  a Claude usage limit and `bot_signed_out` while one is signed out of Claude, because it could not come back;
+  a Claude usage limit and `bot_signed_out` while one is signed out of Claude, because that bot could not come back;
   `unpublished_changes` when something was edited on the computer and isn't live yet, `team_file_waiting` when a team file
   there waits for `claudlobby fleet add`, `recording_off`, `prefix_taken`, `too_many_restarts` when more bots restart than a
-  card names, and `unreadable` when the computer can't tell. The same may follow the yes, and `preview_lapsed` also when a bot
-  restarts by then that the card doesn't name.
+  card names, and `unreadable` when the computer can't tell. The same and `busy` may follow the yes, before anything stops,
+  and `preview_lapsed` also when a bot restarts by then that the card doesn't name.
 - **In a second team on the same computer a person keeps their name.** Where the computer can't tell that a name is theirs, they
   get a numbered one, as with a first team.
 - **The computer checks everything again** and never puts something else in place. A refusal has `code` and, where it can
@@ -886,7 +886,8 @@ has. `runs/choices` has the card, the endings and every code the choices can be 
   `earlier_start_unfinished` only while that finish can still be made. A `team` run with `{}` finishes either. A start that
   failed ends as `team_start_failed`, whoever asks, except as below.
 - **A start that was cut off** stands in nobody's way, as after a start with a goal: `none` with a `line` is cleared by the next
-  start. `failed` with `kept_file` needs `again: true` beside `choices` and `team_id`, and the same id may be used. The
+  start. Beside other teams there is no such line: `team.start` then tells of the start before it, with that one's
+  `request_id`. `failed` with `kept_file` needs `again: true` beside `choices` and `team_id`, and the same id may be used. The
   card then has `kept_file` too. The team can have the same name again while its folder holds nothing else.
 - **Longer lines:** this start and this card may each be 131,072 bytes. The largest team is about 74,000, so the website's page has to take more than it does today.
 

@@ -1,5 +1,5 @@
-"""A team on a computer the newer setup started with no team: its plan, its start and its finish. It is the first one there,
-or one more where the page can show that (``team_choices.starts_beside``).
+"""A team on a computer the newer setup started with no team: its plan, its start and its finish. It is the computer's first
+team or, for choices of form 3 (``team_choices.starts_beside``), one more beside the teams there.
 
 The run that adds the team (the computer run's team intent, ``host_owner_setup._team_run``) asks one
 card between the two entry points:
@@ -130,7 +130,8 @@ def _clear(access, installation):
     except UpdateError:
         if not _committed(access.root, installation):
             raise
-        raise AccessDenied("busy") from None  # a change of a team here was closed, and bots of it are down
+        # As ``fleet add`` says it. Mostly an update that was cut off: it is closed now, and left bots of a team here down.
+        raise AccessDenied("busy") from None
 
 
 def _admitted(access, package, record, *, beside=False):
@@ -278,16 +279,30 @@ def _taken_teams(access, package):
         raise AccessUnavailable("the records cannot be read") from exc
 
 
-def _taken_projects(access):
-    """Every project's name in the projects folder, but one that a start here which stopped left behind, still fresh.
-    Only such a one is looked into: no other repository of the person's can slow a start or stop it."""
+def _in_teams(access, package):
+    """The projects on this computer that its teams have, as paths."""
+    from ..active_config import read_current_config, snapshot_context
+    current = read_current_config(access.root, installation=package.installation)
+    teams = [snapshot_context(access.root, fleet, item, bot=None, package=package).fleet
+             for fleet, item in current["fleets"].items()]
+    return {Path(project.local) for team in teams for bot in team.bots.values() for project in bot.projects if project.local}
+
+
+def _taken_projects(access, package):
+    """Every project's name in the projects folder, but one that a start here which stopped left behind, still fresh, and
+    that no team here has by now. Only such a one is looked into: no other repository of the person's can slow a start or
+    stop it."""
     from ..git_projects import PROJECTS_FOLDER, ProjectGitError, is_fresh_project, git_timeout
     folder = Path.home().resolve() / PROJECTS_FOLDER
     with access._connection() as conn:
         left = {start["payload"]["project"]["name"] for start in _starts(conn)
                 if start["state"] == "cleared" and start["payload"].get("project")}
     taken = {path.stem for path in folder.glob("*.git")} if folder.is_dir() else set()
-    for name in left & taken:
+    left &= taken
+    used = _in_teams(access, package) if left else set()
+    for name in left:
+        if folder / f"{name}.git" in used:
+            continue
         try:
             with git_timeout(GIT_SECONDS):
                 if is_fresh_project(folder / f"{name}.git", name):
@@ -306,7 +321,7 @@ def _choice_inputs(access, package, asked):
     account = folders()[1]
     made = make(asked["choices"], package, account_directory=account,
                 projects_directory=Path.home().resolve() / PROJECTS_FOLDER,
-                taken_teams=_taken_teams(access, package), taken_projects=_taken_projects(access))
+                taken_teams=_taken_teams(access, package), taken_projects=_taken_projects(access, package))
     name = made.names.project
     project = None if name is None else {"name": name, "path": str(_project(name))}
     # ``answers`` is there only when the page asked for it. Who restarts isn't bound here: ``_restarts``.
@@ -322,11 +337,11 @@ def _ready_beside(access, package, inputs, content, *, live=True):
     from ..active_config import read_current_config
     from ..team_add import TeamAddRefused, ready_beside
     try:
-        current = read_current_config(access.root, installation=package.installation)
+        current = read_current_config(access.root, installation=package.installation, revision=package.source_revision)
         if current["fleets"]:
             ready_beside(package, current, Path(inputs["path"]), content, live=live)
-    except TeamAddRefused as exc:
-        raise AccessDenied(exc.code) from None
+    except TeamAddRefused as exc:  # ``team_file``: a team's file, here or the new one, that can't be read
+        raise AccessDenied("unreadable" if exc.code == "team_file" else exc.code) from None
     except (OSError, ValueError, RuntimeError):
         raise AccessDenied("unreadable") from None
 
@@ -757,10 +772,10 @@ def own_names(access):
             require_current_schema(conn)
             for start in allowed_starts(access):
                 given = start["messages"]
-                alias, uid = given["alias"], given["actor_uid"]
+                alias, uid = given["alias"], given.get("actor_uid")
                 if isinstance(uid, str) and lookup(conn, "actor", alias) == uid and conn.execute(
                         "SELECT 1 FROM events WHERE kind='system' AND event='operator_first_seen' "
-                        "AND subject_uid=? AND fleet_uid=?", (uid, given["fleet_uid"])).fetchone():
+                        "AND subject_uid=? AND fleet_uid=?", (uid, given.get("fleet_uid"))).fetchone():
                     own[alias] = uid
     except Exception:
         return {}

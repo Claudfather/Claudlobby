@@ -1276,10 +1276,11 @@ def _card_messages(paths, store, grant, record, *, by, effects=None):
                 # Before any name is read, and again inside the registration's admission just before
                 # the name is written: a withdrawn or re-paired approval registers nothing.
                 stands()
-                ids = None
+                ids = mine = None
                 while ids is None:
                     if value is None:
-                        base, mine = card.alias.removeprefix("human:"), effects.mine()
+                        # Looked up once: a name chosen after one that proved wrong is always a new one.
+                        base, mine = card.alias.removeprefix("human:"), effects.mine() if mine is None else {}
                         name = numbered_name(base, effects.taken(mine))
                         if name is None:
                             return card_answer(store, card, _keep(store, card, {

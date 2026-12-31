@@ -8,8 +8,8 @@ brings the bots a team can be made of (``Place``) and the names that are taken.
 ``read`` takes form 1: ``{form, from, name, mission, lead, bots, projects}``, each bot
 ``{id, from, name, voice, model, job}``, no other fields. Form 2 has one field more, ``answers``, always ``true``: the
 page asks that the yes to this team's card also lets the person answer its bots' questions. Form 3 has it too, ``true`` or
-``false``, and says that the page can show a team that starts beside others, whose card names every bot that restarts.
-Only this form starts one on a computer that has a team (``starts_beside``). ``read`` gives the choices or
+``false``. Only this form starts a team on a computer that has one (``starts_beside``): with it the page says that it shows
+which bots restart for that. ``read`` gives the choices or
 raises ``ChoicesRefused``, whose ``code`` is one fixed word. A message may hold a bot's or a project's name, so a log
 takes ``code``, ``field`` and ``bot``, never the message. A text that is hidden, too long or unknown is in none of them.
 """
