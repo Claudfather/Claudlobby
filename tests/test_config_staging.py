@@ -1723,8 +1723,8 @@ def test_software_update_requires_equal_settings(staging_case, monkeypatch, chan
 
 
 def test_a_changed_access_file_of_a_channel_can_be_approved(staging_case):
-    """Another generated file whose published copy is gone is still held."""
-    from claudlobby.config_install import missing_review_output
+    """The review doesn't also name it among the generated files that a yes puts right."""
+    from claudlobby.config_install import outputs_put_right
 
     case, source = staging_case, staging_case.paths.fleet_yaml
     source.write_text(source.read_text().replace("  manager:", "  plugins: {include_defaults: false}\n  manager:"))
@@ -1736,8 +1736,7 @@ def test_a_changed_access_file_of_a_channel_can_be_approved(staging_case):
     plan = config_staging.render_git_configuration([case.paths], revision=previous.revision, update_intent="settings")
     changed = [_changes(plan)[path] for path in (access, case.paths.bot_runtime("primary-worker") / "bot.conf")]
     assert all(change.after != _changes(previous)[Path(change.target)].after for change in changed)
-    assert [missing_review_output(SimpleNamespace(effects=plan.effects, changes=[change]), current)
-            for change in changed] == [False, True]
+    assert [len(outputs_put_right(SimpleNamespace(changes=[change]), current)) for change in changed] == [0, 1]
 
 
 def test_software_update_takes_what_only_the_version_changes_in_the_generated_files(staging_case, monkeypatch):

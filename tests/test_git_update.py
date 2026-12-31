@@ -5384,7 +5384,7 @@ def test_the_update_authorize_reads_its_gate_again_only_while_the_catalog_moves(
     installation, before, _, _ = update
     calls, waits = [], settle_clock(monkeypatch)
 
-    def gate_read(root=None):
+    def gate_read(root=None, **_kwargs):
         calls.append(root)
         if gate == "other_refusal":
             cause = "incomplete enrollment inventory: worker.service: loaded data/fleet/release identity differs"
@@ -5428,18 +5428,19 @@ def test_a_refused_operator_check_says_what_to_do_before_a_long_list_of_names(up
     settle_clock(monkeypatch)
     moved = "loaded launchd jobs changed: appeared " + ", ".join(f"com.example.application{n}" for n in range(40))
 
-    def gate_read(root=None):
+    def gate_read(root=None, *, puts_back):
+        assert puts_back  # as asked for below
         raise CommandFailure("unavailable", "operator ancestry could not be verified: " + moved) from CatalogChanged(moved)
 
     def run_stage(store, stage, command, **_kwargs):
         with pytest.raises(UpdateError) as refused:
             update_entry._authorize(store, installation, SimpleNamespace(source_revision=before), None, None,
-                                    SimpleNamespace(convert_sealed=False, mission_owner=False))
+                                    SimpleNamespace(convert_sealed=False, mission_owner=False, settings="--settings" in command))
         return subprocess.CompletedProcess(command, 6, "", f"{refused.value}\n")
     monkeypatch.setattr(operator_context, "_read_operator_context", gate_read)
     monkeypatch.setattr(updater, "_run_stage", run_stage)
     with UpdateStore(installation) as store, pytest.raises(UpdateError) as shown:
-        updater._application_stage(store, "authorize", python=Path(sys.executable).resolve())
+        updater._application_stage(store, "authorize", python=Path(sys.executable).resolve(), settings=True)
     message = str(shown.value)
     assert message.startswith("application stage authorize refused (exit 6): services or apps kept starting or stopping")
     assert "): run the command again; operator ancestry could not be verified: " + moved[:60] in message

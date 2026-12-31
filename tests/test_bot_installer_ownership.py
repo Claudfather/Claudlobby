@@ -202,7 +202,7 @@ def test_current_unit_is_not_a_cleanup_candidate(installer):
 
 
 def test_a_missing_service_file_names_what_brings_it_back(installer):
-    """No update does: each one refuses while a published service file is missing (test_update_refusal_causes.py)."""
+    """`config apply` does, and this script never writes it itself (tests/test_missing_service_file.py)."""
     installer.run()
     composed, calls = installer.bot / f"{installer.label}.{installer.flavor}", installer.calls()
     content = composed.read_bytes()
@@ -210,9 +210,8 @@ def test_a_missing_service_file_names_what_brings_it_back(installer):
     copy = installer.installed / composed.name
     assert installer.run(status=1).stderr == (
         f"{installer.script.name}: expected {composed} not found\n"
-        f"  no update puts a missing one back: copy it from {copy} if it is there, or from a backup; "
-        "then 'claudlobby config diff' no longer names it\n"
-        "  if that names bot.conf instead, 'claudlobby config apply' puts that right\n")
+        "  'claudlobby config apply' puts the published files back, this one or a changed bot.conf, and names them "
+        "before it asks\n")
     assert copy.read_bytes() == content and installer.calls() == calls
 
 

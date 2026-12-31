@@ -404,10 +404,10 @@ def _dispatch(args) -> CommandOutput:
     except ReleaseError as exc:
         raise CommandFailure("release_mismatch", "selected bot release differs from this executable", data=data) from exc
     except (ActivationError, PlanError, OperationContextError) as exc:
-        message = "selected bot configuration or activation is incomplete"
+        message, hint = "selected bot configuration or activation is incomplete", None
         if drift_cause(exc, data):  # a drifted unit stopped the bot's binding (#2954)
-            message = f"{message}: {data['cause']}"
-        raise CommandFailure("conflict", message, data=data) from exc
+            message, hint = f"{message}: {data['cause']}", exc.way_out
+        raise CommandFailure("conflict", message, data=data, hint=hint) from exc
     except (InventoryError, OSError) as exc:
         raise native_state_refusal("bot", exc, data) from exc
     if action == "handoff" and getattr(args, "check", False):

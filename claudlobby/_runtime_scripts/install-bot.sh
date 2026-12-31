@@ -43,8 +43,7 @@ PLIST_SRC="$BOT_DIR/$PLIST_NAME"
 
 if [ ! -f "$PLIST_SRC" ]; then
     echo "install-bot.sh: expected $PLIST_SRC not found" >&2
-    echo "  no update puts a missing one back: copy it from $HOME/Library/LaunchAgents/$PLIST_NAME if it is there, or from a backup; then 'claudlobby config diff' no longer names it" >&2
-    echo "  if that names bot.conf instead, 'claudlobby config apply' puts that right" >&2
+    echo "  'claudlobby config apply' puts the published files back, this one or a changed bot.conf, and names them before it asks" >&2
     exit 1
 fi
 

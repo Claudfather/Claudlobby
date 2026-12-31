@@ -104,6 +104,7 @@ def test_a_drift_refusal_lists_every_unit_in_the_json_result(tmp_path, operator)
     rows = [{"path": f"/data/runtime/bots/b{n}/b{n}.service", "state": "missing"} for n in range(12)]
     refused = _refusal(tmp_path, operator, UnitDriftError(rows))
     assert refused.data["drift"] == rows
+    assert refused.error.hint == "Run claudlobby config apply: it puts a missing file back as it was published"
     assert refused.data["cause"].startswith("12 current generated units differ from their committed configuration")
     assert len(refused.data["cause"]) == 500
 
