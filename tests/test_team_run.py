@@ -42,8 +42,8 @@ class Channel:
         self.answer, self.decline, self.during = answer, decline, during
         self.cards, self.scopes, self.expiries = [], [], []
 
-    def approve(self, action, scope, *, original=True, expires_at=None, long=False):
-        self.long = long
+    def approve(self, action, scope, *, original=True, expires_at=None, long=False, beside=None):
+        self.long, self.beside = long, beside
         self.cards.append(action)
         self.scopes.append(scope)
         self.expiries.append(expires_at)
@@ -959,8 +959,8 @@ PERMISSION = "perm_" + "0123456789abcdef" * 2
 class FakePlan:
     """What ``team_answer.plan_answer`` hands the run: a card (None for a "Not yet") and its checks."""
 
-    def __init__(self, decision, alias="human:ada-lovelace"):
-        self.decision, self.alias = decision, alias
+    def __init__(self, decision, alias="human:ada-lovelace", merges=None):
+        self.decision, self.alias, self.merges = decision, alias, merges
         self.card = {"permission_id": PERMISSION} if decision == "approve" else None
         self.expires_at = 4102444800.0
         self.stood = 0
@@ -998,6 +998,41 @@ def test_a_yes_shows_one_card_checks_it_again_and_records_the_answer(started, mo
     assert data == {"state": "answered", "decision": "approve", "notified": True}
     assert channel.cards == ["answer_request"] and channel.scopes == [plan.card] and channel.expiries == [plan.expires_at]
     assert calls == [("plan", PERMISSION, "approve"), ("answer", "approve")] and plan.stood == 1
+
+
+@pytest.mark.parametrize("decline", [False, True])
+def test_a_merges_pictures_stand_beside_its_card_and_end_with_its_answer(started, monkeypatch, decline):
+    from claudlobby import page_picture
+    made, calls = [], []
+
+    class Beside:
+        def __init__(self, *given):
+            made.append(given)
+            self.is_closed = False
+
+        def close(self):
+            self.is_closed = True
+    monkeypatch.setattr(page_picture, "Beside", Beside)
+    plan = FakePlan("approve", merges=("a-repository", "c" * 40))
+    _answering(monkeypatch, plan, calls)
+    channel = Channel(answer="human:ada-lovelace", decline=decline)
+    intent = {"permission_id": PERMISSION, "decision": "approve", "pictures": True}
+    if decline:
+        with pytest.raises(StdioRefused, match="declined"):
+            _answer_run(started, intent, channel)
+    else:
+        assert _answer_run(started, intent, channel)["state"] == "answered"
+    assert made == [(started.computer.paths().root, "a-repository", "c" * 40)]
+    assert channel.scopes == [plan.card] and isinstance(channel.beside, Beside) and channel.beside.is_closed
+
+
+def test_a_page_that_asks_for_no_pictures_gets_none(started, monkeypatch):
+    from claudlobby import page_picture
+    monkeypatch.setattr(page_picture, "Beside", lambda *_: pytest.fail("taken for a page that would end its run"))
+    _answering(monkeypatch, FakePlan("approve", merges=("a-repository", "c" * 40)), [])
+    channel = Channel(answer="human:ada-lovelace")
+    assert _answer_run(started, {"permission_id": PERMISSION, "decision": "approve"}, channel)["state"] == "answered"
+    assert channel.beside is None
 
 
 def test_not_yet_shows_no_card_and_records_a_decline(started, monkeypatch):
