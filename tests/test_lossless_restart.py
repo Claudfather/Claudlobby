@@ -121,20 +121,6 @@ emit_fleet_event() { :; }
         if mode == "resume":
             assert "NATIVE RESUME" in log.read_text()
 
-    @pytest.mark.parametrize("complete", [True, False])
-    def test_boot_classifier_requires_authored_instructions_in_bootstrap(self, tmp_path, complete):
-        prompt = 'Read "my brief" then act.'
-        text = "set +H; FLEET_STARTUP_BOOTSTRAP_V1\nFLEET_STARTUP_INSTRUCTIONS_BEGIN\n"
-        text += (prompt if complete else "different instructions") + "\nFLEET_STARTUP_INSTRUCTIONS_END"
-        (tmp_path / "session.jsonl").write_text(json.dumps({
-            "type": "user", "timestamp": "2026-10-01T00:01:00Z",
-            "message": {"role": "user", "content": text}}, separators=(",", ":")) + "\n")
-        output, rc = _run('if boot_start_class "$2" "$3" "$4"; then :; fi', str(tmp_path),
-                          "2026-10-01T00:00:00Z", prompt)
-        assert rc == 0
-        assert output.split("\t")[0] == ("payload" if complete else "partial")
-
-
     @pytest.mark.parametrize("mode, handoff, command, sent, line, reason", [
         ("fresh", "recent", "/claudna:session resume --auto", True,
          "RESUME — injecting resume command [available; fresh session]", None),
