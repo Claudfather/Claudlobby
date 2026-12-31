@@ -66,7 +66,7 @@ Always run `--dry-run` first: `create`/`migrate` print the exact request body (a
 
 ## Briefing orders
 
-Run `.claude/skills/printify/printify_api.sh orders 10` directly. The helper checks for `jq` internally and returns only the summary or a safe error. A full page means coverage may be incomplete. Never paginate or fetch individual orders for a briefing.
+Follow the briefing skill's local `help` check before requesting orders. If the installed helper cannot confirm safe summaries, skip the read and mark Printify unavailable. A full page means coverage may be incomplete. Never paginate or fetch individual orders for a briefing.
 
 ## Permissions
 

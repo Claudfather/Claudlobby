@@ -258,6 +258,22 @@ def _skill_grants() -> list[str]:
     return meta["tool_grants"]
 
 
+def test_briefing_checks_local_orders_help_before_requesting_orders(tmp_path):
+    # A team can update SKILL.md without updating the helper. Check the installed
+    # executable's description with no credentials, jq or network client.
+    for tool in ("bash", "sed"):
+        (tmp_path / tool).symlink_to(shutil.which(tool))
+    help_text = subprocess.check_output(
+        [SCRIPT, "help"], env={"PATH": str(tmp_path)}, text=True, timeout=10,
+    )
+    summary = "recent order summaries (requires jq, no customer details)"
+    assert any(line.strip().startswith("orders [limit]") and summary in line
+               for line in help_text.splitlines())
+    briefing = (SKILL_DIR.parent / "briefing" / "SKILL.md").read_text()
+    assert briefing.index(f"{HELPER} help") < briefing.index(summary) < briefing.index(f"{HELPER} orders 10")
+    assert "skip the orders request" in briefing
+
+
 def test_the_reads_are_granted_and_the_writes_ask():
     """Each grant names the helper by its path from the bot directory, with no
     variable: Claude Code allows a command that contains a ``$VARIABLE`` only

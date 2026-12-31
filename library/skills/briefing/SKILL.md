@@ -53,9 +53,11 @@ Section vocabulary — what each renders (drawing from whichever equipped source
 
 Read **only** sources listed in `BRIEFING_SOURCES` and equipped on this bot. Follow each integration's guide and use only authorized read operations.
 
-For example, read Printify orders when its guide and skill are present, even without an MCP server. If the installed `.claude/skills/printify/SKILL.md` has a **Briefing orders** section, run `.claude/skills/printify/printify_api.sh orders 10` directly from the bot directory. The helper checks for `jq` itself.
+For Printify, the guide and skill can supply orders even without an MCP server. Check the installed helper before each briefing read. A team may have updated the instructions but kept an older helper that exposes customer details.
 
-If that section is missing, skip the helper. Mark Printify unavailable and recommend updating the Printify skill and helper together. Older copies can expose customer details even on a successful read.
+1. If the installed Printify skill has a **Briefing orders** section, run `.claude/skills/printify/printify_api.sh help` from the bot directory. This reads local help only.
+2. Only if that command succeeds and its `orders [limit]` line says `recent order summaries (requires jq, no customer details)`, run `.claude/skills/printify/printify_api.sh orders 10` directly. The helper checks for `jq` itself.
+3. If either check fails or cannot run, skip the orders request. Mark Printify unavailable and recommend updating the skill and helper together.
 
 If the command cannot run or fails, mark Printify unavailable. Never retry without the safeguards or use `order`, `raw` or the skill's pagination instructions. The summary counts only the returned page. If it contains 10 orders, keep those results and mark Printify coverage incomplete in the footer. Never give an all-clear on partial coverage.
 
