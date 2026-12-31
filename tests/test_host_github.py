@@ -254,6 +254,7 @@ def test_one_answer_fits_the_websites_line(computer, github, pem):
 @pytest.mark.parametrize("name", BOT_OR_TIMER)
 def test_a_bot_is_refused_before_anything_is_read(computer, fake, monkeypatch, words, name):  # noqa: F811
     monkeypatch.setenv(name, "worker")
+    monkeypatch.setenv("SSH_CONNECTION", "x")  # where no window opens
     monkeypatch.setattr(github_computer, "saved", lambda _root: pytest.fail("read"))
     status, out, shown = computer.run(words)
     assert status == 4 and "require an operator shell" in out and "App ID" not in shown and fake.seen == []

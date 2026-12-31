@@ -196,6 +196,8 @@ def test_the_first_link_that_waits_for_the_person_comes_before_a_new_one(root, g
         "no answer": ("waits", "Waiting for GitHub", "GitHub didn’t say how it stands: GitHub: HTTP 503.")}[case]
     assert (state["state"], state["is_saved"], view["title"]) == (comes_to, True, title)
     _says(view, says)
+    if case == "gone":
+        _says(there([state], {"page": "pagehide"}, **OF_THE_PC)["views"][-1], "Nothing was changed.")
     press = "Link again" if case == "gone" else "Link another account"
     assert [press, True] in view["buttons"] and view["waits"] == ([] if case == "gone" else [5000])
     ready = one.open(again=True)
@@ -291,6 +293,7 @@ def test_an_app_of_another_account_links_nothing(root, github, page, keys):  # n
     _says(told["views"][0], "Nothing was linked. Sign in to GitHub as beta, and start again. You can delete that App there.")
     assert told["views"][0]["links"][0]["href"] == PAGE and told["views"][1]["title"] == "Link GitHub"
     assert told["views"][1]["fields"]["account"]["value"] == "beta" and _steps(told)[-1] == {"step": "open", "again": True}
+    _says(back([state], {"page": "pagehide"}, **OF_THE_PC)["views"][-1], "Nothing was changed.")
 
 
 @pytest.mark.parametrize("before, keeps", [
@@ -333,7 +336,7 @@ def test_a_key_that_the_disk_refuses_is_kept_until_it_is_saved(root, github, pag
         state = one.made(CODE, "acme")
         assert (state["state"], state["is_saved"], state["why"]) == ("unsaved", False, "No space left on device")
         assert [getattr(one, step)()["state"] for step in ("look", "keep", "open", "look")] == ["unsaved"] * 4
-        assert not (root / "state").exists() and not one.window.is_done
+        assert not (root / "state").exists() and not one.window.is_done and "PRIVATE KEY" not in repr(one.window._new)
     github.code = "another-made-up-code"  # a further App costs this one nothing
     for step, comes_to in ((lambda: one.go("acme"), "closed"), (lambda: one.made(github.code, "acme"), "not_made")):
         waits = step()

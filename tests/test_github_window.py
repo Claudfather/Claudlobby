@@ -279,10 +279,14 @@ def test_what_goes_wrong_after_the_save_does_not_undo_it(crew, page, monkeypatch
     assert (state["state"], state["is_saved"]) == ("failed", True) and len(_copies(crew)) == 1
 
 
-def test_openssl_that_cannot_run_costs_no_key(crew, github, page, monkeypatch):  # noqa: F811
-    monkeypatch.setattr("claudlobby.key_checks._SEARCH_PATH", "/nowhere")
+@pytest.mark.parametrize("case, says", [("no openssl", "openssl is not"), ("an odd answer", "a form that it doesn't use")])
+def test_what_keeps_an_app_from_being_looked_at_costs_no_key(crew, github, page, monkeypatch, case, says):  # noqa: F811
+    if case == "no openssl":
+        monkeypatch.setattr("claudlobby.key_checks._SEARCH_PATH", "/nowhere")
+    else:
+        github.app["slug"] = "two words"
     state = page().made(CODE, "acme")
-    assert (state["state"], state["is_saved"], state["app"]) == ("waits", True, None) and "openssl is not" in state["why"]
+    assert (state["state"], state["is_saved"], state["app"]) == ("waits", True, None) and says in state["why"]
     assert len(_copies(crew)) == 1
 
 
