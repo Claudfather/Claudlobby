@@ -6699,11 +6699,14 @@ def test_a_look_speaks_only_for_the_run_that_it_was_made_of(tmp_path, monkeypatc
         record["consumers"]["sample.timer"].pop("stop")
     def another_phase(record):
         record["phase"] = record["runner_progress"]["phase"] = "restore"
+        record["runner_progress"].pop("wait")
     def another_entry(record):
         record["runner_progress"]["entry_seq"] += 1
     def ended(record):
         record["job_dispatch"]["state"] = "finished"
-        record["job_outcome"] = {"attempt": record["job_dispatch"]["attempt"], "at": 144, "result": "succeeded"}
+        record["runner_progress"].pop("wait")
+        record["job_outcome"] = record["runner_progress"]["outcome"] = {
+            "attempt": record["job_dispatch"]["attempt"], "at": 144, "result": "finished"}
     record = _progress_record()
     monkeypatch.setattr(updater, "_point", lambda: dict(at=145, monotonic=55))
     monkeypatch.setattr(updater, "_observe_progress", lambda *_: dict(

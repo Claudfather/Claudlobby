@@ -274,8 +274,8 @@ preparation, sends a message or attempts recovery.
   An earlier error is historical. **Resolving** means a live worker has
   recorded an error or outcome and may still be exiting.
 - **Unknown** includes an old coordinator without runner entry evidence,
-  a record that went on to another attempt, entry or phase during the
-  look or whose job has ended, unavailable retained support and
+  a record that went on to another attempt, entry or phase, or whose job
+  ended, during the look, unavailable retained support and
   inconclusive native state. A replacement worker can use the same job name. Live entries
   require matching process start and native membership evidence.
   Recheck the original request and inspect local `status --full`
