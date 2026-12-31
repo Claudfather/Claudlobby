@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from claudlobby import config_install as install, config_staging, connector_conversion as conversion, git_update as updater
+from claudlobby import github_computer
 from claudlobby import update_operation
 from claudlobby.active_config import publish_current_config, snapshot_from_plan
 from claudlobby.commands import connector_keys
@@ -706,6 +707,24 @@ def test_an_update_rewrites_the_file_and_says_where_the_old_one_is(monkeypatch, 
     case.later = case.add_target("The next one")
     assert _update(case, monkeypatch, capsys)[0] == 0 and updater._head(case.installation) == case.later
     assert updater._settings_files(read_update(case.installation)) is None
+
+
+def test_a_rule_that_the_version_brings_for_every_bot_is_no_question(monkeypatch, capsys):
+    """It is the version's own, and no person could judge it. The one list changes nothing for a bot beside it."""
+    case, path, before = _on_a_computer(monkeypatch, "integrations: [linear]")
+    asked, bots, known = _asks(monkeypatch, "no"), case.root / "local/web-app/runtime/bots", github_computer.deny_rules
+
+    def refused():
+        return [set(json.loads(one.read_text())["permissions"]["deny"]) for one in bots.glob("*/.claude/settings.local.json")]
+
+    monkeypatch.setattr(github_computer, "deny_rules", lambda root: (*known(root), "Bash(first)"))
+    case.later = case.add_target("With a rule")
+    assert not any("Bash(first)" in one for one in refused())
+    assert _update(case, monkeypatch, capsys)[0] == 0 and path.read_bytes() == before
+    assert refused() and all("Bash(first)" in one for one in refused())
+    monkeypatch.setattr(github_computer, "deny_rules", lambda root: (*known(root), "Bash(second)"))
+    assert _apply_to(case, case.add_target("With another"))["phase"] == "done" and path.read_bytes() != before
+    assert all("Bash(second)" in one and "Bash(first)" not in one for one in refused()) and asked.asked == 0
 
 
 def test_a_file_saved_while_the_bots_go_down_is_an_edit_that_waits(monkeypatch):
