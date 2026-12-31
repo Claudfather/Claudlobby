@@ -68,7 +68,7 @@ When publication succeeds but restoration is incomplete, exit 6 can include `com
 
 <a id="notes-an-update-ends"></a>**A bot with a [note to be left alone](key-commands.md#leave-a-bot-alone-for-now) is restarted too if it runs,** and that ends its note. A bot whose session is gone stays down and keeps its note. `update` and `host update apply` name each such note once, when they begin and before any bot is stopped: the bot, until when, who set it and why. Ctrl-C still ends the preparation then. The line asks nothing and holds nothing up. After five notes it only says how many more there are; `claudlobby --fleet TEAM fleet status` shows every note of a team. A note that is set after the line isn't named, an update that goes on after it stopped doesn't repeat the line, and `config apply` ends a note without naming it.
 
-<a id="apply-stays-until-the-end"></a>**At a terminal, `apply` and `continue` stay until the update has ended.** While the update is being prepared, the command itself does the work and every bot still runs. Then it hands over to the updater's own job and says so: `The update to VERSION has been started, as a job of its own. Closing this terminal or Ctrl-C only ends the watching.` From there on, one line shows what the update does, such as `Waiting for acme/ada to finish its turn, 3 minutes so far.` or `Starting: 7 of 18 bots, 40 of 62 jobs and services.` At the end it says how the update went:
+<a id="apply-stays-until-the-end"></a>**At a terminal, `apply` and `continue` stay until the update has ended.** While the update is being prepared, the command itself does the work and every bot still runs. Then it hands over to the updater's own job and says so: `The update to VERSION has been started, as a job of its own. Closing this terminal or Ctrl-C only ends the watching.` From there on, one line shows what the update does, such as `Waiting for acme/ada to finish its turn, 3 minutes so far.` or `Starting: 7 of 18 bots, 40 of 62 jobs and services.` The bots in it are those that ran when the update began. Before the first stop it says `Checking everything once more before anything stops.` At the end it says how the update went:
 
 | Exit status | What it says at the end |
 |---|---|
@@ -291,7 +291,8 @@ of at most 32 KiB. `request_id`, `attempt`, `entry_seq` and `phase` identify
 the work. `worker` reports the verified native state. `automatic` is true
 only for a live entered worker within the applicable limit. `wait` identifies
 the current blocker. `units` breaks completions into bots and other units,
-excluding failed restores. `schedules.success_after_restore` stays null
+excluding failed restores. Its `running_done` and `running_total` count only the
+bots that ran when the update began, and `begun` says whether a stop has begun. `schedules.success_after_restore` stays null
 because some schedules have no work signal. `record_written_at` is separate from
 `last_progress_at`, `since_unit_s` and `stage_inactive_s`. `since_unit_s` counts
 from the last unit done, or in a restore tried without success, which `units`

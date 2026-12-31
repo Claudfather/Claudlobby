@@ -101,6 +101,29 @@ def test_one_plain_line_says_what_the_update_does_now(record, worker, said):
     assert updater._live_words(frame) == said
 
 
+def test_nothing_is_said_to_stop_before_the_first_stop_begins():
+    record = _at("quiesce")
+    assert updater._live_words(_frame(record)) == "Checking everything once more before anything stops."
+    # Its stop has begun, and nothing is down yet.
+    record["consumers"]["sample.timer"]["stop"] = "pending"
+    assert updater._live_words(_frame(record)) == "Stopping: 0 of 1 bots, 0 of 2 jobs and services."
+
+
+def test_a_bot_that_was_down_is_neither_stopped_nor_started():
+    for disposition in ("stopped", "uninstalled"):
+        stopping = _at("quiesce", "sample.timer", field="stop")
+        starting = _at("restore", "lead.service", "sample.service", field="restore")
+        for record, said in ((stopping, "Stopping: 1 of 2 jobs and services."),
+                             (starting, "Starting: 1 of 2 jobs and services.")):
+            record["consumers"]["lead.service"]["intent"]["disposition"] = disposition
+            frame = _frame(record)
+            assert updater._live_words(frame) == said
+            # Its units still have to be put back, and the browser is told of every one.
+            assert (frame["units"]["bots_total"], frame["units"]["total"]) == (1, 3)
+            assert set(updater._browser_status_v2(record, frame)["progress"]["units"]) == {
+                "done", "total", "bots_done", "bots_total", "other_done", "other_total"}
+
+
 def test_a_long_wait_names_its_minutes_and_where_to_read_more():
     frame = _frame(_progress_record(), second=115 + 750)
     assert frame["sustained"]

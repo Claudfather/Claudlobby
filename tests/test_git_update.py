@@ -5731,6 +5731,7 @@ def _progress_record():
         rows[name] = {"intent": {"target": name, "manager": "Linux",
                       "installed": [{"path": "/native/" + name}], "scheduled": name == "sample.service",
                       "restore_native": "enabled loaded active", "declaration": {"fleet": "studio", "bot": "lead"},
+                      "disposition": "running" if bot else "resident",
                       "bot_binding": ["/private/lead", "lead", "/private"] if bot else None}}
         if not bot:
             rows[name]["stop"] = "done"
@@ -5881,7 +5882,8 @@ def test_progress_only_reports_a_current_proved_wait():
     frame = _frame(record)
     assert (frame["state"], frame["worker"], frame["automatic"], frame["next"]) == ("waiting", "running", True, "wait")
     assert frame["wait"] == {"reason": "native_idle", "seconds": 30, "limit_s": 900, "fleet": "studio", "bot": "lead"}
-    assert frame["units"] == {"done": 2, "total": 3, "bots_done": 0, "bots_total": 1, "other_done": 2, "other_total": 2}
+    assert frame["units"] == {"done": 2, "total": 3, "bots_done": 0, "bots_total": 1, "running_done": 0,
+                              "running_total": 1, "begun": True, "other_done": 2, "other_total": 2}
     assert frame["schedules"] == {"held": 1, "restored": 0, "success_after_restore": None}
     assert frame["prior_error"] and frame["since_unit_s"] is None
     assert "studio/lead" in updater._progress_text(frame)
@@ -6608,6 +6610,48 @@ def test_progress_read_checks_native_binding_deadline_and_record_again(update, m
         jobs.observe_update_job = lambda *_a, **_kw: {"target": job.target, "state": next(states)}
         assert read()["state"] == "unknown"
         assert read()["state"] == "interrupted"
+        # An updater writes after each unit. A look that takes as long counts all the same, with what stands there by
+        # then, and only for the same update, attempt and process.
+        def meanwhile(change, state="running"):
+            def observe(*_a, **_kw):
+                current = store.load()
+                change(current)
+                store.save(current)
+                return {"target": job.target, "state": state}
+            jobs.observe_update_job = observe
+        def one_less(current):
+            next(row for row in current["consumers"].values() if row.get("stop") == "done").pop("stop")
+        saved = store.load()
+        def look(change, state="running"):
+            store.save(deepcopy(saved))
+            meanwhile(change, state)
+            return read()
+        frame = look(one_less)
+        assert (frame["state"], frame["worker"], frame["units"]["done"]) == ("running", "running", 1)
+        with monkeypatch.context() as patch:
+            # It writes once more, after the look at its process.
+            view, writes = updater.progress_view, [one_less]
+            def viewed(record, *args, **kwargs):
+                if writes:
+                    current = store.load()
+                    writes.pop()(current)
+                    store.save(current)
+                return view(record, *args, **kwargs)
+            patch.setattr(updater, "progress_view", viewed)
+            frame = look(lambda _current: None)
+            assert (frame["state"], frame["units"]["done"], writes) == ("running", 1, [])
+        def another_attempt(current):
+            current["job_dispatch"]["attempt"] += 1
+            current["runner_progress"]["attempt"] += 1
+        for change in (another_attempt, lambda current: current["runner_progress"].update(pid=os.getpid() + 1),
+                       lambda current: current["runner_progress"].update(birth="another process")):
+            frame = look(change)
+            assert (frame["state"], frame["worker"], frame["next"]) == ("unknown", "unknown", "inspect")
+        with pytest.raises(updater.NotContinuable):
+            look(lambda current: current.update(request_id="00000000-0000-4000-8000-000000000099"))
+        # One that ended has written its last word: a record that still changes proves nothing.
+        assert look(one_less, "inactive")["state"] == "unknown"
+        store.save(deepcopy(saved))
         def reenter(*_a, **_kw):
             current = store.load()
             updater._begin_progress(current, entering=True)
