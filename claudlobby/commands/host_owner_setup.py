@@ -1915,10 +1915,13 @@ def _answer_run(paths, store, package, state, answer, *, consent, ssh, checked=N
     asked a yes) and ``busy``. A yes shows one card, built only from this computer's records
     (``plane/team_answer.py``); on its yes the answer is recorded under the team's name and the lead is
     told. Beside a merge's card, while it is open and if the page asked for them (``pictures``), go the pictures of its
-    page (``page_picture.beside``); they decide nothing, and the answer never waits for them. A "Not yet" shows no card and records a decline. The run never does the approved work, and
-    reads or writes no standing grant. ``checked`` is the admission's operator check, if it made one."""
+    page (``page_picture.beside``); they decide nothing, no answer waits for them, and they end with the card.
+    A no on that card that names the person as a yes does is recorded as a "Not yet"; without the name
+    the card is only closed (``declined``) and the request still waits. A "Not yet" asked for from the start shows
+    no card and records a decline. The run never does the approved work, and reads or writes no standing grant.
+    ``checked`` is the admission's operator check, if it made one."""
     from .operator_check import operator_checked
-    from .owner_stdio import StdioRefused
+    from .owner_stdio import Declined, StdioRefused
     from .. import page_picture
     from ..plane import team_answer
     from ..plane.owner_setup import _linux
@@ -1935,6 +1938,8 @@ def _answer_run(paths, store, package, state, answer, *, consent, ssh, checked=N
             beside = page_picture.beside(paths.root, *plan.merges) if plan.merges is not None and "pictures" in answer else None
             try:
                 alias = consent.approve("answer_request", plan.card, expires_at=plan.expires_at, beside=beside)
+            except Declined as no:
+                alias, plan = no.alias, plan.no()
             finally:
                 if beside is not None:
                     beside.close()

@@ -32,7 +32,8 @@
     "form": "^human:[a-z][a-z0-9]*(?:-[a-z0-9]+)*$",
     "nameLength": [2, 40],
     "decisionKeys": ["actor_alias", "approve", "digest", "proposal_id", "type"],
-    "declineAlias": null
+    "declineAlias": null,
+    "namedNo": ["answer_request"]
   },
   "result": {
     "state": "answered",

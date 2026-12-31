@@ -1090,7 +1090,7 @@ def ran(samples, file, case, asked, seen, run):
 
 
 class Guide(OwnerStdio):
-    """The computer guide's real channel, with a page at the other end that asks for ``intent`` and says yes.
+    """The computer guide's real channel, with a page at the other end that asks for ``intent`` and says yes (or no: ``yes``).
 
     ``frames`` is every line of it in order, by who sent it. ``presses`` are what the person does next, in order: the
     state each waits for, and the line it sends or what happens then instead.
@@ -1100,6 +1100,7 @@ class Guide(OwnerStdio):
         (incoming, self._page), (heard, outgoing) = os.pipe(), os.pipe()
         super().__init__(incoming, outgoing)
         self._heard, self._intent, self.frames, self.presses = os.fdopen(heard), intent, [], []
+        self.yes = True
 
     def emit(self, kind, **body):
         super().emit(kind, **body)
@@ -1109,7 +1110,7 @@ class Guide(OwnerStdio):
             says = {"type": "start", "profile": frame["profile"], "expected_uid": 1000, "source_revision": "a" * 40,
                     "binding_sha256": None, "finish_setup": None, "update_record": None, **self._intent}
         elif kind == "proposal":
-            says = {"type": "decide", "proposal_id": frame["proposal_id"], "digest": frame["digest"], "approve": True,
+            says = {"type": "decide", "proposal_id": frame["proposal_id"], "digest": frame["digest"], "approve": self.yes,
                     **({"actor_alias": frame["proposal"]["scope"]["alias"]} if "alias" in frame["proposal"]["scope"] else {}),
                     **({"now": frame["proposal"]["scope"]["now"]} if frame["proposal"]["action"] == "stop_team" else {})}
         elif self.presses and frame.get("state") == self.presses[0][0]:
@@ -1132,12 +1133,12 @@ class Guide(OwnerStdio):
 
 
 class Looks(Guide):
-    """The same page, whose person looks at all that comes beside the card and then says no to it."""
+    """The same page, whose person looks at all that comes beside the card and then closes it without an answer."""
     _later = None
 
     def _say(self, says):
         if says["type"] == "decide":
-            self._later = {**says, "approve": False}
+            self._later = {**says, "approve": False, "actor_alias": None}
         else:
             super()._say(says)
 
@@ -1745,15 +1746,21 @@ def answers(moment, setup_authority, profile, estate, tmp_path, monkeypatch):  #
     run("not-yet", spend.permission_id, "decline")
     run("answered-already", spend.permission_id)
     run("no-such-request", "perm_" + "0" * 32)
-    old = records.ask(records.task("Remove last year's photos"), "delete", "the folder photos/last-year", "Only that folder")
-    channel = Guide(answer={"permission_id": old.permission_id, "decision": "approve"})
-    with monkeypatch.context() as clock:
-        clock.setattr(owner_stdio, "time", SimpleNamespace(time=lambda: float(NOW), monotonic=time.monotonic))
-        channel.hello()
-        asked = channel.start(computer=True)["answer"]
-        channel.emit("result", **answered(asked, StdioGuideConsent(channel)))  # as owner_stdio.dispatch sends it
-    channel.close()
-    samples.add("runs/answer", "every-frame-of-a-yes", request={"answer": asked}, frames=channel.frames)
+
+    def whole(case, asks, yes):
+        channel = Guide(answer={"permission_id": asks.permission_id, "decision": "approve"})
+        channel.yes = yes
+        with monkeypatch.context() as clock:
+            clock.setattr(owner_stdio, "time", SimpleNamespace(time=lambda: float(NOW), monotonic=time.monotonic))
+            channel.hello()
+            asked = channel.start(computer=True)["answer"]
+            channel.emit("result", **answered(asked, StdioGuideConsent(channel)))  # as owner_stdio.dispatch sends it
+        channel.close()
+        samples.add("runs/answer", case, request={"answer": asked}, frames=channel.frames)
+
+    whole("every-frame-of-a-yes", records.ask(records.task("Remove last year's photos"), "delete", "the folder photos/last-year",
+                                              "Only that folder"), True)
+    whole("every-frame-of-a-no", records.ask(records.task("Order new stickers"), "spend", "40 USD, once", "Once"), False)
     return samples
 
 
@@ -1893,6 +1900,8 @@ def updates(local_install_source, tmp_path):  # noqa: F811
         closed_version=1, **pair)
     run("check", "an-update-closed-itself", tmp_path, home, "update-status", compare_revision=later, closed_version=1)
     run("update", "that-one-was-closed", tmp_path, home, "update-continue", request_id=gone, closed_version=1)
+    kept.write_text(json.dumps({**note, "needs_yes": True}))
+    run("check", "an-update-needs-a-yes", tmp_path, home, "update-status", compare_revision=later, closed_version=1)
     return samples
 
 

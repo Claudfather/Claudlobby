@@ -965,6 +965,10 @@ class FakePlan:
         self.expires_at = 4102444800.0
         self.stood = 0
 
+    def no(self):
+        self.said_no = FakePlan("decline", self.alias)
+        return self.said_no
+
     def stands(self):
         self.stood += 1
 
@@ -1000,9 +1004,10 @@ def test_a_yes_shows_one_card_checks_it_again_and_records_the_answer(started, mo
     assert calls == [("plan", PERMISSION, "approve"), ("answer", "approve")] and plan.stood == 1
 
 
-@pytest.mark.parametrize("decline", [False, True])
-def test_a_merges_pictures_stand_beside_its_card_and_end_with_its_answer(started, monkeypatch, decline):
+@pytest.mark.parametrize("ending", ["a yes", "a no with the name", "declined", "expired"])
+def test_a_merges_pictures_stand_beside_its_card_and_end_with_it(started, monkeypatch, ending):
     from claudlobby import page_picture
+    from claudlobby.commands.owner_stdio import Declined
     made, calls = [], []
 
     class Beside:
@@ -1015,15 +1020,46 @@ def test_a_merges_pictures_stand_beside_its_card_and_end_with_its_answer(started
     monkeypatch.setattr(page_picture, "Beside", Beside)
     plan = FakePlan("approve", merges=("a-repository", "c" * 40))
     _answering(monkeypatch, plan, calls)
-    channel = Channel(answer="human:ada-lovelace", decline=decline)
+
+    def ended():
+        assert not channel.beside.is_closed
+        if ending != "a yes":
+            raise Declined("human:ada-lovelace") if ending == "a no with the name" else StdioRefused(ending)
+    channel = Channel(answer="human:ada-lovelace", during=ended)
     intent = {"permission_id": PERMISSION, "decision": "approve", "pictures": True}
-    if decline:
-        with pytest.raises(StdioRefused, match="declined"):
+    if ending in ("declined", "expired"):
+        with pytest.raises(StdioRefused, match=ending):
             _answer_run(started, intent, channel)
     else:
-        assert _answer_run(started, intent, channel)["state"] == "answered"
+        assert _answer_run(started, intent, channel)["decision"] == ("approve" if ending == "a yes" else "decline")
     assert made == [(started.computer.paths().root, "a-repository", "c" * 40)]
     assert channel.scopes == [plan.card] and isinstance(channel.beside, Beside) and channel.beside.is_closed
+
+
+def test_a_no_while_a_picture_is_being_taken_is_recorded_and_ends_the_taking(started, monkeypatch):
+    from contextlib import nullcontext
+    from claudlobby import page_picture
+    taking, stopped = threading.Event(), threading.Event()
+
+    def choose(_repository, _commit, _base, over):
+        taking.set()
+        if over.wait(30):
+            stopped.set()
+        raise page_picture.NoPicture("failed")
+    monkeypatch.setattr(page_picture, "_turn", lambda *_: nullcontext())
+    monkeypatch.setattr(page_picture, "choose", choose)
+
+    def says_no():
+        from claudlobby.commands.owner_stdio import Declined
+        assert taking.wait(5) and not stopped.is_set()
+        raise Declined("human:ada-lovelace")
+    calls, channel = [], Channel(during=says_no)
+    _answering(monkeypatch, FakePlan("approve", merges=("a-repository", "c" * 40)), calls)
+    data = _answer_run(started, {"permission_id": PERMISSION, "decision": "approve", "pictures": True}, channel)
+    assert data == {"state": "answered", "decision": "decline", "notified": True}
+    assert calls == [("plan", PERMISSION, "approve"), ("answer", "decline")]
+    assert stopped.wait(5), "nothing more is taken for a card that is gone"
+    assert channel.beside.next() == {"commit": "c" * 40, "none": "taking"}
 
 
 def test_a_page_that_asks_for_no_pictures_gets_none(started, monkeypatch):
@@ -1054,6 +1090,39 @@ def test_no_yes_records_nothing(started, monkeypatch, ending):
     with pytest.raises(StdioRefused) as refused:
         _answer_run(started, {"permission_id": PERMISSION, "decision": "approve"}, Channel(during=ended))
     assert refused.value.code == ending and calls == [("plan", PERMISSION, "approve")]
+
+
+def _says_no(alias):
+    from claudlobby.commands.owner_stdio import Declined
+
+    def said():
+        raise Declined(alias)
+    return Channel(during=said)
+
+
+def test_a_no_to_the_open_card_is_recorded_as_a_not_yet_in_the_same_run(started, monkeypatch):
+    calls, plan = [], FakePlan("approve")
+    _answering(monkeypatch, plan, calls)
+    channel = _says_no("human:ada-lovelace")
+    data = _answer_run(started, {"permission_id": PERMISSION, "decision": "approve"}, channel)
+    assert data == {"state": "answered", "decision": "decline", "notified": True}
+    assert channel.cards == ["answer_request"] and calls == [("plan", PERMISSION, "approve"), ("answer", "decline")]
+    assert (plan.stood, plan.said_no.stood) == (0, 1), "looked at once more, as what it is now"
+
+
+def test_a_no_under_another_name_or_on_a_line_that_ends_records_nothing(started, monkeypatch):
+    calls, asked = [], {"permission_id": PERMISSION, "decision": "approve"}
+    _answering(monkeypatch, FakePlan("approve"), calls)
+    with pytest.raises(StdioRefused, match="^invalid_request$"):
+        _answer_run(started, asked, _says_no("human:someone-else"))
+    channel = _says_no("human:ada-lovelace")
+
+    def ended():
+        raise StdioRefused("disconnected")
+    channel.check_cancel = lambda: ended() if channel.cards else None
+    with pytest.raises(StdioRefused, match="^disconnected$"):
+        _answer_run(started, asked, channel)
+    assert calls == [("plan", PERMISSION, "approve")] * 2
 
 
 def test_a_yes_under_another_name_records_nothing(started, monkeypatch):

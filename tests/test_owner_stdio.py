@@ -1851,6 +1851,8 @@ def test_stdio_todays_start_refuses_the_answer_key(pipes):
 @pytest.mark.parametrize("answer, expected", [
     ({"approve": True, "actor_alias": "human:ada-lovelace"}, "human:ada-lovelace"),
     ({"approve": False, "actor_alias": None}, "declined"),
+    ({"approve": False, "actor_alias": "human:ada-lovelace"}, "declined by human:ada-lovelace"),
+    ({"approve": False, "actor_alias": "ada-lovelace"}, "invalid_request"),
     ({"approve": True}, "invalid_request"),  # always marked: a yes without the name is no answer
     ({"approve": False}, "invalid_request"),
     ({"approve": True, "actor_alias": "ada-lovelace"}, "invalid_request"),  # the caller compares the start's own name
@@ -1877,7 +1879,30 @@ def test_stdio_the_answer_card_is_marked_like_the_finish_card(pipes, answer, exp
     if expected.startswith("human:"):
         assert outcome[0] == expected
     else:
-        assert isinstance(outcome[0], StdioRefused) and outcome[0].code == expected
+        code, _, by = expected.partition(" by ")
+        assert isinstance(outcome[0], StdioRefused) and outcome[0].code == code and outcome[0].data == {}
+        assert getattr(outcome[0], "alias", "") == by, "only a no that names the person is one to record"
+        assert answer["approve"] or console.approved is None
+
+
+def test_stdio_a_no_that_names_the_person_is_any_other_no_on_the_other_cards(pipes):
+    from claudlobby.commands.owner_stdio import Declined, StdioRefused
+    console, session, _raw = _computer_console(pipes)
+    console.start(computer=True)
+    outcome = []
+
+    def proposal():
+        try:
+            outcome.append(console.approve("finish_team", {"alias": "human:ada-lovelace"}))
+        except StdioRefused as error:
+            outcome.append(error)
+    thread = threading.Thread(target=proposal)
+    thread.start()
+    pending = read_frame(pipes[3])
+    os.write(pipes[2], wire({"version": 1, "type": "decide", "seq": 2, "session_id": session, "approve": False,
+        "proposal_id": pending["proposal_id"], "digest": pending["digest"], "actor_alias": "human:ada-lovelace"}))
+    thread.join(2)
+    assert not thread.is_alive() and outcome[0].code == "declined" and not isinstance(outcome[0], Declined)
 
 
 class _Beside:
@@ -1897,17 +1922,23 @@ class _Beside:
         return self.bodies.pop(0) if self.bodies else None
 
 
-def _asked_beside(pipes, beside):
+def _asked_beside(pipes, beside, approve=True):
+    from claudlobby.commands.owner_stdio import Declined
     console, session, _raw = _computer_console(pipes, answer={"permission_id": PERMISSION, "decision": "approve"})
     console.start(computer=True)
     outcome = []
-    thread = threading.Thread(target=lambda: outcome.append(
-        console.approve("answer_request", {"permission_id": PERMISSION}, beside=beside)))
+
+    def asked():
+        try:
+            outcome.append(console.approve("answer_request", {"permission_id": PERMISSION}, beside=beside))
+        except Declined as no:
+            outcome.append(f"no from {no.alias}")
+    thread = threading.Thread(target=asked)
     thread.start()
     card = read_frame(pipes[3])
-    yes = wire({"version": 1, "type": "decide", "seq": 2, "session_id": session, "proposal_id": card["proposal_id"],
-                "digest": card["digest"], "approve": True, "actor_alias": "human:ada-lovelace"})
-    return console, thread, outcome, card, yes
+    says = wire({"version": 1, "type": "decide", "seq": 2, "session_id": session, "proposal_id": card["proposal_id"],
+                 "digest": card["digest"], "approve": approve, "actor_alias": "human:ada-lovelace"})
+    return console, thread, outcome, card, says
 
 
 def test_stdio_pictures_go_out_behind_the_open_card_and_are_no_part_of_it(pipes):
@@ -1924,12 +1955,13 @@ def test_stdio_pictures_go_out_behind_the_open_card_and_are_no_part_of_it(pipes)
     assert outcome == ["human:ada-lovelace"]
 
 
-def test_stdio_an_answer_never_waits_for_a_picture_that_nobody_reads(pipes):
-    console, thread, outcome, card, yes = _asked_beside(pipes, _Beside(*[{"data": "A" * 28000}] * 8))
+@pytest.mark.parametrize("approve, came", [(True, "human:ada-lovelace"), (False, "no from human:ada-lovelace")])
+def test_stdio_an_answer_never_waits_for_a_picture_that_nobody_reads(pipes, approve, came):
+    console, thread, outcome, card, says = _asked_beside(pipes, _Beside(*[{"data": "A" * 28000}] * 8), approve)
     time.sleep(0.3)  # the pipe is full by now: the line that has begun can't end
-    os.write(pipes[2], yes)
+    os.write(pipes[2], says)
     thread.join(2)
-    assert not thread.is_alive() and outcome == ["human:ada-lovelace"]
+    assert not thread.is_alive() and outcome == [came]
     said = []
     reader = threading.Thread(target=lambda: said.extend(iter(lambda: read_frame(pipes[3]), None)), daemon=True)
     reader.start()

@@ -294,6 +294,9 @@ that asked is sent a notice. That name belongs to the person who started the
 team: it stays theirs when they pair or link the computer again, and counts for
 nobody else. Another person who takes over the computer sees the team's requests and
 can't answer them yet (`no_team`).
+A no on the open card that carries that name is recorded as a decline in the same
+run, also when the branch, its review or the task moved meanwhile; without the name
+the card is only closed (`declined`).
 A page that can show pictures says so in the start of an `approve`: `"pictures": true` in
 `answer`, never `false`. Only then, behind the card of a change (`kind: "merge"`), the same
 run sends `picture` frames, since a page that doesn't know them ends its run at the first.
@@ -307,7 +310,7 @@ look different to a person later. It is no part of the card, the recorded answer
 checks, no answer waits for it, and it ends with the answer. One is taken at a time: a
 second card gets its own after the first. The frames have 640 KiB of their own beside what
 the run itself may say.
-A decline shows no card and is recorded the same way. Repeating an answer this
+A decline asked for from the start shows no card and is recorded the same way. Repeating an answer this
 computer already recorded shows no card: it answers `answered` again and resends an unconfirmed notice. The result is
 `state: "answered"` with `decision` and `notified`. The run never does the
 approved work, and neither reads nor writes a standing grant.

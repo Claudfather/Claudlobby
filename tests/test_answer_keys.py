@@ -63,7 +63,11 @@ def test_the_alias_echo(team):
     echo = FIXTURE["alias_echo"]
     assert set(echo["cards"]) <= owner_stdio._ACTIONS
     assert set(echo["decisionKeys"]) == owner_stdio._FIELDS["decide"] | {"actor_alias", "type"}
-    assert echo["declineAlias"] is None
+    assert echo["declineAlias"] is None  # the card is closed, and nothing is recorded
+    # A no that names the person as a yes does is recorded there and then, on this one card.
+    assert echo["namedNo"] == [FIXTURE["card"]["action"]]
+    task, commit, merge = _merge_request(team, "APPROVE {commit}")
+    assert team.plan(merge).no().decision == FIXTURE["card"]["decisionWithoutCard"]
     # The shared form and length against core's own rule (sender_alias_refusal's form check): they agree.
     form, (low, high) = re.compile(echo["form"]), echo["nameLength"]
     import itertools
