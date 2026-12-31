@@ -461,14 +461,19 @@ def _named_tested(installation, remote):
     return text if not named.returncode and _COMMIT.fullmatch(text) else ""
 
 
+def _own_commits(installation, span):
+    """A line's own commits, newest first: its first parents. A commit that a merge brought in was never tested."""
+    return _git(installation, "rev-list", "--first-parent", span).stdout.decode().split()
+
+
 def _newest_tested(installation, before, ref, tip, named):
     """The version an update without a commit takes, said on the terminal: the named one when it is newer than
-    ``before`` and one of the prepared ref's own commits (its first parents; a commit that a merge brought in was
-    never tested). Otherwise ``before``: the update then takes in the edited settings only."""
+    ``before`` and one of the followed ref's own commits. Otherwise ``before``: the update then takes in the edited
+    settings only."""
     def contains(older, newer):
         return not _git(installation, "merge-base", "--is-ancestor", older, newer, check=False).returncode
 
-    newer = _git(installation, "rev-list", "--first-parent", f"{before}..{tip}").stdout.decode().split()
+    newer = _own_commits(installation, f"{before}..{tip}")
     if named in newer and contains(before, named):
         date = _git(installation, "log", "-1", "--format=%cs", named).stdout.decode().strip()
         waiting = newer.index(named)
@@ -484,8 +489,7 @@ def _newest_tested(installation, before, ref, tip, named):
     elif contains(named, before):
         why = "Your version is newer than the last one that passed every test."
     else:
-        why = (f"The version named as tested, {named}, is not on the main line of {ref}, which this installation was "
-               "prepared with.")
+        why = f"The version named as tested, {named}, is not on the main line of {ref}, which this installation follows."
     _say(f"{why} Your version stays {before}.")
     return before
 
@@ -526,26 +530,28 @@ def _fetch_prepared_target(installation, target, *, tested_only=False):
     if tested_only and not own:
         raise UpdateError("custom source requires host update apply with a reviewed full commit")
     named = _named_tested(installation, remote) if own else None
-    # An official installation may already have advanced by a reviewed commit
-    # beyond its immutable bootstrap revision. Only the explicit software
-    # command selects the tested line. Never reinterpret a branch or custom ref.
-    advanced = tested_only and ref == receipt["revision"] and before != ref
-    _git(installation, *_FETCH, remote, "refs/heads/main" if advanced else target or ref)
+    # A full commit says where an installation of Claudlobby's own repository began, not where it ends: it follows
+    # main, where that commit is one of main's own. Never reinterpret another commit, a tag, a branch or another source.
+    fixed = own and ref == receipt["revision"]
+    line = "refs/heads/main" if fixed else ref
+    _git(installation, *_FETCH, remote, target or line)
     resolved = _git(installation, "rev-parse", "--verify", "FETCH_HEAD^{commit}").stdout.decode().strip()
     if not _COMMIT.fullmatch(resolved) or (target is not None and resolved != target):
         raise UpdateError("trusted remote did not resolve the exact full update commit")
     if _head(installation) != before:
         raise UpdateError("managed checkout changed while fetching; no update was prepared")
+    if fixed and ref not in _own_commits(installation, resolved):
+        resolved = line = ref
     if tested_only:
         # Never turn an unreadable marker or a merged side branch into a successful no-op.
         if not named:
             raise UpdateError("tested version unavailable")
-        history = _git(installation, "rev-list", "--first-parent", resolved).stdout.decode().splitlines()
-        if named not in history or before not in history or (advanced and ref not in history):
+        history = _own_commits(installation, resolved)
+        if named not in history or before not in history:
             raise UpdateError("tested version or installation outside the prepared main line")
         return named if history.index(named) < history.index(before) else before
     if own:
-        return _newest_tested(installation, before, ref, resolved, named)
+        return _newest_tested(installation, before, line, resolved, named)
     if target is None:
         _say(f"Taking {resolved}, the newest version of this source. The source has no test results, so this version "
              "was not checked.")
