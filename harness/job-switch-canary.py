@@ -11,8 +11,12 @@ itself is a command that writes one line. No team is installed, and no bot, Clau
               and no timer, service, link or file is left
     on, off   once more, without a cut, and with a job whose last run failed
 
-On Linux, seven things more that only a real systemd can show:
+On Linux, nine things more that only a real systemd can show:
 
+    the timers of four jobs, and then the jobs, are turned on, stopped and brought back in one go, as an update does it:
+    no unit needs a turn of its own, no job runs in between, and no mask or hold is left
+    two daily jobs with Persistent=true whose time passed while an update had them down do not run at once as they come
+    back in one go
     a job whose files were deleted by hand while the link that enabled it stayed: turning it on is refused with the
     link's name, systemd lists the job until the link is gone and a daemon-reload is done, and then it can be turned on
     a daily job with Persistent=true that is turned on again does not run at once for a time that passed
@@ -125,9 +129,9 @@ class Computer:
                 "supervision": {"manager": platform.system(), "domain": self.domain, "directory": str(self.directory)},
                 "units": job_units(files, destination=self.units, scope="fleet", fleet=TEAM)}
 
-    def update(self, before, now, together=False):
+    def update(self, before, now, together=False, in_one_go=False):
         """Prepare an update that takes the jobs' switch from `before` to `now`, and stop the jobs: one unit after the
-        other, or `together` as an update stops its bots."""
+        other, `together` as an update stops its bots, or `in_one_go` as it stops its timers and their jobs."""
         old, new = self._snapshot(before), self._snapshot(now)
         blobs = {unit["sha256"]: Path(unit["source"]).read_bytes() for unit in new["units"]}
         rendered = SimpleNamespace(
@@ -138,10 +142,16 @@ class Computer:
         request = f"{self.updates:064x}"
         rows = services.bind_native_parking(services.freeze_service_intent(
             old, self.adapter, self.directory, candidate_snapshot=new, rendered=rendered), request)
-        assert rows and all(row.get("switch") == ("on" if now else "off") for row in rows), rows
+        switched = None if before == now else "on" if now else "off"
+        assert rows and all(row.get("switch") == switched for row in rows), rows
         self.store.save({"request_id": request, "phase": "restore", "quiet": {}, "scope": services.consumer_scope(rows),
                          "consumers": {row["target"]: {"intent": row} for row in rows}})
         keys = sorted(self.store.record["consumers"], key=lambda key: key.endswith(".service"))  # a timer goes first
+        if in_one_go:
+            for kind in (".timer", ".service"):
+                alone = services.quiesce_together(self.store, [key for key in keys if key.endswith(kind)], self.adapter)
+                assert not alone, ("these need a turn of their own", alone, user("show", "--property=Id,LoadState,ActiveState", *keys))
+            return
         if together:
             for kind in (".timer", ".service"):
                 operation._stop_together(self.store, [key for key in keys if key.endswith(kind)], self.adapter)
@@ -151,7 +161,7 @@ class Computer:
 
     def finish(self):
         """Carry the switch out, or go on with it, as `host update continue` does."""
-        off = any(item["intent"]["switch"] == "off" for item in self.store.record["consumers"].values())
+        off = any(item["intent"].get("switch") == "off" for item in self.store.record["consumers"].values())
         # Off, the timers go first; on, the services.
         for key in sorted(self.store.record["consumers"], key=lambda key: key.endswith(".timer"), reverse=off):
             if self.store.record["consumers"][key].get("restore") != "done":
@@ -210,6 +220,64 @@ class Computer:
         seen = self.runs()
         time.sleep(45)  # two of the job's turns or more: systemd may take 20 seconds for one
         assert self.runs() == seen, "a job that is off still runs"
+
+
+def _back_in_one_go(computer):
+    """The jobs' services, then their timers. The seconds it took, and how often the jobs had run by then."""
+    run, began = Path(os.environ["XDG_RUNTIME_DIR"]), time.monotonic()
+    for turn in ([f"{stem}.{kind}" for stem in computer.stems] for kind in ("service", "timer")):
+        services.restore_together(computer.store, turn, computer.adapter, computer.config)
+        back = {key: computer.store.record["consumers"][key].get("restore") for key in turn}
+        assert set(back.values()) == {"done"}, (
+            "some need a turn of their own", back, user("show", "--property=Id,LoadState,ActiveState", *turn))
+    took, ran = time.monotonic() - began, computer.runs()
+    computer.finish()
+    left = [path for stem in computer.stems for folder in ("systemd/user", "claudlobby-update-held-start")
+            for path in (run / folder).rglob(f"{stem}.*")]
+    assert left == [], left
+    return took, ran
+
+
+def check_in_one_go(computer):
+    """As an update takes a computer's timers and their jobs down and brings them back (update_operation.py)."""
+    computer.update(False, True, in_one_go=True)
+    _back_in_one_go(computer)
+    computer.assert_runs()
+    step("the timers of four jobs, and the jobs, turned on in one go")
+    began = time.monotonic()
+    computer.update(True, True, in_one_go=True)
+    down = time.monotonic() - began
+    units = [f"{stem}.{kind}" for kind in ("timer", "service") for stem in computer.stems]
+    states = user("show", "--property=LoadState,ActiveState", "--value", *units).split()
+    assert states == ["masked", "inactive"] * 8, states
+    computer.assert_quiet()
+    before = computer.runs()
+    up, ran = _back_in_one_go(computer)
+    assert ran == before, "a job ran before the timers were back"
+    computer.assert_runs()
+    step(f"they went down in one go in {down:.1f} s, what is installed read again included, and came back in {up:.1f} s")
+    switch(computer, False)
+    computer.assert_gone()
+
+
+def check_missed_times_in_one_go(computer):
+    """Two daily jobs whose time passed while an update had them down. What an old stamp does without the hold is in
+    `check_missed_time`."""
+    long_ago = time.time() - 3 * 24 * 3600
+    computer.update(False, True, in_one_go=True)
+    _back_in_one_go(computer)
+    computer.update(True, True, in_one_go=True)
+    for stem in computer.stems:
+        stamp = Path.home() / ".local/share/systemd/timers" / f"stamp-{stem}.timer"
+        assert stamp.exists(), "systemd kept no stamp of the timer, so this check shows nothing"
+        os.utime(stamp, (long_ago, long_ago))
+    before = computer.runs()
+    _back_in_one_go(computer)
+    computer.assert_quiet()
+    assert computer.runs() == before, "a daily job ran as catch-up"
+    step("two daily jobs whose time passed while an update had them down did not run as they came back in one go")
+    switch(computer, False)
+    computer.assert_gone()
 
 
 def restart_service_manager():
@@ -471,9 +539,12 @@ def main():
         check_switch(computer)
         if LINUX:
             check_leftover_link(computer)
+            check_in_one_go(Computer(folder / "one-go", "one", {
+                "type": "interval", "seconds": 10, "startup": 1}, beside=("two", "three", "four")))
             hour = (time.localtime().tm_hour + 12) % 24
-            check_missed_time(Computer(folder / "daily", "daily", {
-                "type": "calendar", "expression": f"*-*-* {hour:02}:00:00"}, persistent=True))
+            daily = {"type": "calendar", "expression": f"*-*-* {hour:02}:00:00"}
+            check_missed_time(Computer(folder / "daily", "daily", daily, persistent=True))
+            check_missed_times_in_one_go(Computer(folder / "dailies", "morning", daily, beside=("evening",), persistent=True))
             check_stops_together(Computer(folder / "several", "first", {
                 "type": "interval", "seconds": 10, "startup": 1}, beside=("second", "third", "fourth")))
             check_starts_together(computer)
