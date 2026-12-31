@@ -5883,7 +5883,7 @@ def test_progress_only_reports_a_current_proved_wait():
     assert (frame["state"], frame["worker"], frame["automatic"], frame["next"]) == ("waiting", "running", True, "wait")
     assert frame["wait"] == {"reason": "native_idle", "seconds": 30, "limit_s": 900, "fleet": "studio", "bot": "lead"}
     assert frame["units"] == {"done": 2, "total": 3, "bots_done": 0, "bots_total": 1, "running_done": 0,
-                              "running_total": 1, "begun": True, "other_done": 2, "other_total": 2}
+                              "running_total": 1, "checking": False, "other_done": 2, "other_total": 2}
     assert frame["schedules"] == {"held": 1, "restored": 0, "success_after_restore": None}
     assert frame["prior_error"] and frame["since_unit_s"] is None
     assert "studio/lead" in updater._progress_text(frame)
@@ -6649,6 +6649,23 @@ def test_progress_read_checks_native_binding_deadline_and_record_again(update, m
             assert (frame["state"], frame["worker"], frame["next"]) == ("unknown", "unknown", "inspect")
         with pytest.raises(updater.NotContinuable):
             look(lambda current: current.update(request_id="00000000-0000-4000-8000-000000000099"))
+        with monkeypatch.context() as patch:
+            # A watch lives through a record that is written during every single look.
+            waits, shown = [], []
+            def there_and_back(current):
+                row = current["consumers"]["sample.timer"]
+                row.pop("stop") if row.get("stop") else row.update(stop="done")
+            def rests(seconds):
+                waits.append(seconds)
+                if len(waits) == 6:
+                    raise KeyboardInterrupt
+            store.save(deepcopy(saved))
+            meanwhile(there_and_back)
+            patch.setattr(updater, "time", SimpleNamespace(**{**vars(time), "sleep": rests}))
+            patch.setattr(updater, "print", lambda line, **_kw: shown.append(line), raising=False)
+            args = SimpleNamespace(expected_request=REQUEST, watch=True, json=True)
+            assert updater._follow_progress(installation, args) == 130
+            assert waits == [2] * 6 and [json.loads(line)["state"] for line in shown] == ["running"] * 6
         # One that ended has written its last word: a record that still changes proves nothing.
         assert look(one_less, "inactive")["state"] == "unknown"
         store.save(deepcopy(saved))

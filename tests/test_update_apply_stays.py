@@ -101,12 +101,14 @@ def test_one_plain_line_says_what_the_update_does_now(record, worker, said):
     assert updater._live_words(frame) == said
 
 
-def test_nothing_is_said_to_stop_before_the_first_stop_begins():
-    record = _at("quiesce")
+def test_an_update_that_checks_its_files_again_says_so_until_the_first_stop_begins():
+    record, stops = _at("quiesce"), "Stopping: 0 of 1 bots, 0 of 2 jobs and services."
+    assert updater._live_words(_frame(record)) == stops  # `host update apply` stops at once
+    record["update_intent"] = "settings"
     assert updater._live_words(_frame(record)) == "Checking everything once more before anything stops."
     # Its stop has begun, and nothing is down yet.
     record["consumers"]["sample.timer"]["stop"] = "pending"
-    assert updater._live_words(_frame(record)) == "Stopping: 0 of 1 bots, 0 of 2 jobs and services."
+    assert updater._live_words(_frame(record)) == stops
 
 
 def test_a_bot_that_was_down_is_neither_stopped_nor_started():

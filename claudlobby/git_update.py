@@ -6272,7 +6272,9 @@ def _unit_summary(record):
                 held += 1
     units = {"done": bots_done + other_done if field else None, "total": len(rows),
              "bots_done": bots_done if field else None, "bots_total": bots,
-             "running_done": running_done if field else None, "running_total": running, "begun": stops_begun(record),
+             "running_done": running_done if field else None, "running_total": running,
+             # Prepared files are checked twice more before the first stop (`_quiesce`); any other update stops at once.
+             "checking": record["phase"] == "quiesce" and "update_intent" in record and not stops_begun(record),
              "other_done": other_done if field else None, "other_total": len(rows) - bots}
     return units, {"held": held, "restored": restored, "success_after_restore": None}
 
@@ -6982,7 +6984,7 @@ def _live_words(frame):
         said = "The update's own job is starting."
     elif frame["state"] == "resolving" or frame["phase"] == "done" and not (units and units["done"] < units["total"]):
         said = "The update is ending."
-    elif frame["phase"] == "quiesce" and units and not units["begun"]:
+    elif units and units["checking"]:
         said = "Checking everything once more before anything stops."
     elif doing and units and units["done"] is not None:
         bots = f"{units['running_done']} of {units['running_total']} bots, " if units["running_total"] else ""
