@@ -3,6 +3,7 @@
 The computer is tests/test_team_settings.py's: the real card, the real render and the updater's own stages, over a table that
 stands in for the service manager. ``up`` adds what a look at a running bot needs: its session and when it last started.
 """
+from contextlib import ExitStack
 from dataclasses import replace
 import fcntl
 import json
@@ -364,10 +365,11 @@ def test_an_update_that_leaves_nobody_running_does_not_look_for_that_moment(up, 
 @pytest.fixture
 def swap(up):
     """A change at the point where it puts its files in place: ``begin()`` holds the commands back until ``end()``."""
-    held = []
 
     def begin(runs=True, maintenance=False, target=ENGINEER):
         up(TEXT, target)
+        if runs:
+            owner.enter_context(UpdateStore(up.installation))
         if maintenance:
             path = up.root / "state/update.json"
             before, beside = path.read_bytes(), path.with_name("beside.json")
@@ -376,19 +378,14 @@ def swap(up):
                 beside.write_bytes(content)
                 os.replace(beside, path)
             put(json.dumps({**json.loads(before), "maintenance": True}).encode())
-            held.append(lambda: put(before))
+            publication.callback(put, before)
         else:
             fd = stable._runtime_lock(up.installation, exclusive=True)
-            held.append(lambda: os.close(fd))
-        if runs:
-            store = UpdateStore(up.installation).__enter__()
-            held.append(lambda: store.__exit__(None, None, None))
+            publication.callback(os.close, fd)
 
-    def end():
-        while held:
-            held.pop()()
-    yield SimpleNamespace(begin=begin, end=end, installation=up.installation)
-    end()
+    # Commands can resume while the updater still owns the request and restores services.
+    with ExitStack() as owner, ExitStack() as publication:
+        yield SimpleNamespace(begin=begin, end=publication.close, installation=up.installation)
 
 
 @pytest.mark.parametrize("maintenance", [False, True])
