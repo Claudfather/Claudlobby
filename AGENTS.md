@@ -119,7 +119,6 @@ One line per script, for routing; operators use the public CLI. **Before changin
 - `page-browser.py` — starts the browser that takes a page's picture for an approval card (Linux)
 - `browser-scan.py` — browsers outside a render scope, with the bot that started each; fleet-pulse reports them, never stops them
 - `notify-behind.sh` — daily report of framework checkouts behind their newest release
-- `selfstart-snapshot.sh` — after an unplanned reboot, counts which bots self-started; run it before any rescue
 - `boot-capture.sh` — records every declared bot at each host boot (opt-in)
 
 **Maintenance and updates**
@@ -299,9 +298,6 @@ Entries go in `changelog.d/<head branch, each / as ->.md`, never in `CHANGELOG.m
 The rest of the command list (composition, operations, a manager's acts on one open task, scaffolding and migrations) is in [`documentation/key-commands.md`](documentation/key-commands.md).
 
 ```bash
-# After an unplanned reboot — RUN THIS BEFORE RESCUING ANYTHING
-claudlobby/_runtime_scripts/selfstart-snapshot.sh  # how many bots self-started (#1002)
-
 # Testing (the venv is required — PEP 668 refuses a bare install on Homebrew/Debian)
 python3 -m venv .venv
 ./.venv/bin/python -m pip install -e '.[dev]'

@@ -108,9 +108,9 @@ def test_the_broken_manifest_is_named_not_merely_counted(estate: Path, tmp_path:
 def test_a_partial_roster_is_still_emitted_so_the_caller_decides(estate: Path):
     """rc says "do not trust this"; the rows still come out.
 
-    The caller owns the policy — selfstart-snapshot refuses outright unless an
-    override is set, while another caller might legitimately proceed. Swallowing
-    the rows here would take that decision away from both.
+    The caller owns the policy: one may refuse outright, while another might
+    legitimately proceed. Swallowing the rows here would take that decision away
+    from both.
     """
     (estate / "local" / "home" / "beta" / "fleet.yaml").write_text(
         "fleet:\n  name: beta\n"

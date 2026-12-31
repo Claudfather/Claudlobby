@@ -972,8 +972,7 @@ rollout rationale; that hook is now retired. Search for rationale, not a flag.
 union of bots declared across every `fleet.yaml`; a `find` over `runtime/bots/`
 also returns test fixtures nested inside a checked-out copy of this repo, which
 are not bots this or any carrier reaches. Enumerate from the manifests and look
-each one up — the same rule `claudlobby/_runtime_scripts/selfstart-snapshot.sh` already applies, and for
-the same reason: a denominator drawn from directories silently changes when
+each one up: a denominator drawn from directories silently changes when
 something unrelated appears on disk.
 
 ## The manifest is a fifth input, and it has its own read-time (#1722)
