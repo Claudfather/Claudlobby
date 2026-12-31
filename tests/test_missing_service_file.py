@@ -58,7 +58,7 @@ def test_the_operator_check_of_config_apply_reads_on_past_a_missing_file_alone(c
     assert reads == [([missing, other], {str(missing): AbsentSource(hashlib.sha256(content).hexdigest(), mode)})]
 
     other.write_bytes(other.read_bytes() + b"# by hand\n")
-    with pytest.raises(CommandFailure, match=r"unit differs .*\(changed: other bytes\)$") as refused:
+    with pytest.raises(CommandFailure, match=r"^a service file is not as it was published: .*\(changed: other bytes\)$") as refused:
         require_operator_context(root, puts_back=True)
     assert refused.value.error.hint == "Move your version of a changed file away, then r" + GO
     other.parent.rename(other.parent.with_name("gone"))  # with all that the bot kept there

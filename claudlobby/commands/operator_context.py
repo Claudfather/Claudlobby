@@ -140,8 +140,9 @@ def _read_operator_context(root, *, adapter=None, puts_back=False):
         # The displayed cause can lose whole issues at its length limit.
         if isinstance(exc, UnobservableLoadedJobs):
             data["loaded_ownership_unobservable"] = True
-        raise CommandFailure("unavailable", f"operator ancestry could not be verified: {cause}", data=data,
-                             hint=exc.way_out if isinstance(exc, UnitDriftError) else None) from exc
+        if isinstance(exc, UnitDriftError):  # the files are all there is to say
+            raise CommandFailure("unavailable", cause, data=data, hint=exc.way_out) from exc
+        raise CommandFailure("unavailable", f"operator ancestry could not be verified: {cause}", data=data) from exc
 
 
 def _external_statuses(adapter, units, caller):

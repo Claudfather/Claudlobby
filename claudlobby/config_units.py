@@ -271,8 +271,8 @@ class UnitDriftError(PlanError):
             if "candidate" in row:
                 clause += f"; the candidate {row['candidate']} it"
             named.append(f"{row['path']} ({clause})")
-        subject = ("current generated unit differs from its committed configuration" if len(self.rows) == 1
-                   else f"{len(self.rows)} current generated units differ from their committed configuration")
+        subject = ("a service file is not as it was published" if len(self.rows) == 1
+                   else f"{len(self.rows)} service files are not as they were published")
         super().__init__(f"{subject}: {', '.join(named)}")
 
     @property
