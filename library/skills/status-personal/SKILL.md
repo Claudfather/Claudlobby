@@ -46,8 +46,10 @@ Test each MCP server with a lightweight read-only call, and GitHub with `gh`. Ru
 Adjust the table to match your actual `.mcp.json` servers.
 
 For GitHub, the exit code of `gh` decides: `0` is a working login, and the name it prints is all you report of
-it. `4` means that no login is set up. With any other code the login did not work: report the error line that
-begins with `gh:`. Without a `gh` login, the GitHub server's tools do the same where the team has them.
+it. `4` means that no login is set up. With any other code the check failed, which need not be the login: report
+the text from `gh:` on or, where there is none, the first line. Without a `gh` login, use the GitHub server's
+tools where the team has them; the server that Claudlobby ships has none that names the login, so a read shows
+only whether its key works.
 
 ### 3. Cron Jobs
 

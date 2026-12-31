@@ -122,7 +122,7 @@ honest one-line version is **one anchored field, four self-reported ones.**
 - Create GitHub issues (`gh issue create`)
 - Run the Skill tool
 
-If the subagent can't create issues due to permissions, the sweep fails silently. Make sure that the bot may run `gh issue create`. Without a `gh` login, the GitHub server's tools do the same where the team has them.
+If the subagent can't create issues due to permissions, the sweep fails silently. Make sure that the bot may run `gh issue create`. Without a `gh` login, use the GitHub server's tools where the team has them.
 
 **Step 4: Process results**
 

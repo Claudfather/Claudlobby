@@ -136,7 +136,7 @@ field, four self-reported ones.
 - Create GitHub issues (`gh issue create`)
 - Invoke another skill via the Skill tool
 
-If issue creation fails due to permissions, the sweep fails silently. Make sure that the bot may run `gh issue create`. Without a `gh` login, the GitHub server's tools do the same where the team has them.
+If issue creation fails due to permissions, the sweep fails silently. Make sure that the bot may run `gh issue create`. Without a `gh` login, use the GitHub server's tools where the team has them.
 
 **Step 5: Record the sweep**
 
