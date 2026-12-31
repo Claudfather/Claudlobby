@@ -15,6 +15,7 @@ from claudlobby import bot_operations, fleet_operations
 from claudlobby.__main__ import main
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401
 from tests.test_bot_operations import _plane_rows, _worker_cli
+from tests.test_start_cause import BOOT, _bash, _bot, _start
 
 
 @pytest.fixture
@@ -62,6 +63,32 @@ def test_the_lead_is_named_and_the_cause_is_the_one_its_start_records(worker, mo
     monkeypatch.setenv("CLAUDLOBBY_START_CAUSE", given)
     worker.call("bot", "restart", "worker")
     assert _said(rows) == [_restarted(by="bot:example/manager", cause=cause)]
+
+
+@pytest.mark.parametrize("caller, given, cause", [
+    ("worker", "", "self"), ("worker", "rolling", "rolling"), ("worker", "weekly", "weekly"),
+    ("manager", "", "operator"), (None, "", "operator"),
+], ids=["the-bot-itself", "the-bot-itself-in-a-rolling-restart", "the-bot-itself-in-a-weekly-restart",
+        "the-lead", "a-person"])
+def test_the_start_and_the_restart_record_the_same_cause(worker, monkeypatch, tmp_path_factory, caller, given, cause):
+    """`bot_restarted` comes from the command. The word it hands to the unit goes through the note at the bot's door
+    and start-bot.sh's own lines into `bot_session_started`."""
+    rows = _plane_rows(monkeypatch)
+    if caller:
+        _called_by(monkeypatch, worker, caller)
+    monkeypatch.setenv("CLAUDLOBBY_START_CAUSE", given)
+    if caller == "worker":  # as the child that outlives the session does it
+        bot_operations.set_bot_running(root=worker.root, fleet="example", bot="worker", running=True, restart=True,
+                                       _self_child=True)
+    else:
+        worker.call("bot", "restart", "worker")
+    by = f"bot:example/{caller}" if caller else "operator"
+    assert _said(rows) == [_restarted(by=by, cause=cause)]
+    folder, handed = tmp_path_factory.mktemp("start"), worker.native.enroll_args[-1][4]
+    bot = _bot(folder)
+    noted = _bash(folder, 'svc_start_cause_note "$BOT" "$HANDED"', BOT=bot, HANDED=handed)
+    assert (noted.returncode, noted.stderr) == (0, "")
+    assert _start(folder, bot, boot=BOOT) == {"cause": cause, "conversation": "resume"}
 
 
 @pytest.mark.parametrize("cold", [{"builder": "testing"}], indirect=True, ids=["two-workers"])
@@ -154,9 +181,9 @@ def test_a_bots_own_restart_is_on_record_though_the_session_that_asked_is_gone(
     row, = worker.call("event", "list", "--bot", "worker", "--type", "bot_restarted")["data"]["items"]
     assert row["severity"] == "notice" and str(UUID(row["data"].pop("request_id")))
     assert ("bot_restarted", "bot:example/worker", row["data"]) == _restarted(
-        by="bot:example/worker", ready=status == "complete")
+        by="bot:example/worker", cause="self", ready=status == "complete")
     assert main(["--root", str(worker.root), "event", "list", "--bot", "worker"]) == 0
     line, = [line for line in capsys.readouterr().out.splitlines() if "bot_restarted" in line]
     came_up = "true" if status == "complete" else "false"
     assert line.split("\t")[2:] == ["worker", "bot_restarted", "lifecycle",
-                                    f"by=bot:example/worker fresh=false ready={came_up} cause=operator"]
+                                    f"by=bot:example/worker fresh=false ready={came_up} cause=self"]

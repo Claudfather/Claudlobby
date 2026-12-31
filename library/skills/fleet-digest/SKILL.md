@@ -186,8 +186,10 @@ rest. Never synthesise a rollup you did not get.
 ### Restarts per bot, by cause
 
 A standing measure. Every session a bot starts records one `bot_session_started`
-event, whose `data.cause` says why: `watchdog`, `operator`, `rolling`, `weekly`,
-`update`, `retry` (systemd retrying a failed start), `boot` or `unattributed`.
+event, whose `data.cause` says why: `watchdog`, `operator`, `self` (the bot
+restarted itself; its rows from before this word existed read `operator`),
+`rolling`, `weekly`, `update`, `retry` (systemd retrying a failed start), `boot`
+or `unattributed`.
 Read them over Step 2's window the way Step 2 reads its rows:
 
 ```bash
