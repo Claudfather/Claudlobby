@@ -136,7 +136,7 @@
       "request": {
         "start_team": {
           "choices": {
-            "form": 3,
+            "form": 4,
             "from": null,
             "name": "Online store",
             "mission": "Sell our tea.",
@@ -1131,6 +1131,207 @@
       "refused": {
         "code": "declined",
         "data": {}
+      }
+    },
+    "another-team-while-a-bot-is-signed-out": {
+      "about": "Form 3, for a team beside one that runs. What would keep a bot here from coming back is told before the card, while every team still works: here one is signed out of Claude.",
+      "world": "choices",
+      "request": {
+        "start_team": {
+          "choices": {
+            "form": 3,
+            "from": null,
+            "name": "Tea room",
+            "mission": "Sell our tea.",
+            "lead": "b1",
+            "bots": [
+              {
+                "id": "b1",
+                "from": "cast.dee",
+                "name": "Dee",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              },
+              {
+                "id": "b2",
+                "from": "cast.ivo",
+                "name": "Zoë",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              },
+              {
+                "id": "b3",
+                "from": "cast.rhea",
+                "name": "Rhea",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              }
+            ],
+            "projects": [],
+            "answers": false
+          },
+          "team_id": "00000000-0000-4000-8000-000000000006"
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "bot_signed_out",
+        "data": {}
+      }
+    },
+    "another-team-beside-the-first": {
+      "about": "Form 3 starts a team beside the first one. `restart` names every bot that restarts for it, its team, and whether it is in the middle of a step; `names` has the names a person gave them. Show both before the yes.",
+      "world": "choices",
+      "request": {
+        "start_team": {
+          "choices": {
+            "form": 3,
+            "from": null,
+            "name": "Tea room",
+            "mission": "Sell our tea.",
+            "lead": "b1",
+            "bots": [
+              {
+                "id": "b1",
+                "from": "cast.dee",
+                "name": "Dee",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              },
+              {
+                "id": "b2",
+                "from": "cast.ivo",
+                "name": "Zoë",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              },
+              {
+                "id": "b3",
+                "from": "cast.rhea",
+                "name": "Rhea",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              }
+            ],
+            "projects": [],
+            "answers": false
+          },
+          "team_id": "00000000-0000-4000-8000-000000000006"
+        }
+      },
+      "cards": [
+        {
+          "action": "start_team",
+          "scope": {
+            "team": {
+              "name": "tea-room",
+              "shown": "Tea room"
+            },
+            "mission": "Sell our tea.",
+            "lead": {
+              "name": "dee",
+              "may": [
+                "Hands out the work and talks to you.",
+                "Asks for your OK before a change goes into the project.",
+                "Is told to change no files in the project.",
+                "Looks after open work from time to time, without being asked."
+              ]
+            },
+            "bots": [
+              {
+                "name": "dee",
+                "shown": "Dee",
+                "from": "cast.dee",
+                "job": "Takes your requests, plans the work, hands it out and reports back to you.",
+                "own_job": false,
+                "model": "sonnet",
+                "voice": null,
+                "does": "looks"
+              },
+              {
+                "name": "zoe",
+                "shown": "Zoë",
+                "from": "cast.ivo",
+                "job": "Builds features, and finds the cause of a fault before fixing it.",
+                "own_job": false,
+                "model": "sonnet",
+                "voice": null,
+                "does": "changes"
+              },
+              {
+                "name": "rhea",
+                "shown": "Rhea",
+                "from": "cast.rhea",
+                "job": "Reviews each change and tries to break it.",
+                "own_job": false,
+                "model": "sonnet",
+                "voice": null,
+                "does": "checks"
+              }
+            ],
+            "project": "tea-room",
+            "can": [
+              "Run commands on this computer under your account.",
+              "Look things up on the web.",
+              "Change files in their own copies of the project, on branches of their own.",
+              "Install what the project needs, and run its tests and build.",
+              "Write to each other and hand work on.",
+              "Send you one first message, asking what to do first."
+            ],
+            "asks_first": [
+              "adding work to your project",
+              "deploying",
+              "spending money",
+              "deleting data",
+              "sending a message to anyone outside the team"
+            ],
+            "connected": "No inbox, calendar, shop or account is connected for them.",
+            "nobody_checks": false,
+            "nobody_changes": false,
+            "gaps": [],
+            "restart": [
+              {
+                "bot": "rhea",
+                "fleet": "online-store",
+                "step": "none"
+              },
+              {
+                "bot": "zoe",
+                "fleet": "online-store",
+                "step": "none"
+              },
+              {
+                "bot": "dee",
+                "fleet": "online-store",
+                "step": "none"
+              }
+            ],
+            "names": {
+              "teams": {
+                "online-store": "Online store"
+              },
+              "bots": {
+                "online-store/dee": "Dee",
+                "online-store/rhea": "Rhea",
+                "online-store/zoe": "Zoë"
+              }
+            },
+            "plan_id": "00000000-0000-4000-8000-000000000011",
+            "expires_at": 1800001800.0
+          }
+        }
+      ],
+      "answer": {
+        "state": "team_starting",
+        "request_id": "00000000-0000-4000-8000-000000000012",
+        "team_id": "00000000-0000-4000-8000-000000000006",
+        "team": "tea-room"
       }
     }
   }
