@@ -382,7 +382,7 @@ DOORS = {
     ("page_browser_start", "/usr/bin/systemd-run"): "worker",  # the same, for the page browser alone
     ("page_browser_libraries", "/usr/bin/dpkg-deb"): "page_browser",
     ("page_browser_install", "/usr/sbin/apparmor_parser"): "page_browser",
-    ("page_browser_plan", "/usr/bin/apt-get"): "inspection",  # --simulate
+    ("page_browser_look", "/usr/bin/apt-get"): "inspection",  # --simulate
     ("apt_configuration", "/usr/bin/apt-config"): "inspection",
     ("apt_configuration", "/usr/bin/apt-get"): "inspection",
     ("manager_plan", "/usr/bin/systemctl"): "inspection",
@@ -870,7 +870,7 @@ TOOLS = {
         "cp", "curl", "cut", "date", "df", "dirname", "du", "find", "grep", "head", "hostname", "id", "journalctl",
         "ln", "locale", "ls", "md5sum", "mkdir", "mktemp", "mv", "od", "openssl", "pgrep", "ps", "python3",
         "readlink", "rm", "rmdir", "sed", "seq", "sha256sum", "sleep", "sort", "stat", "sysctl", "systemctl",
-        "systemd-run", "tail", "tee", "timedatectl", "touch", "tr", "uname", "uniq", "uptime", "wc")},
+        "systemd-run", "tail", "tee", "timedatectl", "touch", "tr", "uname", "uniq", "uptime", "wc", "/usr/bin/systemctl")},
     **{name: "darwin" for name in ("/bin/launchctl", "/usr/bin/last", "/usr/bin/open", "/usr/sbin/sysctl", "/usr/bin/plutil", "/usr/bin/xcode-select", "/usr/sbin/lsof", "gtimeout", "launchctl",
                                    "md5", "pagesize", "shasum", "sw_vers", "vm_stat")},
     **{name: "user" for name in ("claude", "claudron", "npm", "uv")},
@@ -910,6 +910,8 @@ UNRESOLVED = {
     # node on its copy or npx: at the one-shot exec and at each of spawn_child's
     # three callers, which pass it down
     "claudlobby/_runtime_scripts/github-app-mcp-wrapper.py": 5,
+    # the page browser itself, in its locked-in service
+    "claudlobby/_runtime_scripts/page-browser.py": 1,
     "claudlobby/_runtime_scripts/heavy-slot-managed.py": 4, "claudlobby/_runtime_scripts/heavy-slot.py": 3,
     "claudlobby/bootstrap.py": 1,
     "claudlobby/canary.py": 2,  # the canary installation's own Claudlobby launcher, not a tool root installs
@@ -932,6 +934,8 @@ UNRESOLVED = {
     # the root steps of `host owner connect`, through sudo and timeout, and its looks: systemctl, install, rm and
     # loginctl, which systemd and coreutils bring, and tailscale, which the command refuses to start without
     "claudlobby/owner_address.py": 2,
+    # git, on Linux through util-linux's prlimit, and systemd-run with the page browser's service
+    "claudlobby/page_picture.py": 2,
     "claudlobby/plane/owner_ingress.py": 1,
     # Claude's own staged program: the sign-in, and the one question that tries the new one
     "claudlobby/plane/provider_signin.py": 2,

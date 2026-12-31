@@ -4,6 +4,6 @@ host-install-v1.sh; never part of the leaf, which it names. LEAF is sha256 of
 linux-system-v1.sh; CONTRACT fingerprints what the card leaves that this revision
 relies on; SUFFICIENT maps each earlier leaf, newest first, to (its CONTRACT, why
 the change to the next newer leaf is optional). A changed CONTRACT empties it."""
-LEAF = "b58b1a6fe36f9a06000807fe5cac2a79403564c5b3118ee7dae08a6dfe605f1e"
-CONTRACT = "414c00051ae8eb0986215415c7fec22588d83764ff161d48c95bc653c023a60b"
+LEAF = "86c7583cfbe05e0e7976ec87d87b6745e4d4d5190aa96a683e69a1b4c9351d45"
+CONTRACT = "ab457e7e68c3a0b74fe605e5a6cacd4b8a1253799f79b38c333d43c809c113e4"
 SUFFICIENT = {}

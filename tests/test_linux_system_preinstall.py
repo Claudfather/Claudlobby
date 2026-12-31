@@ -459,7 +459,7 @@ def test_the_card_says_what_gh_does_on_this_computer(monkeypatch):
             module.DROPPED.extend(dropped)
             return {"seeds": seeds, "actions": [], "architecture": "amd64", "config_digest": "d" * 64, "hooks": []}
         monkeypatch.setattr(module, "package_plan", package_plan)
-        monkeypatch.setattr(module, "page_browser_plan", lambda packages: None)
+        monkeypatch.setattr(module, "page_browser_look", lambda: "")
         plan = module.inspect_plan("system", dict(selection(), account="fixture"), None)
         return plan["disclosure"], plan["packages"]["seeds"]
     text, seeds = disclosure(["gh"], [])
@@ -1170,6 +1170,8 @@ def native_root(module, monkeypatch, accounts=None, units=None, effects=None):
         assert argv[:3] == ["/usr/bin/apt-get", "--no-install-recommends", "--no-remove"]
         assert argv[3:][argv[3:].index("--simulate"):][:4] == ["--simulate", "install", "--", "jq"]
         assert argv[argv.index("--") + 2:] in ([], [*module.PAGE_BROWSER_SEEDS])
+        # Two of them at once: only the package plan's own takes apt's lock.
+        assert ("Debug::NoLocking=true" in argv) == (argv[-1] != "jq")
         return SIMULATED + (PAGE_LIBRARIES if argv[-1] != "jq" else "")
     monkeypatch.setattr(module, "native", native)
     return calls
@@ -3033,16 +3035,30 @@ def test_the_card_names_the_page_browser_and_exactly_the_libraries_its_own_packa
         {"package": "libnspr4", "new": "2:4.35-1.1build1", "architecture": "amd64"},
         {"package": "libnss3", "new": "2:3.98-1build1", "architecture": "amd64"}]}
     # They are not packages of this card: the transaction the person approves stays as it was.
-    assert [row["package"] for row in proposal["packages"]["actions"]] == ["libjq1", "jq"]
+    assert [row["package"] for row in proposal["packages"]["actions"]] == ["jq", "libjq1"]
     assert module.PAGE_BROWSER["amd64"][2] in proposal["disclosure"] and "not updated by itself" in proposal["disclosure"]
 
 
-def test_a_computer_without_its_libraries_gets_the_same_card_and_is_told(monkeypatch):
+def test_the_libraries_are_looked_up_again_when_the_card_drops_a_package(monkeypatch):
+    module = payload(); asked = []
+    monkeypatch.setattr(module, "package_health", lambda: {name: {"version": "1"} for name in module.SEEDS if name != "gh"})
+    def native(argv, effect=False):
+        asked.append(argv[argv.index("--") + 1:])
+        return PAGE_LIBRARIES
+    monkeypatch.setattr(module, "native", native)
+    beside = types.SimpleNamespace(result=lambda: pytest.fail("the look with the dropped package"))
+    module.DROPPED.append("gh")
+    plan = module.page_browser_plan({"actions": [], "architecture": "amd64"}, beside)
+    assert asked == [[*module.PAGE_BROWSER_SEEDS]] and [row["package"] for row in plan["libraries"]] == ["libnspr4", "libnss3"]
+
+
+@pytest.mark.parametrize("failure", ["refused", "too slow"])
+def test_a_computer_without_its_libraries_gets_the_same_card_and_is_told(monkeypatch, failure):
     module = payload(); native_root(module, monkeypatch)
     derived, native = module.derive_selection(minimal_selection(), Daemon(STAMP)), module.native
     def lacking(argv, effect=False):
         if "libgbm1" in argv:
-            raise module.Refusal("native_inspection_failed")
+            raise module.Refusal("native_inspection_failed") if failure == "refused" else subprocess.TimeoutExpired(argv, 15)
         return native(argv, effect)
     monkeypatch.setattr(module, "native", lacking)
     proposal = module.inspect_plan("system", derived, Daemon(STAMP))
@@ -3088,7 +3104,7 @@ def test_no_page_browser_is_started_without_a_completed_card_that_names_it(compu
     if why == "the card failed":
         computer.apt_rc = 100
     else:
-        computer.monkeypatch.setattr(computer.module, "page_browser_plan", lambda packages: None)
+        computer.monkeypatch.setattr(computer.module, "page_browser_plan", lambda packages, beside: None)
     assert computer.run()["state"] == ("completed" if why == "no libraries" else "failed_partial")
     assert page_browser_starts(computer) == []
 

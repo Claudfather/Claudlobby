@@ -37,6 +37,7 @@ import struct
 import http.client
 import subprocess
 import tempfile
+import concurrent.futures
 import shutil
 import urllib.request
 import zipfile
@@ -696,17 +697,24 @@ def package_plan():
     return {"seeds": seeds, "actions": rows, "architecture": arch, **configuration}
 
 
-def page_browser_plan(packages):
-    # What apt would add for them beside this card's own packages: names and exact versions.
+def page_browser_look():
+    # What apt would add for them together with this card's own packages. apt takes a second or
+    # more for it, so it runs beside the package plan, and without the lock which that one holds.
     installed = package_health()
     names = [name for name in PAGE_BROWSER_SEEDS if name not in installed]
+    own = [name for name in SEEDS if name not in installed and name not in DROPPED]
+    return native(apt_base() + ["-o", "Debug::NoLocking=true", "--simulate", "install", "--"] + own + names) if names else ""
+
+
+def page_browser_plan(packages, beside):
+    # Names and exact versions, less this card's own packages.
     own = {row["package"] for row in packages["actions"]}
     try:
-        rows = parse_simulation(native(apt_base() + ["--simulate", "install", "--"] + packages["seeds"] + names),
-                                packages["architecture"]) if names else []
+        # A dropped package made the first look fail, or stand for another list.
+        rows = parse_simulation(page_browser_look() if DROPPED else beside.result(), packages["architecture"])
         libraries = [{key: row[key] for key in ("package", "new", "architecture")} for row in rows if row["package"] not in own]
         require(len(libraries) <= 96, "unsupported_package_plan")
-    except Refusal:
+    except (Refusal, subprocess.SubprocessError):
         return None  # No picture on this computer; the card says so and does everything else.
     return {"version": PAGE_BROWSER["version"], "libraries": libraries}
 
@@ -1502,11 +1510,14 @@ def inspect_plan(kind, selection, api):
         return {"kind": kind, "binding": bound, "manager": manager, "apt": apt_configuration(),
                 "disclosure": "Explicit apt-get update changes package indices and executes configured apt update hooks. It does not install packages."}
     DROPPED.clear()
-    plan = {"kind": kind, "binding": bound, "packages": package_plan(), "manager": manager,
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:
+        beside = pool.submit(page_browser_look)
+        packages = package_plan()
+    plan = {"kind": kind, "binding": bound, "packages": packages, "manager": manager,
             "relay": relay_plan(selection), "disclosure": DISCLOSURE}
     if team:
         plan.update(login=login, disclosure=DISCLOSURE + " " + TEAM_DISCLOSURE)
-    plan["page_browser"] = page_browser_plan(plan["packages"])
+    plan["page_browser"] = page_browser_plan(packages, beside)
     plan["disclosure"] += (" " + RELAY_DISCLOSURE + " " + (PAGE_BROWSER_DISCLOSURE if plan["page_browser"] else PAGE_BROWSER_NONE_DISCLOSURE)
                            + " " + SETTLED_DISCLOSURE)
     if DROPPED:
