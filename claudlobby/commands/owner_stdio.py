@@ -68,6 +68,15 @@ class StdioRefused(Exception):
         super().__init__(code)
 
 
+class Declined(StdioRefused):
+    """A no to an ``answer_request`` card that names the person as a yes does (``alias``). The answer run records it;
+    to anybody else it is a declined card like any other, and nothing is recorded."""
+
+    def __init__(self, alias):
+        self.alias = alias
+        super().__init__("declined")
+
+
 @contextmanager
 def _deferred_stops(stopped):
     """Record stop signals across owned startup/drain without throwing through it."""
@@ -280,16 +289,15 @@ class OwnerStdio:
                     or type(value["approve"]) is not bool):
                 raise StdioRefused()
             if not value["approve"]:
-                raise StdioRefused("declined")
+                if action != "answer_request" or value["actor_alias"] is None:  # the card is closed, no more
+                    raise StdioRefused("declined")
+                raise Declined(self._start_name(value))
             # A yes to a stop says whether to cut the bots off, and always yes where the card offers only that.
             if action == "stop_team" and (type(value["now"]) is not bool or scope["now"] and not value["now"]):
                 raise StdioRefused()
             self.approved, self.approved_expires_at = digest, expiry
             if action in ("actor_alias", "finish_team", "answer_request"):  # these callers compare the start's name
-                from ..operation_context import _valid_human_alias
-                if not isinstance(value["actor_alias"], str) or not _valid_human_alias(value["actor_alias"]):
-                    raise StdioRefused()
-                return value["actor_alias"]
+                return self._start_name(value)
             if self._named:
                 from ..operation_context import sender_alias_refusal
                 if sender_alias_refusal(value["actor_alias"]) is not None:
@@ -299,6 +307,14 @@ class OwnerStdio:
         finally:
             self._pending = None
             self._named = False
+
+    @staticmethod
+    def _start_name(value):
+        """The name in an answer whose caller compares it with the start's own."""
+        from ..operation_context import _valid_human_alias
+        if not isinstance(value["actor_alias"], str) or not _valid_human_alias(value["actor_alias"]):
+            raise StdioRefused()
+        return value["actor_alias"]
 
     def token(self, kind):
         if kind not in {"pairing", "workspace"}:

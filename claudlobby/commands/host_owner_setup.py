@@ -1914,10 +1914,12 @@ def _answer_run(paths, store, package, state, answer, *, consent, ssh, checked=N
     ``request_gone``, ``not_waiting``, ``no_alias``, ``request_unreadable``, ``branch_moved`` (a merge
     asked a yes) and ``busy``. A yes shows one card, built only from this computer's records
     (``plane/team_answer.py``); on its yes the answer is recorded under the team's name and the lead is
-    told. A "Not yet" shows no card and records a decline. The run never does the approved work, and
-    reads or writes no standing grant. ``checked`` is the admission's operator check, if it made one."""
+    told. A no on that card that names the person as a yes does is recorded as a "Not yet"; without the name
+    the card is only closed (``declined``) and the request still waits. A "Not yet" asked for from the start shows
+    no card and records a decline. The run never does the approved work, and reads or writes no standing grant.
+    ``checked`` is the admission's operator check, if it made one."""
     from .operator_check import operator_checked
-    from .owner_stdio import StdioRefused
+    from .owner_stdio import Declined, StdioRefused
     from ..plane import team_answer
     from ..plane.owner_setup import _linux
     from ..plane.owner_source import STARTED
@@ -1930,7 +1932,10 @@ def _answer_run(paths, store, package, state, answer, *, consent, ssh, checked=N
     try:
         plan = team_answer.plan_answer(store, package, permission_id, decision, checked=checked)
         if plan.card is not None:
-            alias = consent.approve("answer_request", plan.card, expires_at=plan.expires_at)
+            try:
+                alias = consent.approve("answer_request", plan.card, expires_at=plan.expires_at)
+            except Declined as no:
+                alias, plan = no.alias, plan.no()
             if alias != plan.alias:
                 raise StdioRefused("invalid_request")
             consent.check_cancel()

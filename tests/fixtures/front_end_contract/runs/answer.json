@@ -269,7 +269,7 @@
       ]
     },
     "what-the-page-is-asked-and-says": {
-      "about": "How the website's page and the view inside it do this today; a screen in the website itself needs only the same fields and endings. The view sends `ask`, on a press only, and gets one of `outcomes` back. `ended` has two examples. `reason` is null unless the outcome is `refused`, and is then one of `reasons`. For an answer, `approved` means the answer is recorded, a \"not yet\" too: keep the `decision` that was asked for beside it.",
+      "about": "How the website's page and the view inside it do this today; a screen in the website itself needs only the same fields and endings. The view sends `ask`, on a press only, and gets one of `outcomes` back. `ended` has two examples. `reason` is null unless the outcome is `refused`, and is then one of `reasons`. For an answer, `approved` means the answer is recorded, a \"not yet\" too: go by the `decision` in the computer's result, which is `decline` after a no on the open card though a yes was asked for.",
       "by_hand": "Written from the website's lib/workspace-runs.ts, lib/connected-workspace.ts and lib/workspace-update.ts at 07966110; no computer answers this.",
       "ask": {
         "type": "claudfather.workspace.request-run",
@@ -333,6 +333,97 @@
         "revision_differs",
         "installation_changed",
         "other"
+      ]
+    },
+    "every-frame-of-a-no": {
+      "about": "THE WHOLE EXCHANGE of a no on the open card, line by line. The page's `decide` has `approve: false` and, like a yes, the card's `proposal_id`, `digest` and `alias` (as `actor_alias`). The computer records the \"not yet\" and answers with the decision it recorded: `decline`, though the run was started for `approve`. With `actor_alias: null` the same line would only close the card (`declined`, as in `said-no-to-the-card`).",
+      "world": "answers",
+      "request": {
+        "answer": {
+          "decision": "approve",
+          "permission_id": "perm_00000000000000000000000000000010"
+        }
+      },
+      "frames": [
+        {
+          "computer": {
+            "profile": "owner-setup-v1",
+            "seq": 1,
+            "session_id": "00000000000000000000000000000011",
+            "type": "hello",
+            "version": 1
+          }
+        },
+        {
+          "page": {
+            "type": "start",
+            "profile": "owner-setup-v1",
+            "expected_uid": 1000,
+            "source_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "binding_sha256": null,
+            "finish_setup": null,
+            "update_record": null,
+            "answer": {
+              "permission_id": "perm_00000000000000000000000000000010",
+              "decision": "approve"
+            },
+            "version": 1,
+            "seq": 1,
+            "session_id": "00000000000000000000000000000011"
+          }
+        },
+        {
+          "computer": {
+            "digest": "0000000000000000000000000000000000000000000000000000000000000002",
+            "proposal": {
+              "action": "answer_request",
+              "expires_at": 1800000300.0,
+              "scope": {
+                "alias": "human:sam",
+                "asked_by": "lead",
+                "expires_at": 1800000600.0,
+                "fleet": "web-app",
+                "kind": "spend",
+                "lead_words": "Needed for the release",
+                "limits": "Once",
+                "permission_id": "perm_00000000000000000000000000000010",
+                "target": "40 USD, once",
+                "task": {
+                  "id": "wi_00000000000000000000000000000012",
+                  "title": "Order new stickers"
+                }
+              }
+            },
+            "proposal_id": "00000000000000000000000000000013",
+            "seq": 2,
+            "session_id": "00000000000000000000000000000011",
+            "type": "proposal",
+            "version": 1
+          }
+        },
+        {
+          "page": {
+            "type": "decide",
+            "proposal_id": "00000000000000000000000000000013",
+            "digest": "0000000000000000000000000000000000000000000000000000000000000002",
+            "approve": false,
+            "actor_alias": "human:sam",
+            "version": 1,
+            "seq": 2,
+            "session_id": "00000000000000000000000000000011"
+          }
+        },
+        {
+          "computer": {
+            "decision": "decline",
+            "notified": false,
+            "seq": 3,
+            "session_id": "00000000000000000000000000000011",
+            "state": "answered",
+            "type": "result",
+            "version": 1
+          }
+        }
       ]
     }
   }

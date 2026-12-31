@@ -407,6 +407,74 @@ def test_not_yet_records_a_decline_with_no_card_and_the_lead_is_told(team):
     assert team.decisions() == [("permission_declined", ALIAS)] and len(team.sent) == 1
 
 
+def _said_no(team, permission):
+    plan = team.plan(permission).no()
+    plan.stands()
+    return plan
+
+
+def test_a_no_to_the_open_card_is_a_not_yet_and_the_run_after_a_lost_reply_records_no_second_one(team):
+    task, commit, permission = _merge_request(team, "APPROVE {commit}")
+    first = answer_module.answer(team.access, team.package, _said_no(team, permission))
+    again = team.plan(permission, "decline")  # the page's own second run, after its line broke
+    assert first["decision"] == "decline" and again.replay and again.card is None
+    assert answer_module.answer(team.access, team.package, again)["decision"] == "decline"
+    assert team.decisions() == [("permission_declined", ALIAS)]
+    assert len(set(team.sent)) == 1, "sent again as the same notice, never as a second one"
+    team.refused(permission, "not_waiting")  # and a yes comes too late
+
+
+def test_a_second_run_that_looked_before_the_no_was_recorded_adds_nothing(team):
+    task, commit, permission = _merge_request(team, "APPROVE {commit}")
+    no, second = _said_no(team, permission), team.plan(permission, "decline")
+    answer_module.answer(team.access, team.package, no)
+    assert not second.replay and answer_module.answer(team.access, team.package, second)["decision"] == "decline"
+    assert team.decisions() == [("permission_declined", ALIAS)] and len(team.sent) == 1
+
+
+def test_a_no_after_a_yes_was_recorded_leaves_the_yes(team):
+    task, commit, permission = _merge_request(team, "APPROVE {commit}")
+    no, yes = _said_no(team, permission), team.plan(permission)  # both were good when they were looked at
+    answer_module.answer(team.access, team.package, yes)
+    with pytest.raises(tasks.TaskConflictError):
+        answer_module.answer(team.access, team.package, no)
+    assert team.decisions() == [("permission_approved", ALIAS)] and len(team.sent) == 1
+
+
+def test_a_no_counts_though_what_only_the_card_showed_moved_on(team):
+    task, commit, permission = _merge_request(team, "APPROVE {commit}")
+    shown = team.plan(permission)
+    team.commit("task/shop-page", "moved", "moved")
+    with pytest.raises(AccessDenied) as lapsed:
+        shown.stands()
+    assert lapsed.value.code == "preview_lapsed"
+    no = shown.no()
+    no.stands()
+    answer_module.answer(team.access, team.package, no)
+    assert team.decisions() == [("permission_declined", ALIAS)]
+
+
+@pytest.mark.parametrize("meanwhile", ["answered", "another owner", "another name", "the runtime"])
+def test_a_no_records_nothing_once_the_request_or_its_person_changed(team, meanwhile):
+    task, commit, permission = _merge_request(team, "APPROVE {commit}")
+    no = team.plan(permission).no()
+    if meanwhile == "answered":
+        answer_module.answer(team.access, team.package, team.plan(permission))
+    elif meanwhile == "another owner":
+        team.owner = ("owner-revision", "binding-2")
+    elif meanwhile == "another name":
+        team.aliases["example"] = "human:somebody"
+    else:
+        def moved(root, *, package, message=None):
+            raise AccessDenied("unavailable")
+        no.binding["stamp"] = SimpleNamespace(check=moved)
+    before = team.decisions()
+    with pytest.raises(AccessDenied) as lapsed:
+        no.stands()
+    assert lapsed.value.code == "preview_lapsed" and team.decisions() == before
+    assert before == ([("permission_approved", ALIAS)] if meanwhile == "answered" else [])
+
+
 def test_a_yes_to_a_card_that_lapsed_records_nothing(team):
     task, commit, permission = _merge_request(team, "APPROVE {commit}")
     plan = team.plan(permission)
