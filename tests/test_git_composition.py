@@ -128,5 +128,5 @@ def test_git_host_render_freezes_native_bindings_without_a_release(staging_case,
     assert len(declarations) == sum(unit["platform"] == "Linux" for unit in units)
     assert all(declaration.release_id == "" for declaration in declarations)
     Path(worker["source"]).write_text("changed native command\n")
-    with pytest.raises(PlanError, match="current generated unit"):
+    with pytest.raises(PlanError, match="a service file is not as it was published"):
         config_units.current_git_declarations(snapshot, "Linux")
