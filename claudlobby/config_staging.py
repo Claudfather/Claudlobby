@@ -274,6 +274,7 @@ def _publication_basis(installation, current, record, *, restart_notice_enrolled
     from .config_evidence import account_settings_digest, compare_settings, named_proof
     from .config_plan import read_rendered
     from .git_update import _canonical_request_id, healthy_done
+    from .local_files import unasked
 
     if (not healthy_done(record) or record.get("finalized") is not True
             or not _canonical_request_id(record.get("request_id"))
@@ -298,10 +299,13 @@ def _publication_basis(installation, current, record, *, restart_notice_enrolled
     # approved source references until a fresh configuration is published.
     review = previous.effects.get("published_review", {})
     inherited = {key: review[key] for key in ("resources", "host_defaults") if key in review}
+    files = previous.effects.get("local_files")
+    if files and not (record.get("require_clean") or record.get("update_intent")):  # those refuse such a change, or ask
+        files = unasked((record.get("publication_basis") or {}).get("local_files"), files)
     return {**inherited, "publication": current["fingerprint"], "revision": previous.revision, "render": previous.fingerprint,
             "request_id": record["request_id"], "settings": settings, "restart_notice": notice,
             "account_settings": account_settings_digest(previous, package), **({"gaps": gaps} if gaps else {}),
-            **({"local_files": files} if (files := previous.effects.get("local_files")) else {})}
+            **({"local_files": files} if files else {})}
 
 
 def _published_resources(fleet_paths, resources):

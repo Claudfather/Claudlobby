@@ -19,7 +19,7 @@ import yaml
 
 from claudlobby import config_staging, git_update as updater, local_files
 from claudlobby.commands import connector_keys
-from claudlobby.config import DEFAULT_MARKETPLACES, HOST_OVERRIDE_ENV
+from claudlobby.config import DEFAULT_MARKETPLACES, DEFAULT_PLUGINS, HOST_OVERRIDE_ENV
 from claudlobby.config_evidence import refused_inputs
 from claudlobby.git_update import ACCOUNT_CHANGED, FILES_CHANGED, UpdateError
 from tests.conftest import constructed_env
@@ -85,6 +85,16 @@ def test_what_a_start_of_either_version_writes_is_no_change():
     wrote = {"enabledPlugins": {CLAUDNA: True}, "extraKnownMarketplaces": MARKET}
     assert not local_files.changes(was, _kept(wrote))
     assert local_files.changes(was, _kept({**wrote, "enabledPlugins": {CLAUDNA: True, "private@words": True}}))
+
+
+def test_a_publication_that_asks_nobody_keeps_what_was_seen_last():
+    seen, changed = _kept(), {"model": "opus"}
+    team = local_files.unasked(seen, _kept(changed, plugins=[CLAUDNA], marketplaces=MARKET))
+    # A start by what that publication declares comes after it, and the later version declares nothing.
+    wrote = {"enabledPlugins": {CLAUDNA: True}, "extraKnownMarketplaces": MARKET}
+    found = local_files.changes(team, _kept({**changed, **wrote}))
+    assert local_files.for_review(found)["accounts"] == [f"{FILE}, used by {BOT}: model (new)."]
+    assert local_files.unasked(None, seen) == local_files.unasked(seen, seen) == seen
 
 
 @pytest.mark.parametrize("now", [_kept(path="/home/user/other/settings.json"), _kept(leads="/home/user/elsewhere.json")])
@@ -372,10 +382,35 @@ def test_the_first_start_of_a_team_with_plugins_is_no_change(tmp_path, monkeypat
     _start(case, {path: yaml.safe_dump(declared).encode()})
     assert updater.healthy_done(case.run_job())
     later, _ = _recorded_source(case, tmp_path)
-    settings = _a_bot_starts(tmp_path / "home/account")
+    account = tmp_path / "home/account"
+    settings = _a_bot_starts(account)
     settings.write_text(json.dumps({**json.loads(settings.read_text()), "enabledPlugins": {CLAUDNA: True},
                                     "extraKnownMarketplaces": MARKET}))
+    for plugin in DEFAULT_PLUGINS:
+        _write(account / plugin / ".claude-plugin/plugin.json", json.dumps({"name": plugin.split("@")[0]}))
+    _write(account / "plugins/installed_plugins.json", json.dumps({"plugins": {
+        plugin: [{"scope": "user", "installPath": str(account / plugin)}] for plugin in DEFAULT_PLUGINS}}))
     _later_reads_more(monkeypatch, later)
     updater._fetch_prepared_target(case.installation, later)
-    updater.apply_or_continue(case.installation, target=later, from_prepared_remote=True)
+    updater.apply_or_continue(case.installation, target=later, update_intent="software", from_prepared_remote=False)
     assert updater.healthy_done(case.run_job()) and updater._head(case.installation) == later
+
+
+def test_a_changed_account_is_named_after_a_new_team_too(tmp_path, monkeypatch):
+    """Nobody was asked about it when the team was added."""
+    case = _computer(tmp_path, monkeypatch, owner="on")
+    _reads_the_levels(monkeypatch)
+    (path, raw), = _team(case).items()
+    _start(case, {path: raw})
+    assert updater.healthy_done(case.run_job())
+    settings = _a_bot_starts(tmp_path / "home/account")
+    settings.write_text(json.dumps({**json.loads(settings.read_text()), "permissions": {"allow": ["Bash(ls)"]}}))
+    added = yaml.safe_load(raw)
+    added["fleet"].update(name="news", service_prefix="com.news")
+    _start(case, {str(case.root / "local/news/fleet.yaml"): yaml.safe_dump(added).encode()})
+    assert updater.healthy_done(case.run_job())
+    later, _ = _recorded_source(case, tmp_path)
+    updater._fetch_prepared_target(case.installation, later)
+    with pytest.raises(UpdateError) as refused:
+        updater.apply_or_continue(case.installation, target=later, from_prepared_remote=True)
+    assert ACCOUNT_CHANGED in str(refused.value) and "Changed: <home>/account/settings.json." in str(refused.value)
