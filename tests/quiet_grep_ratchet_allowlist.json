@@ -12,7 +12,6 @@
   "harness/rehearse-permissions-ladder.sh": 5,
   "harness/rehearse-staged-claude-update.sh": 7,
   "harness/validate-bot-change.sh": 34,
-  "library/skills/shopify/test.sh": 2,
   "tests/test_idle_markers.sh": 2,
   "tests/test_pane_send_box.sh": 3,
   "tests/test_plane_emit.sh": 1,
