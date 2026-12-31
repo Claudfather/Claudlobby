@@ -97,13 +97,14 @@ def _ask(terminal, root) -> CommandOutput:
         raise CommandFailure("conflict", f"{exc}; nothing was changed", hint=exc.hint) from exc
     terminal.say("", f"  App        {app.name}, number {app.number}, of {app.owner}", f"  Reaches    {_reaches(stand)}")
     terminal.say(*(f"  Lacks      {what}" for what in stand.lacks))
-    before = github_computer.saved(root).get(account_id)
+    links = github_computer.saved(root)
+    before = links.get(account_id)
     data = github_computer.told([stand])
     if before and (before.number, before.key) == (number, key):
         return CommandOutput({"saved": False} | data, lines=("That is saved already.", *_stands(stand)))
-    instead = "" if before is None else f", in place of the App {before.number}" if before.number != number else (
-        ", in place of its older key")
-    terminal.say(f"  Saves      its number and its key, in {root / github_computer.FOLDER}, for your user only{instead}", "")
+    instead = "" if account_id not in links else ", in place of what can't be read there" if before is None else (
+        ", in place of its older key" if before.number == number else f", in place of the App {before.number}")
+    terminal.say(f"  Saves      its number and its key, in {github_computer.place(root, account_id)}{instead}", "")
     if terminal.ask("Save it? Type yes, or press Enter to change nothing: ").lower() not in ("yes", "y"):
         return CommandOutput({"saved": False} | data, lines=("Nothing was changed.",))
     github_computer.save(root, link)

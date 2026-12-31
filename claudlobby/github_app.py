@@ -36,8 +36,8 @@ NEEDS = {
 _LEVELS = ("read", "write", "admin")
 _ACCOUNT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}")
 _REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}/[A-Za-z0-9._-]{1,100}")
-#: What git takes as a branch's name, and a little more.
-_BRANCH = re.compile(r"[^\x00-\x20\x7f~^:?*\[\\\ud800-\udfff]{1,255}")
+#: What git takes as a branch's name, and a little more. One that begins with "-" could count as an option.
+_BRANCH = re.compile(r"(?!-)[^ ~^:?*\[\\]{1,255}")
 #: What GitHub sends the browser back with, once the person confirmed.
 _CODE = re.compile(r"[A-Za-z0-9_-]{1,200}")
 #: How long an App's name can be there.
@@ -115,7 +115,7 @@ class Project:
 
     number: int  # which stays when it gets another name or owner
     name: str
-    main_branch: str  # GitHub names one for an empty repository too
+    main_branch: str | None  # GitHub names one for an empty repository too. None for a name that this computer doesn't take
     private: bool
     archived: bool
     size_kb: int
@@ -151,7 +151,7 @@ def reach(session, app: App, installation: Installation, key: str) -> Reach:
 def projects(session, app: App, installation: Installation, key: str) -> tuple[Project, ...]:
     """Every repository that ``app`` reaches at ``installation``, with what a person picks one by."""
     return tuple(Project(
-        _of(one, "id", int), _form(_REPOSITORY, one.get("full_name")), _form(_BRANCH, one.get("default_branch")),
+        _of(one, "id", int), _form(_REPOSITORY, one.get("full_name")), _branch(one.get("default_branch")),
         one.get("private") is not False, one.get("archived") is True, _of(one, "size", int, empty=True),
         str(one.get("pushed_at") or ""))
         for one in _pages(session, "/installation/repositories", _token(session, app, installation, key), "repositories"))
@@ -282,6 +282,11 @@ def _form(form: re.Pattern, value: Any) -> str:
     if not isinstance(value, str) or not form.fullmatch(value):
         raise _odd()
     return value
+
+
+def _branch(value: Any) -> str | None:
+    """A name with something in it that nobody sees is none, and hides no other repository."""
+    return value if isinstance(value, str) and _BRANCH.fullmatch(value) and value.isprintable() else None
 
 
 def _account(said: dict) -> str:

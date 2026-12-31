@@ -294,7 +294,7 @@ def test_a_team_that_has_an_app_sees_it_and_gets_no_second_one(crew, fake, githu
 
 
 def test_an_app_of_the_wrong_account_can_be_made_anew(crew, github, page):  # noqa: F811
-    github.app["owner"] = {"login": "bo", "type": "User"}
+    github.app["owner"] = github.account("bo") | {"type": "User"}
     crew.fleet.projects = {"site": ProjectConfig("site", "Site", repos=["acme/site"])}
     one = page()
     state = one.made(CODE, "acme")
@@ -305,7 +305,7 @@ def test_an_app_of_the_wrong_account_can_be_made_anew(crew, github, page):  # no
     assert (go["state"], go["app"], go["is_saved"]) == ("go", state["app"], True)
     crew.level.write_text(crew.level.read_text().replace(f"{NUMBER}='42'", f"{NUMBER}='43'"))
     assert "app" not in one.go("acme")  # it is another one by now
-    github.app["owner"], github.code = {"login": "acme", "type": "Organization"}, CODE
+    github.app["owner"], github.code = github.account("acme") | {"type": "Organization"}, CODE
     assert page().made(CODE, "acme")["wanted_for"] is None and crew.restarts == []
 
 

@@ -316,7 +316,7 @@ class _Session:
             self._secrets.update(v for v in values if v and len(v) >= 4)
 
     def scrub(self, text: str, limit: int = 120) -> str:
-        text = " ".join(str(text).split())
+        text = " ".join("".join(one if one.isprintable() else " " for one in str(text)).split())
         with self._lock:
             secrets = sorted(self._secrets, key=len, reverse=True)
         for secret in secrets:

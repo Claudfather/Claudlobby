@@ -21,6 +21,7 @@ from claudlobby.commands import connector_keys
 from claudlobby.plane.owner_source import fresh_owner_setup
 from tests.fixtures.fake_provider import endpoints, fake  # noqa: F401 - a fixture
 from tests.fixtures.key_crew import scripted
+from tests.fixtures.provider_status import PAGES
 from tests.test_connector_link import TOKEN, GitHub, keys  # noqa: F401 - a fixture
 from tests.test_operator_context import _gate_stand_ins
 from tests.test_team_from_choices import _choices, _marks, made  # noqa: F401 - a fixture
@@ -92,13 +93,15 @@ def test_a_person_links_github_before_there_is_a_team_and_sees_their_projects(co
     assert f"""
   App        crew-bots, number 42, of acme
   Reaches    2 projects of acme: acme/site and acme/api
-  Saves      its number and its key, in {computer.folder}, for your user only
+  Saves      its number and its key, in {computer.folder}/{ACME}.key
 """ in shown
     assert "Saved. The file that you gave still has the key in it.\nGitHub is linked for acme: 2 projects." in out
     # One file, for this account of the computer alone, with all of it. The computer still counts as one that never ran a team.
     [file] = computer.folder.iterdir()
-    assert file.name == f"{ACME}.json" and stat.S_IMODE(file.stat().st_mode) == 0o600
+    assert file.name == f"{ACME}.key" and stat.S_IMODE(file.stat().st_mode) == 0o600
     assert {stat.S_IMODE(one.stat().st_mode) for one in (computer.folder, computer.folder.parent)} == {0o700}
+    lines = [line for line in Path(pem).read_text().splitlines() if line]
+    assert max(sum(one in line for one in lines) for line in file.read_text().splitlines()) == 1  # and no line has all of the key
     fresh_owner_setup(computer.root, allow_absent=True)
     page = "https://github.com/apps/crew-bots/installations/new"
     assert computer.list() == {
@@ -122,6 +125,22 @@ def test_nothing_is_saved_without_a_yes(computer, pem, answers):
     assert not (computer.root / "state").exists()
 
 
+@pytest.mark.parametrize("case, says", [
+    ("refused", "GitHub knows no App with that number and this key"), ("no answer", "GitHub: HTTP 502"),
+    ("no list", "GitHub: HTTP 503"), ("two accounts, neither chosen", "no account was chosen")])
+def test_a_link_that_does_not_come_about_leaves_nothing(computer, github, pem, fake, case, says):  # noqa: F811
+    if case == "refused":
+        fake.on("GET", "/gh/app", 401, {})
+    elif case == "no answer":
+        fake.on("GET", "/gh/app", 502, {})
+    elif case == "no list":
+        fake.on("GET", r"/gh/installation/repositories.*", 503, {})
+    else:
+        github.installations = [github.on("acme"), github.on("beta", 778)]
+    status, out, _shown = computer.link("42", pem, "")
+    assert status == 4 and says in out and "nothing was changed" in out and not (computer.root / "state").exists()
+
+
 def test_what_github_does_not_give_is_said_with_what_to_do(computer, github, pem, fake):  # noqa: F811
     """An App on no account yet, then one with no projects, a suspended one, one on everything, one that may only read, and one
     that GitHub doesn't tell of. The link stays as it is through all of it."""
@@ -134,7 +153,7 @@ def test_what_github_does_not_give_is_said_with_what_to_do(computer, github, pem
     status, out, shown = computer.link("42", pem, "yes")
     assert status == 0 and "nothing yet: no projects are chosen" in shown
     assert "GitHub waits for you to choose projects of acme: https://github.com/apps/crew-bots/installations/new" in out
-    file = computer.folder / f"{ACME}.json"
+    file = computer.folder / f"{ACME}.key"
     before = file.read_bytes()
     assert "waits for you to choose" in stands(state="waits", suspended=False, name="acme")
     github.installations, github.repositories = [github.on("acme")], []
@@ -147,20 +166,25 @@ def test_what_github_does_not_give_is_said_with_what_to_do(computer, github, pem
     github.installations = [github.on("acme", contents="read")]
     lacks = "Contents: Read and write, to fetch a project and to bring work back to it"
     assert f"It lacks {lacks}." in stands(state="linked", lacks=[lacks])
+    assert f"  Lacks      {lacks}" in computer.link("42", pem)[2]
     fake.on("GET", r"/gh/installation/repositories.*", 502, {})
     assert "is not known now: GitHub: HTTP 502" in stands(state="not_told", name="acme", projects=0)
     fake.on("GET", "/gh/app", 401, {})
     assert "GitHub knows no App with that number and this key" in stands(state="not_told", page=None)
+    fake.on("GET", "/ghstatus", body=json.loads((PAGES / "github-api-incident.json").read_text(), object_hook=lambda one: one | (
+        {"name": "Down\x1b[2J\x9b now"} if "impact" in one else {})))
+    assert "an open incident at the provider: Down [2J now." in stands(state="not_told", name="acme")
     assert file.read_bytes() == before
 
 
 def test_the_next_app_of_an_account_takes_the_place_of_the_first(computer, github, keys, pem):  # noqa: F811
     assert computer.link("42", pem, "yes")[0] == 0
-    file = computer.folder / f"{ACME}.json"
+    file = computer.folder / f"{ACME}.key"
     assert "That is saved already." in computer.link("42", pem)[1]
-    file.write_text(json.dumps(json.loads(file.read_text()) | {"key": (keys / "other.pem").read_text()}))
+    file.write_text(json.dumps(json.loads(file.read_text()) | {"key": (keys / "other.pem").read_text().split("\n")}))
     assert "in place of its older key" in computer.link("42", pem, "")[2]
     file.write_text(json.dumps(json.loads(file.read_text()) | {"app": "41"}))
+    (computer.folder / ".tmp-github-x1").write_text("what a save that was cut off left")
     assert "in place of the App 41" in computer.link("42", pem, "yes")[2]
     assert [*computer.folder.iterdir()] == [file] and json.loads(file.read_text())["app"] == "42"
 
@@ -174,11 +198,13 @@ def test_each_account_has_its_own_link_and_its_own_state(computer, github, pem):
     assert "no account was chosen" in computer.link("42", pem, "")[1]
     data = computer.list()
     assert sorted(one["name"] for one in data["accounts"]) == ["acme", "beta"] and data["total"] == 4
-    (computer.folder / f"{BETA}.json").write_text('{"account": "beta", "app": "42", "key": "-----BEGIN')
+    (computer.folder / f"{BETA}.key").write_text('{"account": "beta", "app": "42", "key": ["-----BEGIN')
     acme, beta = sorted(computer.list()["accounts"], key=lambda one: one["name"] is None)
     assert acme["state"] == "linked" and (beta["id"], beta["state"], beta["projects"]) == (int(BETA), "not_told", 0)
     assert f"account number {BETA} is not known now: what is saved for it on this computer can't be read" in computer.run(LIST)[1]
-    assert computer.link("42", pem, "2", "yes")[0] == 0 and {one["state"] for one in computer.list()["accounts"]} == {"linked"}
+    status, out, shown = computer.link("42", pem, "2", "yes")
+    assert status == 0 and "in place of what can't be read there" in shown, out
+    assert {one["state"] for one in computer.list()["accounts"]} == {"linked"}
 
 
 def test_an_enterprises_app_that_is_nowhere_yet_is_not_saved(computer, github, pem):
@@ -189,13 +215,13 @@ def test_an_enterprises_app_that_is_nowhere_yet_is_not_saved(computer, github, p
 
 
 @pytest.mark.parametrize("content", [
-    "", "[]", "{}", '{"account": "acme", "app": 42, "key": "k"}', "[" * 100_000, '{"account": "acme", "app": "42", "key": " "}',
-    '{"account": "a\\u001b[2J", "app": "42", "key": "k"}'],
-    ids=["empty", "a list", "nothing in it", "a number", "too deep", "no key", "an odd name"])
+    "", "[]", "{}", '{"account": "acme", "app": 42, "key": ["k"]}', "[" * 100_000, '{"account": "acme", "app": "42", "key": [" "]}',
+    '{"account": "acme", "app": "42", "key": "k"}', '{"account": "a\\u001b[2J", "app": "42", "key": ["k"]}'],
+    ids=["empty", "a list", "nothing in it", "a number", "too deep", "no key", "a key in one piece", "an odd name"])
 def test_a_file_that_is_no_whole_link_is_told_and_nobody_is_asked(computer, fake, content):  # noqa: F811
     computer.folder.mkdir(parents=True)
-    (computer.folder / f"{ACME}.json").write_text(content)
-    for other in (".tmp-github-x1", "notes.json", "007.json"):  # what a save that was cut off left, and what isn't of here
+    (computer.folder / f"{ACME}.key").write_text(content)
+    for other in (".tmp-github-x1", "notes.key", "007.key"):  # what a save that was cut off left, and what isn't of here
         (computer.folder / other).write_text("{")
     [one] = computer.list()["accounts"]
     assert (one["name"], one["state"]) == (None, "not_told") and "link it again" in one["hint"] and fake.seen == []
@@ -210,8 +236,12 @@ def test_one_answer_fits_the_websites_line(computer, github, pem):
     assert len(data["projects"]) == github_computer.MOST and data["total"] == data["accounts"][0]["projects"] == 205
     assert [data["projects"][at]["name"] for at in (0, -1)] == ["acme/p204", "acme/p105"]
     assert "105 more. `claudlobby host github list WORD` shows only those" in computer.run(LIST)[1]
+    assert "205 projects of acme: acme/p0, acme/p1," in (shown := computer.link("42", pem)[2]) and "acme/p9 and 195 more" in shown
     assert [one["name"] for one in computer.list("P20")["projects"]] == [
         "acme/p204", "acme/p203", "acme/p202", "acme/p201", "acme/p200", "acme/p20"]
+    odd = ["--upload-pack=x", "ma\u202ein", "ma\x9bin", "two words", "", None, 7]  # a branch that one of them has hides no project
+    github.repositories = [repository(f"acme/p{at}", at + 1, default_branch=name) for at, name in enumerate(odd)]
+    assert [one["main_branch"] for one in computer.list()["projects"]] == [None] * len(odd)
     github.repositories = [repository(f"acme/{'n' * 95}{at}", at + 1, default_branch="ä" * 200) for at in range(100)]
     status, out, _shown = computer.run((*LIST, "--json"))
     assert status == 0 and len(out.encode()) <= 32 * 1024 and 0 < len(json.loads(out)["data"]["projects"]) < 100
@@ -256,17 +286,17 @@ def test_a_link_in_place_of_the_file_is_left_alone(computer, pem, tmp_path):
     """Else what it leads to would keep its old key, and nobody would know."""
     computer.folder.mkdir(parents=True, mode=0o755)
     (other := tmp_path / "elsewhere").write_text("mine")
-    (computer.folder / f"{ACME}.json").symlink_to(other)
+    (computer.folder / f"{ACME}.key").symlink_to(other)
     status, out, _shown = computer.link("42", pem, "yes")
     assert status == 4 and "is a symlink to" in out and other.read_text() == "mine"
-    assert (computer.folder / f"{ACME}.json").is_symlink()
+    assert (computer.folder / f"{ACME}.key").is_symlink()
     assert stat.S_IMODE(computer.folder.stat().st_mode) == 0o700  # it was open to others
 
 
 def test_no_bot_is_given_any_of_it(computer, github, pem, made, fake, monkeypatch):  # noqa: F811
     """What every bot of two teams starts with, beside a linked computer: no file of it has the App's key, its number or a token,
-    and each one's settings close the folder. Nor does what the commands say have them, also when GitHub refuses the App, or
-    the file is only half there."""
+    and each one's settings have the rules about its folder. Nor does what the commands say have them, also when GitHub
+    refuses the App, or the file is only half there."""
     teams = [made(_choices(_marks("online-store"), team="online-store")), made(_choices(["cast.ivo"]))]
     computer.root = teams[0][2].root
     computer.folder = computer.root / "state/keys/.github"
@@ -277,7 +307,7 @@ def test_no_bot_is_given_any_of_it(computer, github, pem, made, fake, monkeypatc
     said = [linked, computer.run(LIST)[1], json.dumps(computer.list())]
     fake.on("GET", "/gh/app", 401, {"message": f"no App {number}"})
     said += [computer.run(LIST)[1], json.dumps(computer.list()), computer.link(str(number), pem)[1]]
-    file = computer.folder / f"{ACME}.json"
+    file = computer.folder / f"{ACME}.key"
     file.write_bytes(file.read_bytes()[:-40])
     said += [computer.run(LIST)[1], json.dumps(computer.list())]
     secret = [line for line in Path(pem).read_text().splitlines() if "-----" not in line] + [str(number), TOKEN]

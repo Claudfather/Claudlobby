@@ -441,8 +441,8 @@ With `--json`, `connector keys list` puts these in `data`. No field has a value,
 ## GitHub for this computer
 
 `host github` links GitHub to the computer itself. That is apart from a team's own link (`connector link github`), and no bot is
-given it. It needs no team, so you can link GitHub first and see your projects before you start one. For now it lists them;
-nothing is fetched or sent yet.
+given it. It needs no team, so you can link GitHub first and see your projects before you start one. For now it only lists them:
+no project is copied to this computer, and nothing is sent to one.
 
 It takes a GitHub App of its own, not the one of a team. At GitHub, under the settings of the account that has your projects,
 make a new App: no webhook, only for that account, and one permission, "Contents: Read and write". GitHub adds "Metadata:
@@ -450,15 +450,16 @@ Read-only" itself. Generate a private key there, install the App and choose its 
 `claudlobby host github link --existing` in your own terminal. It asks for the App ID and the path of the key file, and shows the
 App and its projects before it asks for your yes.
 
-- **What it may do** is what you gave it at GitHub: read and write the content of the projects you chose. It can't open pull
-  requests or issues, or change a project's settings.
+- **What it may do** is what you gave it at GitHub: read and write the content of the projects you chose, their main branch too
+  unless GitHub protects it. It can't open pull requests or issues, or change a project's settings.
 - **Where the key is:** in a file under the installation's `state/keys/.github/`, one for each account at GitHub. Delete the file
   that you downloaded when you don't need it any more.
 - **Other projects, or none:** choose them on the App's page at GitHub. `list` asks GitHub each time, so it always has your last
   choice.
-- **Projects in two accounts,** such as your own and an organization's: link one App for each. Another App for the same account
-  takes the place of the first.
-- **To end it,** delete the App at GitHub, then the account's file in that folder.
+- **Projects in two accounts,** such as your own and an organization's: link one App for each.
+- **Another App, or a new key for the same one:** run `link` again. What was saved for that account is replaced.
+- **To end it,** delete the App at GitHub, then the account's file in that folder. Its name is the account's number at GitHub,
+  `id` in `list --json`.
 
 With `--json`, `list` puts this in `data`:
 
@@ -467,8 +468,9 @@ With `--json`, `list` puts this in `data`:
 | `accounts[]` | One for each linked account. An empty list when GitHub isn't linked |
 | `accounts[].state` | `linked`; `waits` for you at GitHub, to choose projects or, when it is `suspended`, to lift that; or `not_told`, with the reason in `why` and what to do in `hint` |
 | `accounts[].id`, `name`, `page` | GitHub's number for the account and its name, and the page where its projects are chosen. The last two can be null when it is not told |
+| `accounts[].why`, `hint` | Null, but for a link that is not told. `hint` can be null then, too |
 | `accounts[].all_projects`, `projects`, `lacks[]` | Whether the App is on all projects of the account, later ones too, how many it reaches now, and each permission that it lacks |
-| `projects[]` | At most 100, and as many as fit in 30 KiB, the ones that somebody last pushed to first: `id`, `name`, `main_branch`, `private`, `archived` and `size_kb` |
+| `projects[]` | At most 100, and as many as fit in 30 KiB, the ones that somebody last pushed to first: `id`, `name`, `main_branch` (null when its name has a character that this computer doesn't take), `private`, `archived` and `size_kb` |
 | `total` | How many projects there are, or how many with WORD in their name |
 
 `link --json` has the same fields for the account it was run for, and `saved`.

@@ -110,5 +110,5 @@ own, and no older file is changed or deleted, so the path that a running bot has
 started with. A line that names a file of your own keeps working. A bot with
 [shared-config isolation](fleet-yaml-schema.md) on cannot read this folder with Claude's own tools.
 
-`state/keys/.github/` is not a fleet's. It has [GitHub for this computer](key-commands.md#github-for-this-computer), and no `.env`
-names a file of it.
+`state/keys/.github/` is not a fleet's. It has [GitHub for this computer](key-commands.md#github-for-this-computer), which no
+`.env` is given.

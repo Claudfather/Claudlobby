@@ -1,7 +1,7 @@
 """GitHub linked to this computer itself, not to a team (#3403): by a GitHub App that no bot works as. So a person sees which of
 their projects at GitHub it reaches, also before there is a team. ``commands/host_github.py`` has the words.
 
-One file for each account at GitHub, ``state/keys/.github/<the account's own number>.json``, holds the App's number and its key.
+One file for each account at GitHub, ``state/keys/.github/<the account's own number>.key``, holds the App's number and its key.
 It is written whole or not at all, so half a link is never there, and the account's next App takes its place. No bot is given
 any of it.
 
@@ -19,7 +19,7 @@ from .dotenv import KEY_FILES, _write_config, key_file_copy, private_folder, ref
 
 _OWN = ".github"  # no team's folder begins with a dot
 FOLDER = f"{KEY_FILES}/{_OWN}"
-_FILE = re.compile(r"([1-9][0-9]*)\.json")
+_FILE = re.compile(r"([1-9][0-9]*)\.key")
 #: What this computer needs of the App, in the form of ``github_app.NEEDS``.
 NEEDS = {"contents": ("Contents", "write", "to fetch a project and to bring work back to it")}
 #: How many projects one answer has at most, and how long it may be as JSON: the website takes 32 KiB of this computer at once.
@@ -60,17 +60,24 @@ class Stand:
 def deny_rules(root) -> tuple[str, ...]:
     """The rules about the folder in the settings of every bot, whether or not it is there (``composer.compose_settings_local``).
     With two slashes, as the rules beside them."""
-    place = Path(root) / FOLDER
-    return f"Read(/{place}/**)", f"Edit(/{place}/**)", f"Bash(*{FOLDER}*)"
+    folder = Path(root) / FOLDER
+    return f"Read(/{folder}/**)", f"Edit(/{folder}/**)", f"Bash(*{FOLDER}*)"
 
 
-def save(root, link: Link) -> Path:
+def place(root, account_id: str) -> Path:
+    return Path(root) / FOLDER / f"{account_id}.key"
+
+
+def save(root, link: Link) -> None:
     """Link the account to this App, in place of the one it had."""
-    path = private_folder(Path(root), _OWN) / f"{link.account_id}.json"
+    private_folder(Path(root), _OWN)
+    path = place(root, link.account_id)
     refuse_unsafe_destination(path)
-    content = {"account": link.account, "app": link.number, "key": link.key}
+    # The key line by line, as in a key file of its own, so that whoever searches files for a word finds a line and not a whole key.
+    content = {"account": link.account, "app": link.number, "key": link.key.split("\n")}
     _write_config(path, f"{json.dumps(content, indent=1)}\n".encode(), replace=True, prefix=key_file_copy("github"))
-    return path
+    for cut_off in path.parent.glob(f"{key_file_copy('github')}*"):  # by a save before this one
+        cut_off.unlink(missing_ok=True)
 
 
 def saved(root) -> dict[str, Link | None]:
@@ -89,8 +96,9 @@ def _read(path: Path, account_id: str) -> Link | None:
 
     try:
         said = json.loads(read_file(path))
-        link = Link(account_id, said["account"], said["app"], said["key"])
-        whole = _ACCOUNT.fullmatch(link.account) and re.fullmatch("[1-9][0-9]*", link.number) and link.key.strip()
+        link = Link(account_id, said["account"], said["app"], "\n".join(said["key"]))
+        whole = (_ACCOUNT.fullmatch(link.account) and re.fullmatch("[1-9][0-9]*", link.number) and link.key.strip()
+                 and isinstance(said["key"], list))
     except (OSError, ValueError, LookupError, TypeError, AttributeError, RecursionError):
         return None
     return link if whole else None
