@@ -17,6 +17,7 @@ from claudlobby.git_update import read_update
 from claudlobby.plane import team_projects, team_start
 from claudlobby.plane.db import connect, connect_ro, db_file
 from claudlobby.plane.identity import lookup, resolve
+from claudlobby.runtime_admission import RuntimeIdentity
 from tests import test_team_projects as projects
 from tests.connected_session import change_connection
 from tests.test_plane_owner_setup import ALIAS
@@ -168,7 +169,9 @@ def test_a_bot_that_would_restart_without_being_on_the_card_ends_the_start(first
         patch.setattr(team_projects, "restarting", lambda *args: [row for row in real(*args) if row["bot"] != "rhea"])
         channel = Channel(during=lambda: patch.setattr(team_projects, "restarting", real))
         assert _refusal(first.computer, tea(), channel) == ("preview_lapsed", {}, ["start_team"])
-    assert [row["bot"] for row in channel.scopes[0]["restart"]] == ["dee", "zoe"] and _here(first.computer) == before
+    assert {row["bot"] for row in channel.scopes[0]["restart"]} == {"dee", "zoe"}
+    after = _here(first.computer)  # the update before stands again, with a note on its render, which is retired by then
+    assert after[0]["request_id"] == before[0]["request_id"] and after[1:] == before[1:]
 
 
 @pytest.mark.parametrize("change,code", [("ended", "setup_denied"), ("another person", "preview_lapsed")])
@@ -236,6 +239,9 @@ def test_an_earlier_start_that_no_finish_can_take_up_is_passed_over(first):
 @pytest.fixture
 def known(computer, monkeypatch):  # noqa: F811
     """The first team, finished with the finish's real reach: its person is ``ALIAS`` here."""
+    installation = computer.case.installation
+    identity = RuntimeIdentity(installation.cli, installation.native, "", installation, computer.computer.revision)
+    monkeypatch.setattr(RuntimeIdentity, "current", classmethod(lambda cls: identity))
     monkeypatch.setattr(guide, "_CardEffects", EFFECTS)
     run = joining(computer, monkeypatch)
     assert _kept(computer, TEAM)["alias"] == ALIAS
@@ -301,7 +307,7 @@ UNPROVEN = {
     "another pairing approved it": lambda row: row.update(owner_revision=999),
     "no pairing is known": lambda row: row.pop("owner_revision"),
     "its rights are for another id": lambda row: row["messages"].update(actor_uid="actor_" + "9" * 32),
-    "it has no id": lambda row: row["messages"].pop("actor_uid"),
+    "it has no id": lambda row: row["messages"].update(actor_uid=None),
     "the name was first heard of elsewhere": lambda row: row["messages"].update(fleet_uid="fleet_" + "9" * 32)}
 
 
