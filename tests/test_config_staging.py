@@ -945,7 +945,7 @@ def test_stage_renders_bots_timers_and_host_guards_without_live_writes(staging_c
     assert any(item["phase"] == "ingest" for _, item in linux)
     assert all(item["phase"] == "producers" for _, item in linux
                if item["scope"] == "fleet")
-    with pytest.raises(PlanError, match="current generated unit"):
+    with pytest.raises(PlanError, match="service files are not as they were published"):
         current_git_declarations(snapshot_from_plan(plan, case.package.installation, plan.revision), "Linux")
     for bot in ("primary-manager", "primary-worker"):
         directory = case.paths.bot_runtime(bot)

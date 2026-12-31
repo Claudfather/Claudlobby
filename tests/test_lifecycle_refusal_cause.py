@@ -284,7 +284,7 @@ def test_each_door_names_a_generated_unit_that_differs_from_its_committed_config
     rc = main(["--root", str(worker.root), "--json", *DRIFT_COMMANDS[command]])
     body = json.loads(capsys.readouterr().out)
     expected_rc, code, refusal = _drift_refusal(command)
-    cause = f"current generated unit differs from its committed configuration: {unit} (changed: other mode)"
+    cause = f"a service file is not as it was published: {unit} (changed: other mode)"
     assert (rc, body["ok"], body["error"]["code"]) == (expected_rc, False, code), body
     assert body["error"]["message"] == f"{refusal}: {cause}"
     assert body["data"]["cause"] == cause
