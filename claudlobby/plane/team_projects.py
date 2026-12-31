@@ -442,9 +442,6 @@ class CardChange:
         if current != self.owner:
             raise AccessDenied("preview_lapsed")
 
-    def names_all(self):
-        all_named(self.access, self.package, self.fleet, self.card["bots"], self.only)
-
     def still_right(self):
         """Under the update lock, just before a change is reserved: no team's goal is waiting to be sent and no start is
         unfinished (``goal_unsent``), no bot restarts that the card didn't name (``preview_lapsed``), and the copies of an
@@ -453,7 +450,7 @@ class CardChange:
         installation = self.package.installation
         if finish_waits(self.access, installation, team_state(self.access, installation)):
             raise AccessDenied("goal_unsent")
-        self.names_all()
+        all_named(self.access, self.package, self.fleet, self.card["bots"], self.only)
         if self.added is not None:
             self.added.unmoved()
 

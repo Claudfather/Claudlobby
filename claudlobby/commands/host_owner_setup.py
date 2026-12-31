@@ -617,7 +617,7 @@ class _CardEffects:
         """The recorded names that this start's person keeps, as they are theirs here already: ``{alias: actor uid}``
         (``team_start.own_names``). None but for a start in the form that also starts a team beside others."""
         from ..plane.team_start import own_names
-        return own_names(self.store) if getattr(self.card, "beside", False) else {}
+        return own_names(self.store) if self.card.beside else {}
 
     def taken(self, mine=()):
         """Every short name already used here: recorded actors (people and bots) but ``mine``, and this team's bots."""
@@ -667,8 +667,8 @@ class _SetupCard:
     finish keeps its record (``messages``) and who finishes (``finish``) beside the launched ``goal``.
     ``plane/team_start.py``'s ``StartCard`` answers the same for a team start."""
 
-    #: This card never says that the person may answer the bots' questions.
-    answers = False
+    #: This card never says that the person may answer the bots' questions, and its team never starts beside others.
+    answers = beside = False
 
     def __init__(self, store, grant):
         self.store, self.grant, self.fleet = store, grant, grant.fleet
@@ -1813,7 +1813,7 @@ def _team_run(paths, store, package, state, team, *, consent, ssh, checked=None)
             raise StdioRefused("team_start_failed")
         if not asked and "goal" not in team and current["state"] in ("goal_unsent", "unfinished"):
             return _finish_team(paths, store, package, current, consent=consent, checked=checked)
-        if asked and current["state"] != "failed":  # one that failed and is passed over doesn't stand any more
+        if asked:
             _not_yet_started(store, package.installation, current, asked["team_id"], beside=beside)
         if current["state"] == "launching":
             raise StdioRefused("busy")
@@ -1842,22 +1842,20 @@ def _team_run(paths, store, package, state, team, *, consent, ssh, checked=None)
 
 
 def _not_yet_started(store, installation, current, team_id, *, beside):
-    """Refuses a team made from choices when a start of this very team still stands, or when the computer's newest
-    (``current``, ``team_state``'s) waits for its finish; ``beside`` others only while a finish can still take that up."""
+    """Refuses a team made from choices when a start of this very team still stands (one that failed and is passed over
+    doesn't), or when the computer's newest (``current``, ``team_state``'s) waits for its finish; ``beside`` others only
+    while a finish can still take that up."""
     from .owner_stdio import StdioRefused
     from ..plane import team_start
-    card = team_start.recorded_start(store, current["request_id"]) if "request_id" in current else None
-    if card is None:
-        return
-    own, state = card, current
-    if card.start.get("team_id") != team_id:  # an older one's, then
-        state = team_start.team_state(store, installation, team_id=team_id)
-        own = team_start.recorded_start(store, state["request_id"]) if "request_id" in state else None
-    if own is not None and state["state"] != "failed":
-        raise StdioRefused("already_started", data={"team": own.fleet, "start": state["state"]})
+
+    def refuse(code, state, **more):
+        raise StdioRefused(code, data={"team": team_start.recorded_start(store, state["request_id"]).fleet, **more})
+    own = team_start.team_state(store, installation, team_id=team_id)
+    if "request_id" in own and own["state"] != "failed":
+        refuse("already_started", own, start=own["state"])
     if (team_start.finish_waits(store, installation, current) if beside
             else current["state"] in ("goal_unsent", "unfinished")):
-        raise StdioRefused("earlier_start_unfinished", data={"team": card.fleet})
+        refuse("earlier_start_unfinished", current)
 
 
 def _can_finish(store, package, card, record):

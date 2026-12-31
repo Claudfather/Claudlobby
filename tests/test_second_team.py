@@ -136,20 +136,23 @@ def test_what_stands_in_the_way_is_told_while_every_bot_still_runs(first, monkey
     assert _here(first.computer) == before
 
 
-@pytest.mark.parametrize("code", ["bot_waiting", "unpublished_changes", "recording_off", "preview_lapsed"])
+@pytest.mark.parametrize("code", ["bot_waiting", "unpublished_changes", "recording_off"])
 def test_what_came_up_while_the_card_was_open_is_told_and_nothing_stops(first, monkeypatch, code):
-    """``preview_lapsed``: a bot that was stopped when the card was made runs again, so it would restart without being named."""
-    before, real, looks = _here(first.computer), team_projects.restarting, []
-
-    def one_later(*args):
-        looks.append(1)
-        return [row for row in real(*args) if len(looks) > 1 or row["bot"] != "rhea"]
+    before = _here(first.computer)
     with monkeypatch.context() as patch:
-        if code == "preview_lapsed":
-            patch.setattr(team_projects, "restarting", one_later)
-        channel = Channel(during=lambda: code == "preview_lapsed" or IN_THE_WAY[code](first, patch))
+        channel = Channel(during=lambda: IN_THE_WAY[code](first, patch))
         assert _refusal(first.computer, tea(), channel) == (code, {}, ["start_team"])
     assert _here(first.computer) == before
+
+
+def test_a_bot_that_would_restart_without_being_on_the_card_ends_the_start(first, monkeypatch):
+    """One that was stopped when the card was made, and runs again by the yes."""
+    before, real = _here(first.computer), team_projects.restarting
+    with monkeypatch.context() as patch:
+        patch.setattr(team_projects, "restarting", lambda *args: [row for row in real(*args) if row["bot"] != "rhea"])
+        channel = Channel(during=lambda: patch.setattr(team_projects, "restarting", real))
+        assert _refusal(first.computer, tea(), channel) == ("preview_lapsed", {}, ["start_team"])
+    assert [row["bot"] for row in channel.scopes[0]["restart"]] == ["dee", "zoe"] and _here(first.computer) == before
 
 
 def test_an_earlier_start_that_no_finish_can_take_up_is_passed_over(first):
