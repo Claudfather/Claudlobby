@@ -645,12 +645,12 @@ def _channel_file(bot) -> Path:
 
 
 def _settings_files(bot, fleet, paths) -> list[Path]:
-    """The Claude settings files of a bot, the one that wins last."""
+    """The Claude settings files of a bot, the one that wins last. An administrator can have more than one."""
     from .composer import account_settings_path
 
     folder, managed = paths.bot_runtime(bot.bot_id) / ".claude", managed_settings_path()
     return [account_settings_path(bot, fleet, paths), folder / "settings.json", folder / "settings.local.json",
-            *([managed] if managed else [])]
+            *([managed, *sorted(managed.with_name("managed-settings.d").glob("*.json"))] if managed else [])]
 
 
 def _account_files(bot, fleet, paths) -> list[Path]:
@@ -701,8 +701,7 @@ def _files_of(context, name: str) -> list[Path]:
     managed = managed_settings_path()
     return [Path.home() / ".env", paths.root / ".env", paths.fleet_config_dir / ".env", folder / ".env", folder / "bot.conf",
             folder / ".mcp.json", *_settings_files(bot, fleet, paths), *_account_files(bot, fleet, paths),
-            *([managed.with_name("managed-mcp.json"), *sorted(managed.with_name("managed-settings.d").glob("*.json"))]
-              if managed else []),
+            *([managed.with_name("managed-mcp.json")] if managed else []),
             *(paths.fleet_config_dir / one for one in bot.secret_files.values()),
             *([_channel_file(bot)] if telegram_handle(bot) is not None else [])]
 

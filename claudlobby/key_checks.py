@@ -1320,11 +1320,13 @@ def _uses_sign_in(bot, gh: str | None) -> bool:
     """A bot's GitHub projects clone and push through ``gh``'s credential
     helper, which the composer writes unless the bot's App serves all of
     github.com (``composer._compose_project_gitconfig`` and
-    ``compose_bot_gitconfig``). A bot whose ``github`` line names its login
-    uses it, projects or not, where that line says so."""
-    if (line := github_login.named(bot)) is not None:
+    ``compose_bot_gitconfig``). So does one whose ``github`` line gives every
+    owner this sign-in: an update writes that for a bot that may never use
+    GitHub. A line that names it beside another login needs it, projects or not."""
+    line = github_login.named(bot)
+    if line is not None and not line.plain:
         return bool(gh) and line.has(github_login.COMPUTER)
-    app = getattr(bot, "github_app", None)
+    app = getattr(bot, "github_app", None) if line is None else None
     return bool(gh) and not (app and app.host_generic) and any(
         getattr(project, "github", None) for project in getattr(bot, "projects", ()) or ())
 

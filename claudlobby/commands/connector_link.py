@@ -211,7 +211,7 @@ def next_steps(changes, app, reached, used: dict) -> list[str]:
         return [what, f"What that takes is in {path} already. Run `{APPLY_SETTINGS}` to bring it to the bots."]
     return [what, f"Change {path} as follows, then run `{APPLY_SETTINGS}`. The line numbers are those of the file as it is now.",
             *by_hand, "",
-            *([] if used else [f"The bots of {fleet.name} then use it, but for one whose own lines name another login. To give it "
+            *([] if used else [f"The bots of {fleet.name} then use it, but for one whose own line you leave as it is. To give it "
                                "to some of them alone, put both `connectors:` and `github_app:` under those bots, and neither "
                                "under `defaults:`.",
                                "If `gh` is signed in on this computer too, that stays. The bots' own `gh` and `git` then don't "
@@ -224,7 +224,8 @@ def _by_hand(path: Path, facts: dict[str, str], lack: list[str], *, all_use_it: 
 
     Of a name that stands twice in one place the loader takes the last one and says nothing. So what is there already is named
     with its line, to be changed there, and never shown as something to add. The bots that ``lack`` the ``facts`` have the
-    App's login. Without one no bot has it, and the team gets both.
+    App's login. Without one no bot has it, and the team gets both. A bot's own line that names a login counts before the
+    team's, and an update writes one for most bots, so those are to be changed too.
     """
     text = path.read_text(encoding="utf-8")
     top, now = yaml.compose(text, Loader=yaml.SafeLoader), yaml.safe_load(text)["fleet"]
@@ -233,7 +234,9 @@ def _by_hand(path: Path, facts: dict[str, str], lack: list[str], *, all_use_it: 
     team = not lack or all_use_it or shared.get("enabled", bool(shared))
     places = dict.fromkeys(("defaults",) if team and not (bots[bot] or {}).get("github_app") else ("bots", bot)
                            for bot in lack if bot in bots) if lack else [("defaults",)]
-    steps = [line for place in places for line in _in_place(top, now, place, facts, login=not lack)]
+    own = [] if lack else [bot for bot, its in bots.items() if any(one.login for one in _connectors_of(its or {}, where="a bot"))]
+    steps = [line for place in places for line in _in_place(top, now, place, facts, login=not lack and len(own) < len(bots))]
+    steps += [line for bot in own for line in _in_place(top, now, ("bots", bot), {}, login=True)]
     if steps and not lack and any(one.name == "github" and one.server for its in (now.get("defaults"), *bots.values())
                                   for one in _connectors_of(its or {}, where="a bot")):
         steps += ["", "The GitHub server that bots have now goes with this: they use `gh` and `git` instead."]
@@ -252,7 +255,7 @@ def _in_place(top, now: dict, place: tuple[str, ...], facts: dict[str, str], *, 
     facts = facts | ({"enabled": "true"} if has.get("enabled") is False else {})
     lines = [f"{name}: {value}" for name, value in facts.items()]
     key, block = _at(node, "github_app")
-    if key is None:  # what it has of one from elsewhere, by `<<:`, would go with a new one
+    if facts and key is None:  # what it has of one from elsewhere, by `<<:`, would go with a new one
         lines += [f"{name}: {json.dumps(value)}" for name, value in has.items() if name not in facts]
         add += [f"{pad}github_app:", *(f"{pad}  {line}" for line in lines)]
     elif any(str(has.get(name)) != value for name, value in facts.items()):
@@ -266,14 +269,15 @@ def _in_place(top, now: dict, place: tuple[str, ...], facts: dict[str, str], *, 
 
 
 def _login(node, now: dict, of: str, pad: str) -> tuple[list[str], list[str]]:
-    """The line that gives a team the App's login: what to add to its ``defaults:``, and what to change there."""
-    was = _connectors_of(now, where="`defaults:`")
+    """The line that gives a team or a bot the App's login: what to add to ``of``, and what to change there."""
+    was = _connectors_of(now, where=of)
     if any(one.login and one.login.kind == "app" for one in was):
         return [], []
     of_github = [one for one in was if one.name == "github"]
     owners = ", ".join(f"{owner}: " + (f"{{key: {login.key}}}" if login.key else login.kind)  # who has another login keeps it
                        for one in of_github for owner, login in one.owners.items())
-    line = f"github: {{login: app, owners: {{{owners}}}}}" if owners else "github: {login: app}"
+    line = "github: {login: app" + (f", owners: {{{owners}}}" if owners else "") + (
+        "}" if all(one.guide for one in of_github) else ", guide: false}")
     key, names = _at(node, "connectors")
     if key is None:  # it has none, or has it from elsewhere by `<<:`, or has the two older lists, which can't stand beside it
         moved = [_entry(one) for one in _merge_connectors(was) if one.name != "github"]

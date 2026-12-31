@@ -157,8 +157,7 @@ def _settings(context, name) -> list[Path]:
     what an administrator sets for the whole computer."""
     bot, fleet, paths, managed = context.fleet.bots[name], context.fleet, context.paths, managed_settings_path()
     return [*_settings_files(bot, fleet, paths), account_settings_path(bot, fleet, paths).with_name("CLAUDE.md"),
-            *([managed.with_name("CLAUDE.md"), managed.with_name("managed-mcp.json"),
-               *managed.with_name("managed-settings.d").glob("*.json")] if managed else [])]
+            *([managed.with_name("CLAUDE.md"), managed.with_name("managed-mcp.json")] if managed else [])]
 
 
 def _written_for(snapshot, folder) -> list[Path]:

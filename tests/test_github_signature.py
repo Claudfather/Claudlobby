@@ -25,6 +25,7 @@ import pytest
 import claudlobby.composer as comp
 from claudlobby import review_queries
 from claudlobby.config import BotConfig, FleetConfig, GithubAppConfig, ConnectorEntry
+from claudlobby.github_login import GH_VARIABLES, WRAPPER_VARIABLES
 from claudlobby.plane.daemon import PlaneDaemon, probe_daemon
 from tests.conftest import _write_exec, constructed_env, load_lib_module, make_paths
 from tests.plane_fixtures import _dispatch
@@ -1110,13 +1111,16 @@ def test_only_the_signature_line_is_checked_against_the_list(guarded, listed, si
 def test_no_token_reaches_the_recording_programs(tmp_path, plane):
     native = broken_native(tmp_path, "import uuid  # noqa: E402\n", "import uuid  # noqa: E402 \n")
     recorder, seen = native / "plane-emit.sh", tmp_path / "seen"
-    _write_exec(recorder, f'#!/bin/bash\ncat >/dev/null\necho "${{GH_TOKEN-none}} ${{GITHUB_TOKEN-none}}" >> {seen}\n')
+    tokens = *GH_VARIABLES, *WRAPPER_VARIABLES
+    assert f"        unset {' '.join(tokens)}\n" in (NATIVE / "gh-post.sh").read_text()  # where it reports an error itself
+    reads = " ".join(f"${{{name}-none}}" for name in tokens)
+    _write_exec(recorder, f'#!/bin/bash\ncat >/dev/null\necho "{reads}" >> {seen}\n')
     bot = Bot(tmp_path, plane.env, native=native)
-    assert bot.gh("issue", "create", "-t", "T", "-b", "x", GH_TOKEN="placeholder").returncode == 0
+    assert bot.gh("issue", "create", "-t", "T", "-b", "x", **dict.fromkeys(tokens, "placeholder")).returncode == 0
     end = time.monotonic() + 30
     while seen.read_text().count("\n") < 2 and time.monotonic() < end:
         time.sleep(0.05)
-    assert seen.read_text() == "none none\n" * 2
+    assert seen.read_text() == "none none none none\n" * 2
     assert {c["login"] for c in bot.calls()} == {"app"}
 
 

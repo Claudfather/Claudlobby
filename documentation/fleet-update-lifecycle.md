@@ -133,6 +133,34 @@ The operator gate (the `authorize` stage) comes first, before any new operation 
 
 An update that carries a change you approved, such as a mission, a new bot or your own edits with `config apply`, rewrites nothing. Neither does the update that brings this version: the next one does.
 
+<a id="the-github-login-of-each-bot"></a>**An update writes down which GitHub login a bot has.** Without a [`github` line that names a login](fleet-yaml-schema.md#the-github-login-of-a-bot), a bot has the one that its older settings give it. `claudlobby host update apply` puts that login into the bot's own `connectors:` where nothing changes for the bot, keeps the file from before beside the new one, and says which bots got a line. It never asks about a login, and none holds an update up.
+
+| The bot has today | Its line |
+|---|---|
+| nothing about GitHub in `fleet.yaml` | `github: {login: computer, guide: false}` |
+| the guide `github` without its server | `github: {login: computer}` |
+| the team's App | `github: {login: app, guide: false}` |
+
+A bot that has the guide keeps it, and its line then says nothing of a guide.
+
+These bots get no line, and their older settings are read as before. The end of each `claudlobby host update apply` names them with the reason, and says what to do where you can do something:
+
+- one whose `gh` has a saved `GH_TOKEN` or `GITHUB_TOKEN`, with or without the App. Its `git` may sign in with something else, and a line names one login for both;
+- one with the App whose `git` would reach GitHub at another address or with another login;
+- one for which the line would change any other file;
+- one with the App that lacks one of the App's three values;
+- one with a token for `gh` in a Claude settings file, which counts before a line too, or with such a file that can't be read;
+- one of which nobody can tell the login, such as with a line in `.env` that only a shell can read, with a token in its running session that none of its settings give, or with a session that can't be read;
+- each bot of a file that can't be changed in place, or whose lines can't be compared. Here the update names the file.
+
+For the first three it also says the line itself. When you want that login for both `gh` and `git`, put it into the bot's `connectors:` and run `claudlobby config apply`.
+
+A bot with the GitHub MCP server, with the connector `github-app`, or with another login for some owners (`git_credentials:`, or `orgs:` of `github_app:`) gets no line yet, and the update doesn't name it.
+
+Two things an update can't see. One is an address that none of the bot's checkouts has: with the App's line, `git` then reaches GitHub over HTTPS as the App where it may have used your SSH key. The other is a token that a stopped bot would get from elsewhere than its settings. With a line, it no longer counts.
+
+`claudlobby update` writes no line.
+
 <a id="a-refused-change"></a>**A mission or project change that stopped nobody ends as refused.** That holds whatever ended it: its own preparation, a bot at work for the whole wait, a command that didn't pause, a file that changed meanwhile, or a run that ended before its first stop. Nothing was stopped or changed. The change stays on record as refused, `status` says why under `closed`, and `config mission status` still answers for its request. Another change or an update can follow at once. The updater looks at every bot first. The change stays open for `host update continue` when a bot's session went down meanwhile and its service did not, because only this change starts it again, and when the service manager can't tell how a bot is. An approval counts for its one request, so preview the change again to make it. From its first stop on, a change is finished with `host update continue`, as any update.
 
 These stay on record instead, at `phase: prepare` with no `job_dispatch`:

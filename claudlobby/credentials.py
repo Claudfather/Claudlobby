@@ -319,7 +319,8 @@ def declared_for_fleet(fleet, paths) -> tuple[Declared, set[str]]:
     for bot_name in sorted(bots):
         bot = bots[bot_name]
         equipped = getattr(bot, "connectors", [])
-        integrations |= {entry.name for entry in equipped} - {entry.name for entry, _ in connectors.wired(paths, equipped)}
+        integrations |= ({entry.name for entry in equipped if entry.guide}
+                         - {entry.name for entry, _ in connectors.wired(paths, equipped)})
         needs = declared_by_bot(bot_name, bot, paths, projects=projects)
         found.unread |= getattr(needs, "unread", {})
         for req in needs:

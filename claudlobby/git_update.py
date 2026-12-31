@@ -3290,8 +3290,8 @@ def _candidate_kept(record):
 
 
 def _settings_files(record):
-    """What status says of an update that has put one list, ``connectors:``, into a settings file (#2156), or had to leave
-    one as it is, or None. It is so whether or not every bot came back."""
+    """What status says of an update that has put one list, ``connectors:``, into a settings file (#2156) or the GitHub login
+    of its bots (#3402), or had to leave one as it is, or None. It is so whether or not every bot came back."""
     if record.get("phase") != "done" or not record.get("config_committed"):
         return None
     said, agreed = [], record.get("settings_yes")
@@ -3299,21 +3299,28 @@ def _settings_files(record):
     for row in (record.get("publication") or {}).get("rows", ()):
         if not row.get("rewritten"):
             continue
-        name = _short_paths(record, row["target"])
+        name, logins = _short_paths(record, row["target"]), (record.get("logins") or {}).get(row["target"])
+        lists, line = not logins or logins["lists"], f"a `github` line for {_named(logins['bots'])}" if logins else ""
         if row["status"] == "left":
-            said.append(f"{name} couldn't be replaced ({row['left']}), so it keeps its two lists, `mcp:` and `integrations:`. "
+            said.append(f"{name} couldn't be replaced ({row['left']}), so it "
+                        + ("keeps its two lists, `mcp:` and `integrations:`. " if lists else f"doesn't have {line}. ")
                         + ("The bots run with what you said yes to." if agreed else "Nothing is different for a bot.")
                         + " claudlobby config apply puts it in use as it is, and the next update after that tries again."
                         if row["left"] else f"{name} was saved while the update was at work, and it stays as it was saved. That "
                         f"isn't in effect yet: the bots run with {before}. claudlobby config apply shows it and asks.")
             continue
-        said.append(f"{name} has one list now, `connectors:`, in place of `mcp:` and `integrations:`. "
-                    + ("You said yes to what that changed." if agreed else "Nothing changed for a bot."))
+        if lists:
+            said.append(f"{name} has one list now, `connectors:`, in place of `mcp:` and `integrations:`. "
+                        + ("You said yes to what that changed." if agreed else "Nothing changed for a bot."))
+        if line:
+            said.append(f"{name} {'also ' if lists else ''}has {line} now, which names the login for `gh` and `git`. "
+                        "That changed nothing for a bot.")
         if row.get("kept") and os.path.lexists(row["kept"]):
             said.append(f"The file from before is beside it: {Path(row['kept']).name}.")
     said += [f"{_short_paths(record, path)} keeps its two lists, `mcp:` and `integrations:`"
              + (f": {_short_paths(record, why)}" if why else "") + ". Both forms are read."
              for path, why in sorted((record.get("lists_kept") or {}).items())]
+    said += [_short_paths(record, sentence) for sentence in record.get("logins_left") or ()]
     return " ".join(said) or None
 
 

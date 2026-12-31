@@ -5,16 +5,20 @@ both, and others for some owners. Without that the older settings count, ``githu
 which can give the two different ones. Whatever composes, checks or shows a login asks here, and for the line it is
 also here that both are told their login (``git_addresses``, ``git_part``, ``gh_part``).
 
-A login never stands in for another. When one fails, the command fails.
+A login never stands in for another. When one fails, the command fails. That holds for a token that one ``gh`` call brings
+itself too (``GH_TOKEN=$OTHER gh pr list``): it counts for that call, and the line's login for every other one.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 import shlex
+import textwrap
 
 #: What gh takes before any other login, in its order.
 GH_VARIABLES = ("GH_TOKEN", "GITHUB_TOKEN")
+#: What a bot's ``gh`` wrapper tells a ``gh`` inside a call: the token that it gave to that call, and the usual login's.
+WRAPPER_VARIABLES = ("CLAUDLOBBY_GH_GIVEN", "CLAUDLOBBY_GH_USUAL")
 #: What GitHub wants beside a token. It ignores the name.
 TOKEN_USER = "x-access-token"
 #: For the scripts that get an App's token: the bot's own three values count, and no App that was set up on this computer.
@@ -157,7 +161,9 @@ def git_part(logins: Logins, fleet: str, *, app_helper: str, gh: str | None) -> 
         if login == COMPUTER:
             return ("stop \"$1\" 'This computer had no gh when this bot was set up, and its sign-in is the GitHub login of this "
                     f"bot'{_whose(owner)}'. A person installs gh, then updates the team'")
-        return f'key "$1" {login.key} "${login.key}" {_whose(owner)}'
+        inside = "" if login.key not in GH_VARIABLES or not logins.apart else (  # a call of gh, as in ``gh_part``
+            '[ -n "${0}" ] && [ "${0}" != "${1}" ] || {0}="${2}"; '.format(login.key, *WRAPPER_VARIABLES))
+        return f'{inside}key "$1" {login.key} "${login.key}" {_whose(owner)}'
 
     def section(host: str, owners: dict[str, Login]) -> str:
         script = answer("", logins.usual)
@@ -189,24 +195,48 @@ export GH_TOKEN
 
 
 def gh_part(logins: Logins, fleet: str) -> str:
-    """The part of a bot's ``gh`` wrapper that gives a call its login. Whose repository a call is about is asked only where
-    that makes a difference, and a call for which it can't be told doesn't run."""
+    """The part of a bot's ``gh`` wrapper that gives a call its login, unless the call brings a token itself. Whose
+    repository a call is about is asked only where that makes a difference, and a call for which it can't be told doesn't run.
+
+    The session has no other token than one that the line names (``bot.conf``). So when the usual login is the key
+    ``GH_TOKEN``, one that a call brings by that name can't be told from it, and ``gh`` takes it before a ``GITHUB_TOKEN``. A
+    ``gh`` that runs inside a call, as in an extension, can be about another owner. The token that this file gave to that call
+    is not the bot's own nor one that is brought, so it is kept under a name of its own to be told apart, and so is the usual
+    login where ``gh`` takes that from a variable."""
+    usual = logins.usual.key if logins.usual.key in GH_VARIABLES else None
+    given, kept = WRAPPER_VARIABLES
+
     def use(owner: str, login: Login) -> str:
         if login == APP:
             return mint(f"{_ITS_OWN_APP} ")
         if login == COMPUTER:
             return "unset GH_TOKEN GITHUB_TOKEN\n"
-        return (f'if [ -z "${{{login.key}:-}}" ]; then\n'
+        held = kept if logins.apart and login.key == usual else login.key
+        return (f'if [ -z "${{{held}:-}}" ]; then\n'
                 f"    printf 'gh (bot wrapper): '{_missing(login.key, _whose(owner), fleet)} >&2\n"
-                f'    exit 1\nfi\nexport GH_TOKEN="${login.key}"\n')
+                f'    exit 1\nfi\nexport GH_TOKEN="${held}"\n')
 
-    about = "# The login that the bot's `github` line names. One from elsewhere, such as GH_TOKEN, doesn't count.\n"
-    if not logins.apart:
-        return about + use("", logins.usual)
-    return about + """if ! _owner="$(python3 -S -E -B "${CLAUDLOBBY_NATIVE_DIR:-}/gh-command.py" owner "$@")"; then
+    about = "# The login that the bot's `github` line names. A token that the call brings itself counts instead, for this call.\n"
+    brings = GH_VARIABLES[:GH_VARIABLES.index(usual)] if usual else GH_VARIABLES
+    if logins.apart:
+        gives = _BY_OWNER + "".join(f"{owner.lower() or '*'})\n{use(owner, login)};;\n"
+                                    for owner, login in (*logins.apart.items(), ("", logins.usual))) + (
+            f'esac\nexport {given}="${{GH_TOKEN:-}}"\n')
+        if usual:
+            about += f'if [ -n "${{{usual}:-}}" ] && [ "${usual}" != "${{{given}:-}}" ]; then export {kept}="${usual}"; fi\n'
+        if brings:
+            about += f'if [ "${{GH_TOKEN:-}}" = "${{{given}:-}}" ]; then unset GH_TOKEN; fi\n'
+    else:
+        gives = use("", logins.usual)
+    if not brings:
+        return about + gives
+    tokens = "".join(f"${{{name}:-}}" for name in brings)
+    return f'{about}if [ -z "{tokens}" ]; then\n{textwrap.indent(gives, "    ")}fi\n'
+
+
+_BY_OWNER = """if ! _owner="$(python3 -S -E -B "${CLAUDLOBBY_NATIVE_DIR:-}/gh-command.py" owner "$@")"; then
     printf 'gh (bot wrapper): it could not be told whose repository this is about, so nothing ran; see above\\n' >&2
     exit 1
 fi
 case "$_owner" in
-""" + "".join(f"{owner.lower() or '*'})\n{use(owner, login)};;\n"
-              for owner, login in (*logins.apart.items(), ("", logins.usual))) + "esac\n"
+"""

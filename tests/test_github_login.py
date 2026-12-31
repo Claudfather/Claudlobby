@@ -1,5 +1,5 @@
 """The login that a bot's ``github`` line names (#3402): how the line is read, and that ``gh`` and ``git`` both sign in
-with it and with nothing else.
+with it and with nothing else, but for a token that one call brings itself.
 
 What counts is run for real: the bot's composed settings are sourced as at a start, and then real git and the composed
 ``gh`` wrapper are asked for each owner. Every other login lies ready beside the right one, so that any use of it shows:
@@ -43,7 +43,16 @@ _GH = """#!/bin/bash
 has="${GH_TOKEN:-${GITHUB_TOKEN:-computer}}"
 case "$1 $2" in
 "auth git-credential") [ "$3" = get ] && printf 'username=person\\npassword=%s\\n' "$has" ;;
-*) echo "$has" ;;
+*)
+    echo "$has"
+    [ "$has" != refused ] || exit 1
+    # An extension of gh, which itself runs gh, and git, for a repository of another owner. It can bring a token there.
+    if [ -n "${THEN:-}" ]; then
+        read -r next then <<< "$THEN"
+        env THEN="$then" ${WITH:-} "$BOT_DIR/tools/gh" pr list -R "$next/site"
+    elif [ -n "${PUSH:-}" ]; then
+        printf 'url=https://github.com/%s/site\\n\\n' "$PUSH" | env ${WITH:-} git credential fill | sed -n 's/^password=//p'
+    fi ;;
 esac
 """
 
@@ -177,14 +186,26 @@ def test_gh_and_git_sign_in_with_the_login_that_the_line_names(signs, line, want
     wants = wants | {spelt: wants[owner] for owner in line.get("owners", {})  # GitHub takes all of these for one owner
                      for spelt in (owner.lower(), owner.upper(), owner.swapcase())}
     assert (bot.gh(*wants), bot.git(*wants)) == (wants, wants)
-    assert "# call has the login that the bot's settings name, and no other." in (bot.bot_dir / "tools" / "gh").read_text()
+    alone, wrapper = set(wants.values()) == {"computer"}, (bot.bot_dir / "tools" / "gh").read_text()
+    assert ("# call has the login that the bot's settings name, or a token that it brings itself." in wrapper) != alone
     # A gist has the usual login, or none: an App has no gists.
     usual = wants["Any"]
     assert bot.git("someone", host="gist.github.com") == {"someone": "asked" if usual == "app" else usual}
 
+    # A token that one gh call brings itself counts for that call, whoever the owner is, and when GitHub refuses it the call
+    # ends there. One that has the name of the bot's own key can't be told from it.
+    own = line["login"] == {"key": "GH_TOKEN"}
+    said = bot.run("".join(f'echo "$(GH_TOKEN=brought gh pr list -R {owner}/site)"\n' for owner in wants)).stdout.split()
+    assert said == [login if own and login != "GH_TOKEN" else "brought" for login in wants.values()]
+    ran = bot.run("GH_TOKEN=refused gh pr list -R Any/site")
+    assert (ran.returncode, ran.stdout) == (1, "refused\n")  # gh ran once, and with no other login after it
+    # For git a token counts that stands in the address. It has no variable of its own, and sees gh's only where gh signs it in.
+    asked = "printf 'url=https://%sgithub.com/Any/site\\n\\n' {} | {} git credential fill | sed -n 's/^password=//p'"
+    assert bot.run(asked.format("x:brought@", "")).stdout.split() == ["brought"]
+    assert bot.run(asked.format("''", "GH_TOKEN=brought")).stdout.split() == ["brought" if alone or own else usual]
+
     # A token signs in over HTTPS alone, also beside a person who takes SSH for HTTPS. A bot that has this computer's sign-in
     # and no other keeps its addresses as they are written.
-    alone = set(wants.values()) == {"computer"}
     goes = {f"{way}{owner}/x": f"{way if alone else HTTPS}{owner}/x" for owner in wants for way in WAYS}
     goes[f"{GIST}abc.git"] = f"{GIST if alone else 'https://gist.github.com/'}abc.git"
     goes["git@github-work:OneOrg/x"] = "git@github-work:OneOrg/x"  # a host name from the person's SSH settings
@@ -197,6 +218,46 @@ def test_a_line_with_this_computers_login_leaves_the_persons_git_as_it_is(signs)
     for line in {"login": "computer"}, {"login": "computer", "owners": {"OneOrg": "computer"}}:
         bot = signs(line=line)
         assert (bot.gitconfig, "GIT_CONFIG_GLOBAL" in bot.conf) == (None, False), line
+
+
+# --- a token that one call brings itself -----------------------------------------
+
+
+def test_a_script_that_brings_its_own_token_signs_in_with_that_one_before_and_after_the_line(signs):
+    """So an update that writes the line changes nothing for what a team runs."""
+    for settings, line in ({}, {"login": "computer"}), ({"github_app": WHO}, {"login": "app"}):
+        said = []
+        for bot in signs(settings), signs(settings, line=line):
+            bot.env |= {"GH_TOKEN": "", "GITHUB_TOKEN": ""}
+            (bot.home / "release.sh").write_text("GH_TOKEN=$OTHER_KEY gh pr list -R OneOrg/site\ngh pr list -R OneOrg/site\n"
+                                                 "GITHUB_TOKEN=$OTHER_KEY gh pr list -R OneOrg/site\n")
+            said.append(bot.run("bash release.sh").stdout.split())
+        before, after = said
+        assert before[::2] == after[::2] == ["OTHER_KEY", "OTHER_KEY"] and after[1] == line["login"]
+
+
+def test_what_the_file_gave_one_call_is_not_brought_to_a_call_inside_it(signs):
+    """Whatever variable ``gh`` takes the usual login from. One that is ``GH_TOKEN`` itself can't be told from a brought one.
+    A call inside another can bring a token too, and where the usual login has no value the other's doesn't stand in for it."""
+    for login, usual in ("computer", "computer"), ({"key": "GITHUB_TOKEN"}, "GITHUB_TOKEN"), ({"key": "GH_TOKEN"}, "GH_TOKEN"):
+        bot = signs(line={"login": login, "owners": {"OneOrg": "app", "OtherOrg": OTHER, "Own": "computer"}})
+        for call, said in (("THEN=OtherOrg gh pr list -R OneOrg/site", "app OTHER_KEY"),
+                           ("THEN=Any PUSH=Any gh pr list -R OtherOrg/site", f"OTHER_KEY {usual} {usual}"),
+                           ("THEN='OneOrg Any' PUSH=OneOrg gh pr list -R Own/site", f"computer app {usual} app"),
+                           ("THEN=OneOrg PUSH=Any gh pr list -R Own/site", f"computer app {usual}"),
+                           ("GH_TOKEN=brought THEN=OneOrg gh pr list -R Any/site",
+                            "brought " + ("app" if usual == "GH_TOKEN" else "brought")),
+                           ("WITH=GH_TOKEN=inner THEN=Any gh pr list -R OneOrg/site", "app inner"),
+                           ("WITH=GITHUB_TOKEN=inner THEN=Any gh pr list -R OneOrg/site",
+                            "app " + ("GH_TOKEN" if usual == "GH_TOKEN" else "inner")),
+                           (f"WITH={usual}=inner PUSH=Any gh pr list -R OneOrg/site",
+                            "app " + ("computer" if usual == "computer" else "inner"))):
+            assert bot.run(call).stdout.split() == said.split(), (login, call)
+        if usual != "computer":
+            bot.env[usual] = ""
+            for then in "THEN", "PUSH":
+                ran = bot.run(f"{then}=Any gh pr list -R OneOrg/site")
+                assert ran.stdout == "app\n" and f"{usual} has no value" in ran.stderr, (login, then, ran.stderr)
 
 
 @pytest.mark.parametrize("persons", ["", '[credential]\n\thelper = "!f() { echo username=x; echo password=another; }; f"\n'])
@@ -344,6 +405,17 @@ def test_a_line_with_a_login_brings_no_github_server(tmp_path):
     assert not entry.server and entry.login == COMPUTER
 
 
+def test_a_line_can_say_that_the_bot_has_no_guide(tmp_path):
+    """An update writes that for a bot that had none, so the line changes nothing for it."""
+    paths, has = make_paths(tmp_path), {}
+    for guide in ({}, {"guide": True}, {"guide": False}):
+        fleet = _fleet(tmp_path, _line(login="computer", **guide), {})
+        bot = fleet.bots["writer"]
+        assert named(bot) == Logins(COMPUTER)
+        has[str(guide)] = composer.resolve_effective_integrations(bot, paths), declared_for_fleet(fleet, paths)[1]
+    assert has == {"{}": (["github"], {"github"}), "{'guide': True}": (["github"], {"github"}), "{'guide': False}": ([], set())}
+
+
 def _refusal(tmp_path, bot: dict, defaults: dict | None = None) -> str:
     """What a settings file with these lines is refused with, or that it isn't."""
     try:
@@ -355,7 +427,8 @@ def _refusal(tmp_path, bot: dict, defaults: dict | None = None) -> str:
 def test_a_line_that_cannot_be_meant_so_is_refused(tmp_path):
     lines = (
         {"login": "App"}, {"login": None}, {"login": {"key": "not a name"}}, {"login": {"key": "KEY", "more": 1}},
-        {"login": ["app"]}, {"login": "app", "server": True}, {"login": "app", "instances": ["work"]}, {"owners": {}},
+        {"login": ["app"]}, {"guide": False}, {"login": "app", "guide": "no"}, {"login": "app", "server": True},
+        {"login": "app", "instances": ["work"]}, {"owners": {}},
         {"owners": ["OneOrg"]}, {"owners": {"One/Org": "app"}}, {"owners": {'x"': "app"}}, {"owners": {"-x": "app"}},
         {"owners": {3: "app"}}, {"owners": {"One\n": "app"}}, {"owners": {"OneOrg": "computer", "oneorg": "app"}},
         {"owners": {"OneOrg": {"key": "GH_TOKEN"}}}, {"owners": {"OneOrg": {"key": "GITHUB_TOKEN"}}})

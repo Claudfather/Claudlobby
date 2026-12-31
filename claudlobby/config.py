@@ -830,14 +830,16 @@ class ConnectorEntry:
       - ``gws: {instances: [personal, work]}``: a server for each instance, and the guide
       - ``notion: {server: false}``: the guide alone
       - ``github: {login: app, owners: {OneOrg: computer}}``: the login for ``gh`` and ``git``, without a server
+      - ``github: {login: computer, guide: false}``: the login alone
     """
 
     name: str
     instances: list[str] = field(default_factory=lambda: ["default"])
     server: bool = True
-    #: Of ``github`` alone, as are ``owners``.
+    #: Of ``github`` alone, as are ``owners`` and a ``guide`` that is left out.
     login: Login | None = None
     owners: dict[str, Login] = field(default_factory=dict)
+    guide: bool = True
 
     def instance_prefix(self, instance: str) -> str:
         """Env var prefix for an instance. E.g., gws/personal → GWS_PERSONAL_."""
@@ -1526,8 +1528,8 @@ def _connectors_of(holder: dict, *, where: str) -> list[ConnectorEntry]:
 def _github_line(more: dict, *, where: str) -> ConnectorEntry:
     """A ``github`` line that names whose login the bot has. Neither message says what stands there: it can be a key."""
     owners = more.get("owners", {})
-    if ("login" not in more or not set(more) <= {"login", "owners"} or not isinstance(owners, dict)
-            or not all(isinstance(one, str) for one in owners)):
+    if ("login" not in more or not set(more) <= {"login", "owners", "guide"} or not isinstance(owners, dict)
+            or not all(isinstance(one, str) for one in owners) or type(more.get("guide", True)) is not bool):
         raise ValueError(f"{where} can't be read. Write `github: {{login: app}}`, or with other logins for some owners "
                          "`github: {login: computer, owners: {OneOrg: app}}`. `login:` always stands there: it is the login "
                          "for every other owner, and none is taken that nobody chose")
@@ -1540,7 +1542,7 @@ def _github_line(more: dict, *, where: str) -> ConnectorEntry:
                              "Save that key under another name")
     if len({owner.lower() for owner in read}) < len(read):
         raise ValueError(f"{where} names an owner twice, since GitHub makes no difference between capitals and small letters")
-    return ConnectorEntry("github", server=False, owners=read,
+    return ConnectorEntry("github", server=False, owners=read, guide=more.get("guide", True),
                           login=_github_login(more["login"], where=f"{where}: `login`"))
 
 
@@ -1588,6 +1590,9 @@ def overruled_connectors(fleet: dict) -> list[str]:
                     if entry.server and "connectors" not in holder:
                         lines.append(f"bot '{name}': connector '{entry.name}' has no server in spite of `mcp:`, since a line that "
                                      "names a GitHub login brings none. Take it off that list")
+                    elif not entry.login and not counts[entry.name].guide:
+                        lines.append(f"bot '{name}': connector '{entry.name}' has no guide in spite of the line for it, since "
+                                     "the one that names a GitHub login says `guide: false`. Take that out there")
                     continue
                 has = counts[entry.name].instances
                 missing = [instance for instance in entry.instances if instance not in has]
@@ -2688,6 +2693,7 @@ def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> Bot
         return inherited
 
     own_connectors = _connectors_of(raw, where=f"bot '{name}'")
+    team_connectors = _connectors_of(defaults, where="fleet defaults")
     return _one_github_login(BotConfig(
         bot_id=name,
         name=raw.get("name", name),
@@ -2773,11 +2779,14 @@ def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> Bot
         ),
         extra_flags=_merge_lists(defaults.get("extra_flags"), raw.get("extra_flags")),
         skills=_merge_lists(defaults.get("skills"), raw.get("skills")),
-        connectors=_merge_connectors(_connectors_of(defaults, where="fleet defaults"), own_connectors),
+        connectors=_merge_connectors(team_connectors, own_connectors),
         # The bot's own ONLY — `defaults` is the fleet-attached half by
         # definition, and including it would make every bot claim every piece
-        # of fleet equipment as its own.
-        bot_attached_equipment=frozenset(entry.name.split("/")[-1] for entry in own_connectors),
+        # of fleet equipment as its own. Nor does a line count that gives the bot
+        # no more than a login, with or without the guide from `defaults`.
+        bot_attached_equipment=frozenset(
+            entry.name.split("/")[-1] for entry in own_connectors
+            if not entry.login or entry.guide and entry.name not in {one.name for one in team_connectors}),
         guardrails=_merge_lists(defaults.get("guardrails"), raw.get("guardrails")),
         protocols=_merge_lists(defaults.get("protocols"), raw.get("protocols")),
         principles=_merge_lists(defaults.get("principles"), raw.get("principles")),

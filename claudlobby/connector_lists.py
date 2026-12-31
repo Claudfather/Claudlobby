@@ -1,8 +1,9 @@
 """The settings file of a team from before ``connectors:``, rewritten in its own text (#2156).
 
 ``mcp:`` and ``integrations:``, under ``defaults:`` or on a bot, become the one list ``connectors:``. Every comment stays
-word for word, and everything else in the file keeps its bytes and its order. A file that can't be rewritten this way
-raises ``CannotRewrite`` with the reason and stays as it is: the two lists go on being read.
+word for word, and everything else in the file keeps its bytes and its order. ``with_logins`` then puts a ``github`` line
+into the list of a bot (#3402). A file that can't be rewritten this way raises ``CannotRewrite`` with the reason and stays
+as it is: the older settings go on being read.
 
 This module only knows the text. ``connector_conversion`` says when an update does it, and proves what the bots get.
 """
@@ -23,7 +24,7 @@ _TEXT = "tag:yaml.org,2002:str"
 
 
 class CannotRewrite(ValueError):
-    """The two lists of this file can't become one in its own text. The message is for the person whose file it is."""
+    """This file can't be changed in its own text. The message is for the person whose file it is."""
 
 
 class _Item(NamedTuple):
@@ -205,6 +206,13 @@ def _newline(text):
     return "\r\n" if "\r\n" in text else "\n"
 
 
+def _put_lines(edits, at, pad, lines):
+    """``lines`` as lines of their own, from the start of the line at ``at`` or the end of the text."""
+    newline = _newline(edits.text)
+    edits.put(at, at, ("" if edits.text[:at].endswith("\n") or not lines else newline)
+              + "".join(f"{pad}{one}{newline}" for one in lines))
+
+
 def _merge(edits, holder, first, second):
     """Two lists of one holder become one. The entries stay where they stand when nothing but blanks and comments lies
     between the two, and move to the end of the other list otherwise."""
@@ -249,9 +257,7 @@ def _merge(edits, holder, first, second):
     if stays.block:
         at, inner = _after(text, _end(stays.node)), " " * stays.node.start_mark.column
         _write_items(edits, stays)
-        said = [*kept, *(f"- {one}" for one in added)] if added else []
-        edits.put(at, at, ("" if text[:at].endswith("\n") or not said else newline)
-                  + "".join(f"{inner}{one}{newline}" for one in said))
+        _put_lines(edits, at, inner, [*kept, *(f"- {one}" for one in added)] if added else [])
         kept = [] if added else kept
     else:
         _write_items(edits, stays, added)
@@ -273,6 +279,8 @@ def rewritten(content: bytes, has_server: Callable[[str], bool]) -> bytes | None
     try:
         text = content.decode()
         root, fleet = _child(yaml.compose(text, Loader=yaml.SafeLoader), "fleet"), yaml.safe_load(text)["fleet"]
+        if not any(set(OLD) & set(one or ()) for one in (fleet.get("defaults"), *(fleet.get("bots") or {}).values())):
+            return None  # wherever else in the file its bots stand
         defaults, bots = _child(root, "defaults"), _child(root, "bots")
         holders = [("defaults", defaults, fleet.get("defaults")), *(
             (key.value, bot, fleet["bots"][key.value]) for key, bot in (bots.value if fleet.get("bots") else ()))]
@@ -339,3 +347,72 @@ def _listed(text, wanted):
         if set(OLD) & set(holder) or Counter(yaml.safe_dump(one) for one in holder["connectors"] or []) != entries:
             return False
     return True
+
+
+def with_logins(content: bytes, lines: dict[str, dict]) -> bytes:
+    """The file with each bot's ``github`` entry from ``lines``, such as ``{"login": "computer"}``. It takes the place of the
+    one that the bot has, and else stands at the end of its ``connectors:``. No bot has either older list by now.
+
+    The result is proved, as that of ``rewritten`` is."""
+    try:
+        text = content.decode()
+        bots, before = _child(_child(yaml.compose(text, Loader=yaml.SafeLoader), "fleet"), "bots"), _by_holder(text)
+        nodes, edits, wanted = {key.value: bot for key, bot in bots.value}, _Edits(text), dict(before)
+        for name, line in lines.items():
+            bot, own = nodes[name], before["bots", name]
+            found = [_List(*pair, []) for pair in bot.value if pair[0].value == "connectors"]
+            if len(found) != ("connectors" in own):
+                raise CannotRewrite(f"`{name}:` takes a list from another place of the file")
+            listed = own.get("connectors") or []
+            at = next((number for number, one in enumerate(listed) if _service(one) == "github"), len(listed))
+            wanted["bots", name] = {**own, "connectors": [
+                *listed[:at], {"github": line}, *(one for one in listed[at:] if _service(one) != "github")]}
+            _put_login(edits, bot, found[0] if found else None, listed, at,
+                       "github: " + yaml.safe_dump(line, default_flow_style=True, sort_keys=False, width=1000).strip())
+        result = edits.applied()
+        if (_rest(text) == _rest(result) and _by_holder(result) == wanted
+                and Counter(said for _, said in comments(text)) == Counter(said for _, said in comments(result))):
+            return result.encode()
+    except CannotRewrite:
+        raise
+    except (yaml.YAMLError, KeyError, IndexError, TypeError, AttributeError, ValueError, RecursionError):
+        pass
+    raise CannotRewrite("its bots are written in a way that an update can't change in place")
+
+
+def _put_login(edits, bot, listed, entries, at, line):
+    """``line`` as entry number ``at`` of the bot's list, which has the ``entries``. Without a list the bot gets one."""
+    text = edits.text
+    if listed is None:
+        key, last = bot.value[-1]
+        end = _end(last) if last.start_mark.index > key.start_mark.index else key.end_mark.index  # an alias stands elsewhere
+        if bot.flow_style:
+            edits.put(end, end, f", connectors: [{{{line}}}]")
+        else:
+            pad = " " * bot.value[0][0].start_mark.column
+            _put_lines(edits, _after(text, end), pad, ["connectors:", f"  - {line}"])
+        return
+    nodes = listed.node.value if isinstance(listed.node, yaml.SequenceNode) else []
+    block = bool(nodes) and not listed.node.flow_style
+    items = []
+    for number, (node, one) in enumerate(zip(nodes, entries, strict=True)):
+        said = text[node.start_mark.index:_end(node)]
+        if _service(one) == "github":
+            said = (line if block else f"{{{line}}}") if number == at else None
+        items.append(_Item(node, one, said))
+    new = at == len(entries)
+    _write_items(edits, listed._replace(items=items), [f"{{{line}}}"] if new else [])
+    if new and block:
+        _put_lines(edits, _after(text, _end(listed.node)), " " * listed.node.start_mark.column, [f"- {line}"])
+
+
+def _service(entry):
+    return next(iter(entry), None) if isinstance(entry, dict) else entry
+
+
+def _by_holder(text):
+    """What ``defaults:`` and each bot list."""
+    fleet = yaml.safe_load(text)["fleet"]
+    holders = {("defaults", ""): fleet.get("defaults"), **{("bots", name): bot for name, bot in fleet["bots"].items()}}
+    return {name: {key: holder[key] for key in (*OLD, "connectors") if key in holder} if isinstance(holder, dict) else {}
+            for name, holder in holders.items()}

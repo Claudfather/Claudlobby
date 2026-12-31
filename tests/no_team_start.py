@@ -138,6 +138,9 @@ class Native:
             else "not-found not-found inactive"
         )
 
+    def session_process(self, *_bot):
+        """There is no tmux server in this stand-in."""
+
     def call(self, function, *args, timeout=30):
         self.calls.append((function, args))
         output = ""
