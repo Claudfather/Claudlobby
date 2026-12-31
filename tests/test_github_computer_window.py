@@ -231,7 +231,8 @@ def test_the_new_app_of_an_account_takes_the_place_of_the_one_before(root, githu
         assert state["why"] == "it doesn't know the new App yet" and view["title"] == "Waiting for GitHub"
     assert ("pp from before" in " ".join(view["text"])) is bool(state["replaced"])
     if state["replaced"]:
-        _says(view, {"known": "from before is still at GitHub. You can delete it there: crew-bots. Only this window says so.",
+        _says(view, {"known": "from before is still at GitHub. If nothing else uses it, you can delete it there: crew-bots. "
+                              "Only this window says so.",
                      "no answer": "Its App ID is 42. Only this window says so.",
                      "unreadable": "Its name can’t be read here any more."}[known])
     if known == "known":
@@ -239,15 +240,11 @@ def test_the_new_app_of_an_account_takes_the_place_of_the_one_before(root, githu
 
 
 def test_what_goes_wrong_after_the_save_does_not_undo_it(root, github, page, keys, monkeypatch):  # noqa: F811
-    """And until the save nothing is changed, whatever stands against it."""
-    before = _link(root, keys)
+    _link(root, keys)
+    _file(root).with_name(".tmp-github-x").mkdir()  # what a save removes, had an earlier one left it as a file
     github.app["id"], github.pem = 43, (keys / "other.pem").read_text()
-    (left := _file(root).with_name(".tmp-github-x")).mkdir()  # where a save removes what an earlier one left
-    one = page()
-    assert one.made(CODE, "acme")["state"] == "unsaved" and _file(root).read_bytes() == before
-    left.rmdir()
-    again = one.keep()
-    assert (again["state"], again["is_saved"], again["replaced"]["name"]) == ("waits", True, "crew-bots")
+    state = page().made(CODE, "acme")
+    assert (state["state"], state["is_saved"], state["replaced"]["name"]) == ("waits", True, "crew-bots")
     _link(root, keys)
     github.code, one = CODE, page()
     with monkeypatch.context() as patch:
@@ -264,6 +261,18 @@ def test_only_the_app_that_was_just_made_can_be_new_to_github(root, github, page
     one = page()
     assert one.made(CODE, "beta")["why"] == "it doesn't know the new App yet"
     assert ((state := one.open())["state"], state["account"]) == ("gone", "acme")
+    assert one.made(CODE, "beta")["stays"] == [{"number": "43", "name": None, "page": None}]  # that code was used
+    _file(root).unlink()
+    assert one.open()["why"] == "it doesn't know the new App yet"
+
+
+def test_what_took_the_place_of_an_app_is_said_of_its_own_account(root, github, page, keys):  # noqa: F811
+    _link(root, keys)
+    one, github.pem = page(), (keys / "other.pem").read_text()
+    github.app["id"] = 43
+    assert one.made(CODE, "acme")["replaced"]["number"] == "42"
+    github.app["owner"], github.app["id"], github.code = github.account("beta"), 44, CODE
+    assert ((state := one.made(CODE, "beta"))["account"], state["replaced"]) == ("beta", None)
 
 
 # --- what goes wrong ----------------------------------------------------------------------------
@@ -349,7 +358,7 @@ def test_what_else_stands_in_the_way(root, github, page, keys, monkeypatch):  # 
     state = one.look()
     assert (state["state"], state["is_saved"], state["hint"]) == ("closed", False, LINK)
     view = there([waits, state], {}, **OF_THE_PC)["views"][-1]
-    _says(view, "the link is gone from this computer", "Nothing was changed.")
+    _says(view, "The link is gone from this computer", "Nothing was changed.")
     assert "The key is saved" not in " ".join(view["text"])
     monkeypatch.setattr(github_window, "_SEARCH_PATH", "/nowhere")
     state = page().open()
@@ -407,13 +416,14 @@ def _ended(state: dict) -> _Window:
      ["What this computer reaches of acme is not known now: it is gone.", "  link it again."]),
     (WAITS | {"replaced": {"number": "7", "name": "old", "page": "https://github.com/x"}},
      [f"GitHub waits for you to choose projects of acme: {CHOOSE}",
-      "The App from before may still be at GitHub (old, https://github.com/x). You can delete it there."]),
+      "The App from before may still be at GitHub (old, https://github.com/x). If nothing else uses it, you can delete it there."]),
     (WAITS | {"replaced": {"number": "7", "name": None, "page": None}},
      [f"GitHub waits for you to choose projects of acme: {CHOOSE}",
-      "The App from before may still be at GitHub (its App ID is 7). You can delete it there."]),
+      "The App from before may still be at GitHub (its App ID is 7). If nothing else uses it, you can delete it there."]),
     (WAITS | {"replaced": {"number": None, "name": None, "page": None}},
      [f"GitHub waits for you to choose projects of acme: {CHOOSE}",
-      "An App from before may still be at GitHub, and you can delete it there. Its name can't be read here any more."])], ids=str)
+      "An App from before may still be at GitHub. If nothing else uses it, you can delete it there. Its name can't be read here "
+      "any more."])], ids=str)
 def test_the_end_says_how_the_link_stands(state, says):
     output = _ended(state).end()
     assert [*output.lines] == says and output.data.keys() == {"is_saved", "accounts", "projects", "total"}

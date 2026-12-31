@@ -10,6 +10,7 @@ What the App reaches is asked at GitHub each time (``look``) and kept nowhere.
 
 from __future__ import annotations
 
+from contextlib import suppress
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
@@ -74,11 +75,12 @@ def save(root, link: Link) -> None:
     private_folder(Path(root), _OWN)
     path = place(root, link.account_id)
     refuse_unsafe_destination(path)
-    for cut_off in path.parent.glob(f"{key_file_copy('github')}*"):  # by a save before this one
-        cut_off.unlink(missing_ok=True)
     # The key line by line, as in a key file of its own, so that whoever searches files for a word finds a line and not a whole key.
     content = {"account": link.account, "app": link.number, "key": link.key.split("\n")}
     _write_config(path, f"{json.dumps(content, indent=1)}\n".encode(), replace=True, prefix=key_file_copy("github"))
+    with suppress(OSError):  # it is saved, whatever comes of this
+        for cut_off in path.parent.glob(f"{key_file_copy('github')}*"):  # by a save before this one
+            cut_off.unlink(missing_ok=True)
 
 
 def saved(root) -> dict[str, Link | None]:

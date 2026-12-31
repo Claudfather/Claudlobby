@@ -118,10 +118,11 @@ _DELETE = ("look at GitHub for an App that was made just now, which is of no use
 
 
 def _still_there(app: dict) -> str:
+    can = "If nothing else uses it, you can delete it there."
     if not app["number"]:
-        return "An App from before may still be at GitHub, and you can delete it there. Its name can't be read here any more."
+        return f"An App from before may still be at GitHub. {can} Its name can't be read here any more."
     which = f"{app['name']}, {app['page']}" if app["name"] else f"its App ID is {app['number']}"
-    return f"The App from before may still be at GitHub ({which}). You can delete it there."
+    return f"The App from before may still be at GitHub ({which}). {can}"
 
 
 def _link_an_existing_one(args) -> CommandOutput:

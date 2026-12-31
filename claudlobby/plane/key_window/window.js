@@ -580,9 +580,9 @@ function waitsForThePc(state, notice) {
 const itsName = ({app}) => app ? small(`At GitHub this link is called ${app.name}.`) : "";
 /** The App whose place this one took, which only a person can delete. */
 const oneBefore = ({replaced}) => !replaced ? ""
-  : replaced.page ? small("The App from before is still at GitHub. You can delete it there: ", out(replaced.page, replaced.name), ". Only this window says so.")
-  : replaced.number ? small(`The App from before may still be at GitHub, and you can delete it there. Its App ID is ${replaced.number}. Only this window says so.`)
-  : small("An App from before may still be at GitHub, and you can delete it there. Its name can’t be read here any more.");
+  : replaced.page ? small("The App from before is still at GitHub. If nothing else uses it, you can delete it there: ", out(replaced.page, replaced.name), ". Only this window says so.")
+  : replaced.number ? small(`The App from before may still be at GitHub. If nothing else uses it, you can delete it there. Its App ID is ${replaced.number}. Only this window says so.`)
+  : small("An App from before may still be at GitHub. If nothing else uses it, you can delete it there. Its name can’t be read here any more.");
 
 /** A press while the page is looking comes right after that: the computer takes one step at a time. */
 function anew() {

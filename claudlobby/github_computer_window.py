@@ -106,7 +106,7 @@ class ComputerWindow(AppWindow):
         except Exception as exc:  # noqa: BLE001 - the page has to hear it, and can ask for it again
             words = self._in_words(exc) | ({} if isinstance(exc, CommandFailure) else {"hint": None})
             return {"state": "unsaved"} | words | _about(app)
-        self._of, self._new, self._made = app.owner_id, None, link  # it is saved, whatever comes of the rest
+        self._of, self._new, self._made, self._replaced = app.owner_id, None, link, None  # it is saved, whatever comes of the rest
         if app.owner_id in links:
             before = links.pop(app.owner_id)
             if not before or before.number not in [one.number for one in links.values() if one]:  # else another link needs it
@@ -121,6 +121,8 @@ class ComputerWindow(AppWindow):
             try:
                 self._apps[link] = _its(look_up(github_computer.session(), link.number, link.key))
             except NotKnown:
+                if link == self._made:  # perhaps not yet, which ``_stand`` says
+                    return its
                 self._apps[link] = None
             except Exception:  # noqa: BLE001 - what it is called is all that is missing then
                 return its
