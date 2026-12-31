@@ -343,9 +343,10 @@ def _settings_review(record, current, candidate, rendered, rows, package):
     from .local_files import changes as changed_files, for_review, why_left_out
 
     basis = record["publication_basis"]
-    if left_out := why_left_out(rendered.effects.get("local_files"), rendered.data_root):
+    files = basis.get("local_files"), rendered.effects.get("local_files")
+    if left_out := why_left_out(*files, rendered.data_root):
         raise UpdateError(left_out)
-    found = changed_files(basis.get("local_files"), rendered.effects.get("local_files"))
+    found = changed_files(*files)
     comparison = compare_settings(basis["settings"], named_proof(rendered.effects["settings_proof"],
                                                                  rendered.effects.get("settings_gaps", {})), files=found)
     if unknown := [key for key, value in comparison.items() if value == "unknown"]:

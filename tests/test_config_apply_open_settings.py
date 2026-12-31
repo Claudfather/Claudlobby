@@ -16,6 +16,7 @@ from claudlobby.active_config import read_current_config
 from claudlobby.commands import host_env_cache
 from claudlobby.git_update import UpdateError, read_update
 from tests.conftest import write_npm_package
+from tests.test_package_resources import _run
 from tests.test_update_addition import _computer, _start, _team
 from tests.test_update_operation import _reads_the_levels, _recorded_source
 from tests.test_update_promotion import _settings_command
@@ -78,8 +79,10 @@ class _Team:
                 raise UpdateError(f"application stage {name} refused; continue the retained operation") from (
                     subprocess.CalledProcessError(1, ["python3"], stderr=f"{exc}\n"))
         monkeypatch.setattr(updater, "_application_stage", as_its_own_process)
-        # The made-up installation's source has no launcher. Its connectors are asked of this checkout's.
-        monkeypatch.setattr(resources, "get_resources", lambda **_: case.package(updater._head(case.installation)))
+        # The made-up installation's source has no launcher. Its connectors are asked of this checkout's, for the version
+        # that the asked checkout holds: an update asks about the new one before it is installed.
+        monkeypatch.setattr(resources, "get_resources", lambda checkout=None, **_: case.package(_run(
+            ["git", "-C", checkout or case.installation.source, "rev-parse", "HEAD"], case.root).strip()))
 
     @property
     def record(self):

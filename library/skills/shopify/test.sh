@@ -21,7 +21,7 @@ scrub() { env -u SHOPIFY_STORE_DOMAIN -u SHOPIFY_SHOP_DOMAIN -u SHOPIFY_ACCESS_T
 
 # --- contract: never fabricate, never run without creds ---------------------
 
-if out=$(scrub "$SH" help 2>&1) && printf '%s' "$out" | grep -q "shopify"; then
+if out=$(scrub "$SH" help 2>&1) && [[ "$out" == *shopify* ]]; then
   ok "help works without creds"
 else no "help without creds"; fi
 
@@ -269,7 +269,7 @@ jq_is "consent: a bounded run declares itself a SAMPLE, not a total" "$cs_trunc"
 # The Link-header rel discrimination, which is what makes full counting possible.
 nexturl="$(tr -d '\r' < "$DIR/fixtures/link_header_next_and_prev.txt" | grep -i '^link:' | tr ',' '\n' \
            | grep 'rel="next"' | sed -e 's/.*<//' -e 's/>.*//' | head -1)"
-if printf '%s' "$nexturl" | grep -q 'page_info=FWD'; then
+if [[ "$nexturl" == *page_info=FWD* ]]; then
   ok "Link header: follows rel=next, not rel=previous"
 else no "Link header: picked the wrong rel — this walks backwards forever"; fi
 
