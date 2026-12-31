@@ -22,6 +22,7 @@ except ModuleNotFoundError:  # Python 3.10
     import tomli as tomllib
 
 pytest.importorskip("fastapi")
+from claudlobby.github_computer_window import ComputerWindow
 from claudlobby.github_window import GithubWindow
 from claudlobby.key_window import KeyWindow
 from claudlobby.plane import key_page, owner_key_window as keys
@@ -43,6 +44,8 @@ from tests.test_plane_two_fleets import _seed
 ROW = {"fleet": FLEET, "bot": None, "key": KEY}
 #: For the window that gives a team its GitHub App.
 LINK = {"fleet": FLEET, "link": "github"}
+#: For the one that links the computer itself.
+OF_THE_COMPUTER = {"link": "github"}
 ANOTHER = "https://another.example.test"
 _PAGE = (Path(keys.__file__).with_name("key_window") / "window.html").read_text()
 
@@ -129,14 +132,14 @@ class Service:
         assert self.ask(token).json() == {"state": "started", "step": "open", "at": 1}
         return token, self.made[-1]
 
-    def link(self, fleet: str = FLEET) -> tuple[str, Process]:
-        """The same for GitHub."""
-        answer = self.send(self.ask_for_a_pass({**LINK, "fleet": fleet}).json()["pass"])
-        assert (answer.status_code, answer.text) == (200, page_with(token_in(answer.text), "github"))
+    def link(self, fleet: str | None = FLEET) -> tuple[str, Process]:
+        """The same for GitHub, for no ``fleet`` that of the computer."""
+        answer = self.send(self.ask_for_a_pass({**LINK, "fleet": fleet} if fleet else OF_THE_COMPUTER).json()["pass"])
+        assert (answer.status_code, answer.text) == (200, page_with(token_in(answer.text), "github" if fleet else "computer"))
         assert self.ask(token_in(answer.text), again=False).json() == {"state": "started", "step": "open", "at": 1}
         return token_in(answer.text), self.made[-1]
 
-    def go_to_github(self, fleet: str = FLEET, account: str = "Acme") -> str:
+    def go_to_github(self, fleet: str | None = FLEET, account: str = "Acme") -> str:
         """What the page of a new window takes along to GitHub. Its window ends, as every one does whose page goes away."""
         token, process = self.link(fleet)
         answer = self.ask(token, "away", account=account).json()
@@ -180,20 +183,21 @@ def _is_closed(answer) -> bool:
 # --- from the app's button to the window -----------------------------------------------
 
 
-@pytest.mark.parametrize("row", [ROW, {**ROW, "bot": "writer"}, {**ROW, "key": None}, LINK],
-                         ids=["the team", "one bot", "several", "GitHub"])
+@pytest.mark.parametrize("row", [ROW, {**ROW, "bot": "writer"}, {**ROW, "key": None}, LINK, OF_THE_COMPUTER],
+                         ids=["the team", "one bot", "several", "GitHub", "the computer's GitHub"])
 def test_a_pass_opens_a_window_for_its_row(service, row):
     answer = service.ask_for_a_pass(row)
     assert answer.json().keys() == {"version", "pass", "expires_in"} and answer.json()["expires_in"] == 120
     assert answer.headers["access-control-allow-origin"] == ORIGIN
     page = service.send(answer.json()["pass"])
-    assert (page.status_code, page.text) == (200, page_with(token_in(page.text), row.get("link", "")))
+    its = {"link": "computer"} if row == OF_THE_COMPUTER else row
+    assert (page.status_code, page.text) == (200, page_with(token_in(page.text), its.get("link", "")))
     assert service.made == []  # no process before the page asks
-    given = {"again": False} if row == LINK else {}
+    given = {"again": False} if "link" in row else {}
     assert service.ask(token_in(page.text), **given).json()["state"] == "started"
     [process] = service.made
     assert (process.root, process.row, process.asked) == (
-        service.store.root, {"bot": None, "key": None, "link": None, **row}, [{"step": "open", **given}])
+        service.store.root, {"fleet": None, "bot": None, "key": None, "link": None, **its}, [{"step": "open", **given}])
 
 
 STEPS = [{"step": "enter", "values": {KEY: NEW_KEY}, "shown": ["api.linear.app"]}, {"step": "paste", "text": f"{KEY}: {NEW_KEY}"},
@@ -211,11 +215,11 @@ def test_the_window_hands_each_step_to_its_process(service):
     assert service.ask(token, "state", seen=1).json() == {"state": "saved", "at": 8}
 
 
-@pytest.mark.parametrize("window, link", [(KeyWindow, None), (GithubWindow, "github")])
+@pytest.mark.parametrize("window, link", [(KeyWindow, None), (GithubWindow, "github"), (ComputerWindow, "computer")])
 def test_the_steps_are_those_of_the_window_with_what_each_takes(window, link):
     assert {name: [*takes] for name, takes in key_page.STEPS[link].items()} == {
-        name: [*inspect.signature(step).parameters][1:] for name, step in vars(window).items()
-        if inspect.isfunction(step) and not name.startswith("_")}
+        name: [*inspect.signature(step).parameters][1:] for name, step in inspect.getmembers(window, inspect.isfunction)
+        if not name.startswith("_")}
     assert key_page.BEGIN[link] < {*key_page.STEPS[link]}
     # What the app names can't say that the process is admitted.
     assert {*inspect.signature(KeyProcess).parameters} - {*Row._fields} == {"root", "is_admitted"}
@@ -243,7 +247,8 @@ def test_no_pass_for_a_session_over_the_websites_page(service):
     {}, {"fleet": FLEET, "bot": None}, {**ROW, "address": "https://x"}, {**ROW, "fleet": None}, {**ROW, "fleet": "../crew"},
     {**ROW, "fleet": "crew\n"}, {**ROW, "bot": ""}, {**ROW, "bot": 1}, {**ROW, "key": "A KEY"}, {**ROW, "key": ["A"]},
     {**ROW, "link": "github"}, {**LINK, "link": None}, {**LINK, "link": "linear"}, {**LINK, "link": ["github"]},
-    {**LINK, "fleet": "../crew"}, {**LINK, "bot": "writer"}], ids=str)
+    {**LINK, "fleet": "../crew"}, {**LINK, "bot": "writer"}, {**LINK, "fleet": None}, {"link": "computer"}, {"link": None},
+    {**LINK, "link": "computer"}, {**OF_THE_COMPUTER, "bot": None}], ids=str)
 def test_no_pass_for_what_is_no_row(service, row):
     answer = service.ask_for_a_pass(row)
     assert (answer.status_code, answer.json()) == (400, {"state": "invalid_request"}) and service.windows._passes == {}
@@ -504,13 +509,14 @@ def test_what_does_not_bring_back_what_the_page_took_along_opens_nothing(service
 
 
 def test_what_a_page_took_along_is_for_its_own_window_alone(service):
-    one, other = service.go_to_github(), service.go_to_github("other-team", "else")
-    for back, fleet, account in ((other, "other-team", "else"), (one, FLEET, "Acme")):
-        page = service.come_back(back)
-        assert page.text == page_with(token_in(page.text), "github", account)
+    left = [(service.go_to_github(*whose), *whose) for whose in ((FLEET, "Acme"), ("other-team", "else"), (None, "Acme"))]
+    for begun, (back, fleet, account) in enumerate(reversed(left), len(left)):
+        page, link = service.come_back(back), "github" if fleet else "computer"
+        assert page.text == page_with(token_in(page.text), link, account)
         service.ask(token_in(page.text), "look")  # nothing begins with that
-        assert len(service.made) in (2, 3) and service.ask(token_in(page.text), again=False).status_code == 200
-        assert service.made[-1].row["fleet"] == fleet
+        assert len(service.made) == begun and service.ask(token_in(page.text), again=False).status_code == 200
+        assert (service.made[-1].row["fleet"], service.made[-1].row["link"]) == (fleet, link)
+        service.ask(token_in(page.text), "end")
     # Neither does it stand for a pass or a token, nor one of these for it.
     back, value, (token, process) = service.go_to_github(), service.a_pass(), service.begin()
     assert _is_closed(service.send(back)) and service.ask(back).status_code == 403

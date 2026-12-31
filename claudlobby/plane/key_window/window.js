@@ -1,13 +1,15 @@
 // The key window's page (#3404). It asks for each step and shows the state that this computer gives back (key_window.py).
 // All of it goes on the page as text. What is typed is sent once, and its field is emptied at that moment.
-// The window that gives a team its GitHub App (#3403, github_window.py) has views of its own, at the end.
+// The window that gives a team its GitHub App (#3403, github_window.py) has views of its own after those, and so has the one
+// that links the computer itself (github_computer_window.py), where they differ.
 "use strict";
 {
 const main = document.getElementById("window");
 const mark = document.querySelector("meta[name=key-window]");
 let token = mark.content;
-/** What the window links the team to, if that is what it is for, and the account that its person went to GitHub for. */
-const LINK = mark.dataset.link, ACCOUNT = mark.dataset.account;
+/** What the window links to GitHub, if that is what it is for: with "github" a team, with "computer" the computer itself. And
+    the account that its person went to GitHub for. */
+const LINK = mark.dataset.link, ACCOUNT = mark.dataset.account, IS_FOR_THE_PC = LINK === "computer";
 mark.remove();
 /** Whether the key command opened it, on the computer's own screen (key_window_here.py). */
 const isHere = location.hostname === "127.0.0.1";
@@ -428,21 +430,27 @@ function show(state) {
   (VIEWS[state.state] ?? VIEWS.unopened)(state, "");
 }
 
-// --- a GitHub App for the team ------------------------------------------------------------------
+// --- a GitHub App for the team, or for the computer ----------------------------------------------
 
 /** What the person asked for, the App as it was last looked at, and whether they want another one in its place. */
 let wish = {account: ACCOUNT, workflows: false}, its = null, isAnew = false;
 const LOOK_AGAIN_MS = 5000;
-const APP_IS_SAVED = "The App is saved. Open the window again to see how it stands.",
-  KEY_IS_GONE = "The key of the new App was not saved, and it is gone with this window. GitHub gives it to nobody again. On the App’s page it can make another one.",
-  MAY_BE_THERE = "Don’t delete an App at GitHub yet. If one is saved here, the window shows it when you open it again. Once the window has shown whether one is saved, you can delete any other new one for this team at GitHub: it can’t be used here.";
+const APP_IS_SAVED = IS_FOR_THE_PC ? "The key is saved. Open the window again to go on." : "The App is saved. Open the window again to see how it stands.",
+  KEY_IS_GONE = "The key of the new App was not saved, and it is gone with this window. GitHub gives it to nobody again.",
+  MAY_BE_THERE = "Don’t delete an App at GitHub yet. If one is saved here, the window shows it when you open it again. Once the window has shown whether one is saved, you can delete any other one that was made at GitHub just now: it can’t be used here.";
+
+/** Which Apps at GitHub this computer uses, wherever the page says that one there can be deleted. */
+const keepThese = ({stays}) => stays.length ? ` Don’t delete ${and(stays.map(({name, number}) => name ?? `the App with the ID ${number}`))} there: ${PC} uses ${s(stays, "it", "them")}.` : "";
 
 /** What came of it as far as the page knows. An App at GitHub without its key here is of no use, so that is never kept quiet. */
 function fateOfLink(state) {
   const was = state.before ?? state;
-  if (was.state === "unsaved") return KEY_IS_GONE;
+  if (was.state === "unsaved") return `${KEY_IS_GONE} ${IS_FOR_THE_PC ? `${was.app.name} is of no use without it, and you can delete it at GitHub.` : "On the App’s page it can make another one."}`;
+  if (IS_FOR_THE_PC && was.state === "linked") return "GitHub is linked.";
+  if (IS_FOR_THE_PC && was.state === "not_made") return `Nothing was linked. If GitHub made an App just now, it is of no use without its key, and you can delete it there.${keepThese(was)}`;
+  if (["of_another", "gone"].includes(was.state)) return UNCHANGED;
   if (["made", "keep"].includes(step) && (!was.is_saved || ["fetching", "not_made"].includes(was.state))) return MAY_BE_THERE;
-  return was.is_saved || step === "look" ? APP_IS_SAVED : UNCHANGED;
+  return (was.is_saved ?? step === "look") ? APP_IS_SAVED : UNCHANGED;
 }
 
 function showLink(state) {
@@ -459,14 +467,14 @@ function showLink(state) {
 /** Another page, in a tab of its own. Every one of them is GitHub's. */
 const out = (address, words, more = {}) => address.startsWith("https://github.com/")
   ? el("a", {href: address, target: "_blank", rel: "noopener noreferrer", ...more}, words) : el("code", address);
-const forTeam = ({team}) => p({class: "lead"}, `For ${team}, on ${PC}.`);
+const forWhom = ({team}) => p({class: "lead"}, team ? `For ${team}, on ${PC}.` : `On ${PC}.`);
 const command = state => state.command ? p(el("code", state.command)) : "";
 
-/** Before GitHub: for which account, and what the App may do there. */
-function asks(state, notice) {
-  page = state;
-  const account = el("input", {...PLAIN, id: "account", type: "text", value: wish.account || state.accounts[0] || "",
-    input: () => { press.disabled = !account.value.trim(); }, keydown: event => event.key === "Enter" && !press.disabled && send()});
+/** What the page asks for before GitHub: whose account, and whether the App may change the files of GitHub Actions. */
+function wishes(first, changed = () => {}) {
+  const account = el("input", {...PLAIN, id: "account", type: "text", value: wish.account || first || "",
+    input: () => { press.disabled = !account.value.trim(); changed(account.value.trim()); },
+    keydown: event => event.key === "Enter" && !press.disabled && send()});
   const workflows = el("input", {id: "workflows", type: "checkbox"});
   const press = button("Go on at GitHub", send, {class: "primary", disabled: !account.value});
   workflows.checked = wish.workflows;
@@ -474,8 +482,18 @@ function asks(state, notice) {
     wish = {account: account.value.trim(), workflows: workflows.checked};
     act("go", {...wish, kind: null});
   }
+  changed(account.value);
+  return {account, workflows, press};
+}
+
+/** Before GitHub: for which account, and what the App may do there. */
+function asks(state, notice) {
+  page = state;
+  if (IS_FOR_THE_PC) return asksForThePc(state, notice);
+  const {account, workflows, press} = wishes(state.accounts[0]);
   draw(`Give ${state.team} its own name on GitHub`, p({class: "lead"}, `On ${PC}.`), notice,
     p("GitHub calls this an App. Your bots work and sign with its name, and only in the repositories that you choose there."),
+    state.has_the_computer_a_link ? p(`${PC} has a link to GitHub already, for your projects. With a name of its own, ${state.team} can open pull requests and comment there itself.`) : "",
     its?.app ? p(`${its.app.name} stays saved until the new one is there. Then delete it: `, out(its.app.page, "its page at GitHub"), ".") : "",
     el("div", {class: "field"}, el("label", {for: "account"}, "Whose repositories?"), account,
       small("The name of the person or the organization at GitHub."),
@@ -491,6 +509,22 @@ function asks(state, notice) {
     go(press, notNow()), FOOT());
 }
 
+function asksForThePc(state, notice) {
+  const itsLink = p({role: "status"}), {linked} = state, withApp = one => one.app ? `${one.account} (App ${one.app})` : one.account;
+  const {account, workflows, press} = wishes("", name => {
+    const has = linked.find(one => one.account.toLowerCase() === name.toLowerCase());
+    itsLink.replaceChildren(has ? `GitHub is linked for ${withApp(has)} already. A new link for ${has.account} takes its place.`
+      : linked.length ? `GitHub is linked for ${and(linked.map(withApp))}. This can add another account.` : "");
+  });
+  draw("Link GitHub", forWhom(state), notice,
+    p(`You choose at GitHub which of your projects ${PC} may reach. It can read and change their files, on their main branch too unless GitHub protects it. It can’t open pull requests or change a project’s settings. GitHub calls projects repositories, and this link an App.`),
+    el("div", {class: "field"}, el("label", {for: "account"}, "Whose projects?"), account, small("Your name at GitHub, or your organization’s."), itsLink),
+    el("details", workflows.checked && {open: true}, el("summary", "More"), el("label", {class: "tick", for: "workflows"}, workflows,
+      el("span", "Only if the team should also change how GitHub tests and publishes your project (GitHub Actions). Such a file can read the project’s secrets."))),
+    small("Sign in to GitHub in this browser first. For an organization you have to be one of its owners."), go(press, notNow()),
+    small(`GitHub gives the App’s key only once, so ${PC} saves it at once. No bot is given it, but it lies under the account that your bots run in.`), FOOT());
+}
+
 /** To GitHub's own page, with the form filled in. What brings the browser back goes along in the address. */
 async function depart({account, address, form}) {
   working("To GitHub…");
@@ -503,7 +537,7 @@ async function depart({account, address, form}) {
     isLeaving = true;
     sent.submit();
   }
-  draw("To GitHub…", p("GitHub shows the App with everything filled in. Confirm it there, and you come back here."), sent,
+  draw("To GitHub…", p("GitHub shows everything filled in. Confirm it there, and you come back here."), sent,
     go(button("If nothing happens, press here", send)), FOOT());
   send();
 }
@@ -512,10 +546,11 @@ async function depart({account, address, form}) {
 function waits(state, notice) {
   const {app} = state;
   its = state;
+  if (IS_FOR_THE_PC) return waitsForThePc(state, notice);
   if (!app && !state.why) return working("One moment…", "Asking GitHub how the App stands.");
   const isNotTheirs = state.wanted_for ? box("failed", p(el("b", `${app.name} belongs to ${app.owner}, not to ${state.wanted_for}.`)),
     p(`So it can’t reach repositories of ${state.wanted_for}. Start again, signed in to GitHub as somebody who can make one there.`)) : "";
-  draw(!app ? "The App is saved" : state.suspended.length ? `${app.name} is suspended` : "Choose its repositories", forTeam(state), notice, isNotTheirs,
+  draw(!app ? "The App is saved" : state.suspended.length ? `${app.name} is suspended` : "Choose its repositories", forWhom(state), notice, isNotTheirs,
     !app ? [p(`GitHub didn’t say how it stands: ${sentence(state.why)}`), hint(state.hint)]
       : state.suspended.length ? p(`GitHub stopped it for ${and(state.suspended)}. Lift that in the settings there, under the installed Apps.`)
       : [p(`${app.name} is there, and its key is on ${PC}. Now say at GitHub which repositories it may work in.`),
@@ -525,6 +560,30 @@ function waits(state, notice) {
     go(app && !state.suspended.length ? out(app.install_page, "Choose at GitHub", {class: "primary"}) : "",
       state.can_begin_again && app ? button(state.wanted_for ? "Start again" : "Make another App instead", anew) : "", close("Close")), FOOT());
 }
+
+function waitsForThePc(state, notice) {
+  const {app, account, why} = state, [{suspended, state: stands, projects, all_projects}] = state.accounts;
+  const isChosen = projects > 0 || all_projects;  // so what it waits for is the permission that it lacks
+  draw(why ? "Waiting for GitHub" : suspended ? `${account} paused this at GitHub` : isChosen ? "One more step at GitHub" : "Choose your projects",
+    forWhom(state), notice,
+    why ? [p(`GitHub didn’t say how it stands: ${sentence(why)}`), hint(state.hint)]
+      : suspended ? p("Lift that in the settings there, under the installed Apps.")
+      : isChosen ? p(`It may not change the files of ${account}’s projects yet. `, out(app.page, "Allow that at GitHub"), ", then ", out(app.install_page, `approve it for ${account}`), ".")
+      : [stands === "linked" ? p(`It reaches no project of ${account} yet.`) : "", p(`Now say at GitHub which projects ${PC} may reach.`)],
+    p({role: "status"}, why ? "This page asks again by itself." : "This page sees by itself when that is done."), itsName(state),
+    why || suspended || isChosen ? "" : small("When GitHub says that an owner has to approve it, you can close this window meanwhile, and go on once they have approved it."),
+    oneBefore(state),
+    go(why || suspended || isChosen ? "" : out(app.install_page, "Choose at GitHub", {class: "primary"}),
+      isBack ? "" : button("Link another account", anew), close("Close")), FOOT());
+}
+/** What a person finds this link by at GitHub, among other ones. */
+const itsName = ({app}) => app ? small(`At GitHub this link is called ${app.name}.`) : "";
+/** The App whose place this one took, which only a person can delete. */
+const oneBefore = ({replaced}) => !replaced ? ""
+  : replaced.page ? small("The App from before is still at GitHub. You can delete it there: ", out(replaced.page, replaced.name), ". Only this window says so.")
+  : replaced.number ? small(`The App from before may still be at GitHub, and you can delete it there. Its App ID is ${replaced.number}. Only this window says so.`)
+  : small("An App from before may still be at GitHub, and you can delete it there. Its name can’t be read here any more.");
+
 /** A press while the page is looking comes right after that: the computer takes one step at a time. */
 function anew() {
   isAnew = true;
@@ -533,13 +592,14 @@ function anew() {
 }
 
 function linked(state) {
+  if (IS_FOR_THE_PC) return linkedForThePc(state);
   const {app, repositories, restarts} = state, more = repositories.length - 10;
   const alone = [...restarts.now, ...restarts.left_alone], down = [...restarts.stopping, ...restarts.not_running];
   const steps = [];  // lines that begin with a space are for the settings file, and stay as they are
   for (const one of state.next) if (one.startsWith(" ") && Array.isArray(steps.at(-1))) steps.at(-1).push(one); else if (one) steps.push(one.startsWith(" ") ? [one] : one);
-  draw(`${app.name} is linked`, forTeam(state),
-    line("ok", repositories.length ? `It reaches ${repositories.length} ${s(repositories, "repository", "repositories")} of ${state.account}: ${and(more > 0 ? [...repositories.slice(0, 10), `${more} more`] : repositories)}.`
-      : `It is on ${state.account}, and reaches no repository there.`),
+  draw(`${state.team} has its own name on GitHub`, forWhom(state),
+    line("ok", repositories.length ? `${app.name} reaches ${repositories.length} ${s(repositories, "repository", "repositories")} of ${state.account}: ${and(more > 0 ? [...repositories.slice(0, 10), `${more} more`] : repositories)}.`
+      : `${app.name} is on ${state.account}, and reaches no repository there.`),
     state.not_reached.length ? line("unsure", `${and(state.not_reached)} ${s(state.not_reached, "is", "are")} not among them, and ${state.team} works there. Add ${s(state.not_reached, "it", "them")} `, out(app.install_page, "at GitHub"), ".") : "",
     state.lacks.length ? [each(state.lacks, one => line("bad", `It lacks ${one}.`)), p("Add that on ", out(app.page, "the App’s page"), `, then approve it for ${state.account}.`)] : "",
     each(Object.entries(state.restarted), ([bot, problem]) => problem ? line("bad", `${bot} was not restarted: ${sentence(problem)}`) : line("ok", `${bot} was restarted with it.`)),
@@ -550,20 +610,45 @@ function linked(state) {
     go(close("Close this window", {class: "primary"})), FOOT());
 }
 
+function linkedForThePc(state) {
+  const {app, account} = state, [{all_projects}] = state.accounts, names = state.projects.map(one => one.name.split("/")[1]), more = state.total - 3;
+  draw("GitHub is linked", forWhom(state),
+    line("ok", all_projects ? `It reaches all projects of ${account}, later ones too.`
+      : `It reaches ${state.total} ${state.total === 1 ? "project" : "projects"} of ${account}: ${and(more > 0 ? [...names.slice(0, 3), `${more} more`] : names)}.`),
+    itsName(state), oneBefore(state), go(close("Close this window", {class: "primary"}), out(app.install_page, "Choose others at GitHub")), FOOT());
+}
+
+/** The first page, whichever links there are. */
+const anotherOne = () => act("open", {again: true});
+/** GitHub made it for whoever is signed in there. */
+const ofAnother = ({account, app}) => draw(`GitHub made it for ${app.owner}, not for ${account}`, forWhom({}),
+  p(`Nothing was linked. Sign in to GitHub as ${account}, and start again. You can delete `, out(app.page, "that App"), " there."),
+  go(button("Start again", anotherOne, {class: "primary"}), notNow()), FOOT());
+
+/** GitHub knows a link no more, so there is nothing to wait for. */
+function noLongerThere(state) {
+  wish.account = state.account;
+  draw("GitHub doesn’t know this link any more", forWhom(state), p(`It was for ${state.account}. The App or its key was deleted there.`),
+    go(button("Link again", anotherOne, {class: "primary"}), notNow()), FOOT());
+}
+
 /** The new App can be of no use now. Which one is saved is shown first, so that nobody deletes that one. */
 function notMade(state) {
   const why = [p(sentence(state.why)), hint(state.hint)];
-  if (state.is_saved) draw("No key came for that App", forTeam(state), ...why, p(`${PC} has an App for this team, and that one stays as it is. Look at it first: another one that GitHub has for this team can’t be used here, and you can delete it there.`),
+  if (IS_FOR_THE_PC) draw("No key came from GitHub", forWhom(state), ...why, p("Nothing was linked. GitHub may have made the App, and without its key it is of no use. You find it there in the settings of the account, under Developer settings, GitHub Apps. Delete it, and start again.", el("b", keepThese(state))),
+    go(button("Start again", anotherOne, {class: "primary"}), notNow()), FOOT());
+  else if (state.is_saved) draw("No key came for that App", forWhom(state), ...why, p(`${PC} has an App for this team, and that one stays as it is. Look at it first: another one that GitHub has for this team can’t be used here, and you can delete it there.`),
     go(button("See the one that is saved", begin, {class: "primary"}), close("Close")), FOOT());
-  else draw("No key came for the App", forTeam(state), ...why, p("Nothing was changed here. But GitHub may have made the App, and without its key it is of no use. You find it there in the settings of the account, under Developer settings, GitHub Apps. Delete it, and start again."),
+  else draw("No key came for the App", forWhom(state), ...why, p("Nothing was changed here. But GitHub may have made the App, and without its key it is of no use. You find it there in the settings of the account, under Developer settings, GitHub Apps. Delete it, and start again."),
     p("Or have GitHub make a key for it on its page, and give that to this command:"), command(state), go(button("Start again", begin, {class: "primary"}), notNow()), FOOT());
 }
 
 function unsaved(state, notice) {
-  draw("The key isn’t saved yet", forTeam(state), notice, box("failed", p(sentence(state.why)), hint(state.hint)),
+  draw("The key isn’t saved yet", forWhom(state), notice, box("failed", p(sentence(state.why)), hint(state.hint)),
     p(`GitHub gives it only once. ${IT} still has it, for 15 minutes or until this window closes.`),
     go(button("Save it again", () => act("keep"), {class: "primary"}), close("Close, and lose the key")),
-    small("If it is lost, have GitHub make another key on the App’s page, and give that to this command:"), command(state), FOOT());
+    IS_FOR_THE_PC ? small("If you close it, ", out(state.app.page, state.app.name), " stays at GitHub. It is of no use without its key, and you can delete it there.")
+      : [small("If it is lost, have GitHub make another key on the App’s page, and give that to this command:"), command(state)], FOOT());
 }
 
 /** The computer took nothing of the last step, as when an update holds it up. What can wait is asked for again by itself. */
@@ -585,7 +670,7 @@ const OF_GITHUB = {
     isAnew = false;
     asks(state, state.why ? box("failed", p(el("b", sentence(state.why))), hint(state.hint)) : "");
   },
-  which: state => draw(`Is ${state.account} a person or an organization?`, forTeam(state), p("GitHub has a page for each, and it didn’t say."),
+  which: state => draw(`Is ${state.account} a person or an organization?`, forWhom(state), p("GitHub has a page for each, and it didn’t say."),
     go(...[["A person", "person"], ["An organization", "organization"]].map(([words, kind]) => button(words, () => act("go", {...wish, account: state.account, kind}))), notNow()), FOOT()),
   go: depart,
   started: () => step === "made" ? OF_GITHUB.fetching() : step === "keep" ? working("Saving…") : working("One moment…"),
@@ -601,9 +686,11 @@ const OF_GITHUB = {
     later(isTold ? LOOK_AGAIN_MS : 0, "look");
   },
   linked,
+  of_another: ofAnother,
+  gone: noLongerThere,
   not_made: notMade,
   unsaved: state => unsaved(state, ""),
-  closed: state => draw("This window can’t go on", forTeam(state), p(sentence(state.why)), hint(state.hint),
+  closed: state => draw("This window can’t go on", forWhom(state), p(sentence(state.why)), hint(state.hint),
     p(fate), go(close("Close this window", {class: "primary"})), FOOT()),
   failed: state => stopped("Something went wrong", small(sentence(state.why)), p(fate)),
   lost: () => gone("It stopped before the end", fate),

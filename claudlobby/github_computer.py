@@ -22,6 +22,7 @@ FOLDER = f"{KEY_FILES}/{_OWN}"
 _FILE = re.compile(r"([1-9][0-9]*)\.key")
 #: What this computer needs of the App, in the form of ``github_app.NEEDS``.
 NEEDS = {"contents": ("Contents", "write", "to fetch a project and to bring work back to it")}
+_LINK_AGAIN = "link it again with `claudlobby host github link`"
 #: How many projects one answer has at most, and how long it may be as JSON: the website takes 32 KiB of this computer at once.
 MOST, _LONGEST = 100, 30 * 1024
 
@@ -69,15 +70,15 @@ def place(root, account_id: str) -> Path:
 
 
 def save(root, link: Link) -> None:
-    """Link the account to this App, in place of the one it had."""
+    """Link the account to this App, in place of the one it had. An error means that nothing was saved."""
     private_folder(Path(root), _OWN)
     path = place(root, link.account_id)
     refuse_unsafe_destination(path)
+    for cut_off in path.parent.glob(f"{key_file_copy('github')}*"):  # by a save before this one
+        cut_off.unlink(missing_ok=True)
     # The key line by line, as in a key file of its own, so that whoever searches files for a word finds a line and not a whole key.
     content = {"account": link.account, "app": link.number, "key": link.key.split("\n")}
     _write_config(path, f"{json.dumps(content, indent=1)}\n".encode(), replace=True, prefix=key_file_copy("github"))
-    for cut_off in path.parent.glob(f"{key_file_copy('github')}*"):  # by a save before this one
-        cut_off.unlink(missing_ok=True)
 
 
 def saved(root) -> dict[str, Link | None]:
@@ -116,12 +117,21 @@ def look(session, account_id: str, link: Link | None) -> Stand:
     from .github_app import NotTold, look_up
 
     if link is None:
-        return Stand(account_id, None, "not_told", why="what is saved for it on this computer can't be read",
-                     hint="link it again with `claudlobby host github link --existing`")
+        return Stand(account_id, None, "not_told", why="what is saved for it on this computer can't be read", hint=_LINK_AGAIN)
     try:
         return stand(session, look_up(session, link.number, link.key), link)
     except NotTold as exc:
-        return Stand(account_id, link.account, "not_told", why=str(exc), hint=exc.hint)
+        return not_told(link, exc)
+
+
+def not_told(link: Link, exc) -> Stand:
+    """The same after a ``NotTold``. An App or a key that was deleted at GitHub comes to life by no new try."""
+    from .github_app import NotKnown
+
+    if isinstance(exc, NotKnown):
+        return Stand(link.account_id, link.account, "not_told", hint=_LINK_AGAIN,
+                     why="GitHub doesn't know this link any more: the App or its key was deleted there")
+    return Stand(link.account_id, link.account, "not_told", why=str(exc), hint=exc.hint)
 
 
 def stand(session, app, link: Link) -> Stand:

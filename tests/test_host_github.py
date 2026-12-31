@@ -18,6 +18,7 @@ from claudlobby import composer, github_computer, key_checks
 from claudlobby.__main__ import main
 from claudlobby.caller_markers import BOT_OR_TIMER
 from claudlobby.commands import connector_keys
+from claudlobby.plane import key_process
 from claudlobby.plane.owner_source import fresh_owner_setup
 from tests.fixtures.fake_provider import endpoints, fake  # noqa: F401 - a fixture
 from tests.fixtures.key_crew import scripted
@@ -27,7 +28,7 @@ from tests.test_operator_context import _gate_stand_ins
 from tests.test_team_from_choices import _choices, _marks, made  # noqa: F401 - a fixture
 
 ACME, BETA = str(GitHub.account("acme")["id"]), str(GitHub.account("beta")["id"])
-LINK, LIST = ("link", "--existing"), ("list",)
+LINK, LIST, WINDOW = ("link", "--existing"), ("list",), ("link",)
 
 
 @pytest.fixture(autouse=True)
@@ -86,7 +87,7 @@ def pem(keys):  # noqa: F811
 
 
 def test_a_person_links_github_before_there_is_a_team_and_sees_their_projects(computer, pem):
-    assert "GitHub is not linked to this computer" in computer.run(LIST)[1] and computer.list() == {
+    assert "`claudlobby host github link` links it in a window" in computer.run(LIST)[1] and computer.list() == {
         "accounts": [], "projects": [], "total": 0}
     status, out, shown = computer.link("042", pem, "yes")
     assert status == 0, out
@@ -157,7 +158,7 @@ def test_what_github_does_not_give_is_said_with_what_to_do(computer, github, pem
     before = file.read_bytes()
     assert "waits for you to choose" in stands(state="waits", suspended=False, name="acme")
     github.installations, github.repositories = [github.on("acme")], []
-    assert "linked for acme: 0 projects" in stands(state="linked", projects=0)
+    assert "waits for you to choose projects of acme" in stands(state="linked", projects=0)
     github.installations = [github.on("acme", suspended="2026-01-01T00:00:00Z")]
     assert "suspended for acme. Lift that at GitHub" in stands(state="waits", suspended=True)
     github.repositories, github.installations = repositories, [github.on("acme") | {"repository_selection": "all"}]
@@ -170,7 +171,8 @@ def test_what_github_does_not_give_is_said_with_what_to_do(computer, github, pem
     fake.on("GET", r"/gh/installation/repositories.*", 502, {})
     assert "is not known now: GitHub: HTTP 502" in stands(state="not_told", name="acme", projects=0)
     fake.on("GET", "/gh/app", 401, {})
-    assert "GitHub knows no App with that number and this key" in stands(state="not_told", page=None)
+    says = stands(state="not_told", page=None, hint="link it again with `claudlobby host github link`")
+    assert "GitHub doesn't know this link any more: the App or its key was deleted there" in says
     fake.on("GET", "/ghstatus", body=json.loads((PAGES / "github-api-incident.json").read_text(), object_hook=lambda one: one | (
         {"name": "Down\x1b[2J\x9b now"} if "impact" in one else {})))
     assert "an open incident at the provider: Down [2J now." in stands(state="not_told", name="acme")
@@ -248,7 +250,7 @@ def test_one_answer_fits_the_websites_line(computer, github, pem):
     assert json.loads(out)["data"]["total"] == 100
 
 
-@pytest.mark.parametrize("words", [LINK, LIST])
+@pytest.mark.parametrize("words", [LINK, LIST, WINDOW])
 @pytest.mark.parametrize("name", BOT_OR_TIMER)
 def test_a_bot_is_refused_before_anything_is_read(computer, fake, monkeypatch, words, name):  # noqa: F811
     monkeypatch.setenv(name, "worker")
@@ -257,7 +259,7 @@ def test_a_bot_is_refused_before_anything_is_read(computer, fake, monkeypatch, w
     assert status == 4 and "require an operator shell" in out and "App ID" not in shown and fake.seen == []
 
 
-@pytest.mark.parametrize("words", [LINK, LIST])
+@pytest.mark.parametrize("words", [LINK, LIST, WINDOW])
 def test_on_a_computer_with_a_team_a_program_of_a_bots_unit_is_refused(computer, fake, monkeypatch, words):  # noqa: F811
     """Also when it took the marks of a bot out of its environment."""
     from claudlobby import context, supervision_inventory
@@ -269,6 +271,10 @@ def test_on_a_computer_with_a_team_a_program_of_a_bots_unit_is_refused(computer,
     (computer.root / "state").mkdir()
     (computer.root / "state/config.json").write_text("{}")
     monkeypatch.setattr(github_computer, "saved", lambda _root: pytest.fail("read"))
+    monkeypatch.setattr(key_process, "KeyProcess", lambda *_a, **_k: pytest.fail("a window began"))
+    for name in ("SSH_CONNECTION", "SSH_TTY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("DISPLAY", ":0")  # which Linux asks for
     status, out, _shown = computer.run(words)
     assert status == 4 and "outside a managed unit" in out and fake.seen == []
 

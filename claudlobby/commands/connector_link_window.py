@@ -22,11 +22,11 @@ _CAME_BACK = {"state": "started", "step": "made"}
 
 
 def link_in_a_window(args) -> CommandOutput:
-    return on_this_screen(args, _Window, again="run the command again to see how the App stands", without=(
+    return on_this_screen(args, AppWindowHere, again="run the command again to see how the App stands", without=(
         f"make the App by {_GUIDE}, then run this again with --existing"))
 
 
-class _Window(WindowHere):
+class AppWindowHere(WindowHere):
     link = "github"
     #: Also for a team that has an App, so that a link that broke off goes on and one that didn't can be looked at.
     opens = frozenset({"ready", "waits"})
@@ -44,7 +44,7 @@ class _Window(WindowHere):
 
         state = self.last
         return bool(state.get("is_saved") or state.get("may_be_saved") or state.get("step") in SAVES
-                    or state.get("state") in {*_FETCHES, "go", "unsaved", "not_made"})
+                    or state.get("state") in {*_FETCHES, "go", "unsaved", "not_made", "of_another"})
 
     @property
     def last(self) -> dict:
@@ -60,7 +60,7 @@ class _Window(WindowHere):
         return _end(self)
 
 
-def _end(window: _Window) -> CommandOutput:
+def _end(window: AppWindowHere) -> CommandOutput:
     state, existing = window.last, f"{window.command} --existing"
     at_github = (f"look at GitHub for an App that was made for {window.fleet} just now. Without its key it is of no use here: "
                  f"delete it there, or have GitHub make a key for it and run `{existing}`")
@@ -94,9 +94,9 @@ def _end(window: _Window) -> CommandOutput:
         else [f"How it stands: `{window.command}`"])))
 
 
-def _linked(window: _Window, state: dict) -> list[str]:
+def _linked(window: AppWindowHere, state: dict) -> list[str]:
     name, repositories, missing = state["app"]["name"], state["repositories"], state["not_reached"]
-    lines = [f"{name} is linked to {window.fleet}. It reaches {len(repositories)} "
+    lines = [f"{window.fleet} has its own name on GitHub: {name}. It reaches {len(repositories)} "
              f"{_s(repositories, 'repository', 'repositories')} of {state['account']}."]
     if missing:
         lines.append(f"{_names(missing)}, which {window.fleet} works on, {_s(missing, 'is', 'are')} not among them. Add "

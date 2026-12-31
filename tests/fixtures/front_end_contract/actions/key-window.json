@@ -1,7 +1,7 @@
 {
   "door": "POST /api/owner/connected/key-window",
-  "about": "A pass for the window in which a person types a key, or gives a team its GitHub App. The computer itself serves that window, and the website's page only opens it. A pass opens one window once and changes nothing by itself.",
-  "command_line": "`claudlobby connector keys set` asks for the same keys at a terminal of the person's own, and `claudlobby connector link github` opens the window for GitHub on the computer's own screen. Neither needs a pass.",
+  "about": "A pass for the window in which a person types a key, gives a team its GitHub App, or links GitHub to the computer itself. The computer itself serves that window, and the website's page only opens it. A pass opens one window once and changes nothing by itself.",
+  "command_line": "`claudlobby connector keys set` asks for the same keys at a terminal of the person's own, and `claudlobby connector link github` and `claudlobby host github link` open the two windows for GitHub on the computer's own screen. None of them needs a pass.",
   "guesses": {},
   "cases": {
     "for-one-key-of-a-team": {
@@ -65,6 +65,22 @@
         "post": "/api/owner/connected/key-window",
         "body": {
           "fleet": "web-app",
+          "link": "github"
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "pass": "ppppppppppppppppppppppppppppppppppppppppppp",
+        "expires_in": 120
+      }
+    },
+    "for-the-computers-own-link": {
+      "about": "No `fleet`: the window links GitHub to the computer itself, for no team, so that it reaches the person's own projects there.",
+      "world": "key_window",
+      "request": {
+        "post": "/api/owner/connected/key-window",
+        "body": {
           "link": "github"
         }
       },

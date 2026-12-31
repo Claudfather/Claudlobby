@@ -9,7 +9,7 @@ living until someone rotates it.
 This is App-auth (epic #1270). It is **opt-in and dormant**: a fleet that declares no
 `github_app:` composes exactly as before.
 
-To see your own projects at GitHub from this computer, apart from any team's login, link an App to
+To see your own projects at GitHub from this computer, apart from any team's login, link GitHub to
 [the computer itself](../key-commands.md#github-for-this-computer).
 
 ## Why installation tokens

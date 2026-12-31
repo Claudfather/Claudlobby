@@ -13,7 +13,7 @@ import subprocess
 
 import pytest
 
-from claudlobby import github_window, key_window, pasted_keys
+from claudlobby import github_computer_window, github_window, key_window, pasted_keys
 from claudlobby.plane import key_page, key_process, owner_key_window
 from tests.fixtures.fake_provider import fake  # noqa: F401 - a fixture
 from tests.fixtures.key_crew import FLEET, KEY, NEW_KEY
@@ -269,10 +269,11 @@ def test_how_each_bot_stands(standing, says):
 def test_every_way_a_bot_can_stand_and_every_state_has_its_words():
     """The page falls back on one general line, so a new one would not be seen to lack its own."""
     source = {module: Path(module.__file__).read_text() for module in (
-        key_window, github_window, key_process, key_page, owner_key_window)}
+        key_window, github_window, github_computer_window, key_process, key_page, owner_key_window)}
     shared = [key_process, key_page, owner_key_window]
-    for window, name in ((key_window, "VIEWS"), (github_window, "OF_GITHUB")):
-        told = {"restarting", *re.findall(r'(?:"state": |_tell\()"(\w+)"', "".join(source[one] for one in (window, *shared)))}
+    for windows, name in ([key_window], "VIEWS"), ([github_window, github_computer_window], "OF_GITHUB"):
+        code = "".join(source[one] for one in (*windows, *shared))
+        told = {"restarting", *re.findall(r'(?:"state": |\bstate = |_tell\()"(\w+)"', code)}
         views = PROGRAM.partition(f"const {name} = {{")[2].partition("\n};")[0]
         has = {*re.findall(r"^  (\w+): ", views, re.M), *", ".join(re.findall(r"^  ([\w, ]+),$", views, re.M)).split(", ")}
         states = {*told, "closed"} | ({"refused"} if name == "VIEWS" else set())

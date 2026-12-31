@@ -3,15 +3,16 @@
     /api/owner/connected/key-window    the app asks for a pass, over the session it has
     /key/open                          the website's own page sends the pass, in a tab of its own, and that becomes the window
     /key/window                        what the window asks, each time with its token
-    /key/return                        GitHub sends the browser back, after a person confirmed an App for a team there (#3403)
+    /key/return                        GitHub sends the browser back, after a person confirmed a new App there (#3403)
     /key/window.js, /key/window.css    its program and its look, the same for everybody
 
 A pass is for one key of a team or of one bot, or for several that a person pastes. It opens one window, once, within
 ``PASS_SECONDS``. A window has a token for as long as the owner and the link to the website stay the ones it was opened for.
 Of both the service keeps the hash alone, and in its memory alone.
 
-A window that gives a team its GitHub App ends when its page goes to GitHub, and its process with it, so that nobody waits for
-a person who is there. The page takes along what opens the next one: once, for the same owner, within ``AWAY_SECONDS``.
+A pass can also be for the window that gives a team its GitHub App, or for the one that links this computer itself to GitHub.
+Such a window ends when its page goes to GitHub, and its process with it, so that nobody waits for a person who is there. The
+page takes along what opens the next one: once, for the same owner, within ``AWAY_SECONDS``.
 
 What a person types goes on to a ``KeyProcess``, one for each row, and is not kept here. Every request is admitted anew, and
 a refusal says nothing of its reason to who asks. The page and what it may ask are in ``key_page``.
@@ -50,9 +51,10 @@ _A_TEAM, _A_KEY = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}"), re.compile(r"
 
 
 class Row(NamedTuple):
-    """What a window is for: ``key``, or several with none, for the team or for ``bot`` alone. Or the team's ``link``."""
+    """What a window is for: ``key``, or several with none, for the team or for ``bot`` alone. Or a ``link``: the team's to
+    "github", or that of the "computer" itself, with no team."""
 
-    fleet: str
+    fleet: str | None = None
     bot: str | None = None
     key: str | None = None
     link: str | None = None
@@ -223,7 +225,8 @@ class KeyPassHTTP(_KeyDoor):
         payload = await asyncio.wait_for(_json(receive, 1024), 5)
         if not _is_row(payload):
             raise InvalidRequest
-        value = await self._blocking(self.windows.new_pass, Row(**payload), whose)
+        row = Row(**payload) if "fleet" in payload else Row(link="computer")
+        value = await self._blocking(self.windows.new_pass, row, whose)
         return {"version": 1, "pass": value, "expires_in": PASS_SECONDS}, 200
 
 
@@ -294,11 +297,12 @@ class KeyWindowHTTP(_KeyDoor):
 
 
 def _is_row(asked: dict[str, Any]) -> bool:
-    """Whether that is what a window can be for: a key or several, or the team's link."""
+    """Whether that is what a window can be for: a key or several, the team's link to GitHub, or the computer's own."""
     def is_called(name: str, form: re.Pattern) -> bool:
         return isinstance(asked[name], str) and bool(form.fullmatch(asked[name]))
 
-    if asked.keys() == {"fleet", "link"}:
-        return is_called("fleet", _A_TEAM) and asked["link"] == "github"
+    if "link" in asked:
+        return asked["link"] == "github" and (asked.keys() == {"link"} or asked.keys() == {"fleet", "link"}
+                                              and is_called("fleet", _A_TEAM))
     return (asked.keys() == {"fleet", "bot", "key"} and is_called("fleet", _A_TEAM)
             and (asked["bot"] is None or is_called("bot", _A_TEAM)) and (asked["key"] is None or is_called("key", _A_KEY)))

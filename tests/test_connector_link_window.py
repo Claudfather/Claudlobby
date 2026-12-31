@@ -17,7 +17,7 @@ import pytest
 
 pytest.importorskip("uvicorn")
 from claudlobby.command_result import CommandFailure
-from claudlobby.commands.connector_link_window import _Window
+from claudlobby.commands.connector_link_window import AppWindowHere
 from claudlobby.dotenv import read
 from claudlobby.plane import key_page
 from claudlobby.plane.key_page import OPEN_PATH, RETURN_PATH
@@ -76,7 +76,7 @@ def test_an_app_goes_from_github_to_its_file_and_a_person_types_the_code_alone(c
 
     status, out, shown, page = window(person, link=True)
     assert status == 0 and out.startswith(
-        f"crew-bots is linked to {FLEET}. It reaches 2 repositories of acme.\n\n") and "slug: crew-bots" in out
+        f"{FLEET} has its own name on GitHub: crew-bots. It reaches 2 repositories of acme.\n\n") and "slug: crew-bots" in out
     [copy], has = [*(crew.root / "state/keys" / FLEET).iterdir()], read(crew.level)
     assert (has[NUMBER], has[KEY]) == ("42", str(copy)) and copy.read_bytes() == (keys / "app.pem").read_bytes()
     assert {event[1]["by"] for event in _events(crew, "key_changed")} == {"window"}
@@ -167,8 +167,8 @@ def test_without_a_browser_here_it_names_the_guide(no_window, monkeypatch):  # n
 # --- what is said at the end --------------------------------------------------------------------------
 
 
-def _ended(state: dict) -> _Window:
-    window = object.__new__(_Window)  # noqa: F811
+def _ended(state: dict) -> AppWindowHere:
+    window = object.__new__(AppWindowHere)  # noqa: F811
     window.fleet, window.process = FLEET, SimpleNamespace(told=lambda: (1, state))
     return window
 
@@ -202,7 +202,7 @@ def test_whatever_can_have_left_an_app_somewhere_is_told_also_after_ctrl_c(state
     ({**LINKED, "not_reached": ["acme/docs"], "lacks": ["Issues: Read and write, to file"], "gaps": ["One gap."],
       "restarted": {"writer": None, "tester": "it did not come back"},
       "restarts": {"now": ["a"], "left_alone": ["b"], "stopping": [], "not_running": []}},
-     [f"crew-bots is linked to {FLEET}. It reaches 2 repositories of acme.",
+     [f"{FLEET} has its own name on GitHub: crew-bots. It reaches 2 repositories of acme.",
       f"acme/docs, which {FLEET} works on, is not among them. Add it to the App at GitHub if its bots are to push there.",
       "It lacks Issues: Read and write, to file.", "tester was not restarted: it did not come back",
       "a and b get it at the next restart.", "One gap.", "", "writer uses crew-bots."])])

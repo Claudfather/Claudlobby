@@ -1,5 +1,5 @@
 """`connector keys set --window`: the key window, in a browser on this computer's own screen (#3404). What `connector link
-github` does there too is here as well.
+github` and `host github link` do there too is here as well.
 
 The terminal says where the page is and shows the code that it asks for (`key_window_here`). From there on it is the page and
 the process of the owner service's window: the process works the change out, saves and restarts, and this command only waits
@@ -38,16 +38,16 @@ def ask_in_a_window(args, names: list[str]) -> CommandOutput:
                           again=f"`{_list(args.fleet)}` shows which keys are there")
 
 
-def on_this_screen(args, begin, *, without: str, again: str) -> CommandOutput:
+def on_this_screen(args, begin, *, without: str, again: str, **options) -> CommandOutput:
     """Have a person do in a browser here what the window of ``begin`` is for. ``without`` says how it goes with no browser,
-    and ``again`` what to do after a stop halfway."""
+    and ``again`` what to do after a stop halfway. ``options`` are those of ``at_a_terminal``."""
     if os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_TTY"):
         raise CommandFailure("invalid_argument", "you are signed in from another computer, and the window would open on this one; "
                                                  "nothing was changed", hint=without)
     if sys.platform == "linux" and not any(os.environ.get(one) for one in _SCREENS):
         raise CommandFailure("invalid_argument", "this computer has no screen to open a browser on; nothing was changed",
                              hint=without)
-    return at_a_terminal(args, begin, partial(_ask, without=without), again=again)
+    return at_a_terminal(args, begin, partial(_ask, without=without), again=again, **options)
 
 
 def _list(fleet: str | None) -> str:
@@ -62,7 +62,7 @@ class WindowHere:
     bot: str | None = None
     key: str | None = None
     root: Path
-    fleet: str
+    fleet: str | None = None
     #: The states in which the page has something to do for a person.
     opens = frozenset({"ready"})
     process: KeyProcess
