@@ -140,9 +140,9 @@ def test_each_class_emits_nothing_when_the_switch_is_off(host, cls):
     assert rules  # the positive control: there WAS something to leave out
     assert not [r.text for r in rules if r.text in deny]
     # Layer 0 read/edit isolation is unchanged; operator-command denies are independent.
-    ravi_dir, left = paths.bot_runtime("ravi"), paths.root / "state" / "left"
+    closed = paths.bot_runtime("ravi"), paths.root / "state/left", paths.root / "state/keys/.github"
     assert [r for r in deny if r.startswith(("Read(", "Edit("))] == [
-        f"Read(/{ravi_dir}/**)", f"Edit(/{ravi_dir}/**)", f"Read(/{left}/**)", f"Edit(/{left}/**)"]
+        f"{tool}(/{folder}/**)" for folder in closed for tool in ("Read", "Edit")]
 
 
 def test_every_rule_is_double_slash_anchored(host):
