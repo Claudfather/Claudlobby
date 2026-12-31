@@ -828,8 +828,9 @@ the endings, and what `overview` says while the bot leaves and after it.
   [a change of a team's card](#changing-a-team-or-a-bot). Check that `name` and `fleet` are what the
   person asked for.
 - **What can be added:** `setup/projects` lists in `local` the repositories in `~/claudfather-projects` that a team can be
-  given, and `add_project` takes one of them; `new_project` takes a name that is still free. A team keeps at least one
-  project, and one without any can't get its first here (`not_a_project_team`).
+  given, and `add_project` takes one of them; `new_project` takes a name that is still free, so `project_exists`
+  also says that another team here has it: offer another name, or `add_project` to share that one. A team keeps at least
+  one project, and one without any can't get its first here (`not_a_project_team`).
 - **The answer is `projects_changing`** with a `request_id`, and the computer then does as after a change of the team itself.
 - **Go by `overview`.** A team's `projects_change` is the last change of its projects, with its `request_id`, its `name`,
   `does` (`add`, also for a new one, or `remove`), and `state` and `busy` as in `settings_change`. In `setup/projects`,

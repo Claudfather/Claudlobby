@@ -294,12 +294,15 @@ class AddedProject:
 
     def __init__(self, access, package, fleet, name, *, new, deadline):
         from ..git_projects import ProjectGitError, git_timeout, root_commits, usable_local_project
-        from .team_start import _project
+        from .team_start import _in_teams, _project
         self.access, self.package, self.fleet, self.name, self.new = access, package, fleet, name, new
         self.path, self.roots = project_path(name), None
         if new:
             with git_timeout(_left(deadline)):
                 _project(name)  # project_exists, project_unavailable
+            # One that nobody has worked in yet counts as free there: not while a team here has it.
+            if os.path.lexists(self.path) and self.path in _in_teams(access, package):
+                raise AccessDenied("project_exists")
         else:
             try:
                 with git_timeout(_left(deadline)):

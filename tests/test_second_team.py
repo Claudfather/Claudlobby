@@ -12,10 +12,12 @@ import pytest
 
 from claudlobby import git_update, team_add
 from claudlobby.commands import host_owner_setup as guide
+from claudlobby.commands.owner_stdio import StdioRefused
 from claudlobby.git_update import read_update
 from claudlobby.plane import team_projects, team_start
 from claudlobby.plane.db import connect, connect_ro, db_file
 from claudlobby.plane.identity import lookup, resolve
+from tests import test_team_projects as projects
 from tests.connected_session import change_connection
 from tests.test_plane_owner_setup import ALIAS
 from tests.test_team_bot import TEAM, joining
@@ -201,6 +203,21 @@ def test_a_project_that_a_team_here_has_by_now_goes_to_no_other(computer, monkey
     assert _refusal(computer, tea(projects=["tea-room"])) == ("project_exists", {"field": "projects"}, [])
     assert _refusal(computer, tea(), channel := Channel(decline=True))[0] == "declined"
     assert channel.scopes[0]["team"]["name"] == channel.scopes[0]["project"] == "tea-room-2", "both always have one name"
+
+
+def test_a_new_project_is_never_the_one_that_another_team_has_and_adding_it_shares_it(first):
+    computer = first.computer  # noqa: F811
+    _, ids = _begun(computer, tea())
+    computer.finish(ids, unattended=True)
+    computer.case.native.package = computer.case.package(computer.computer.revision)
+
+    def asked(intent):
+        channel = projects.Channel(decline=True)
+        with pytest.raises(StdioRefused) as refused:
+            projects._project(computer, intent, "tea-room", channel, fleet=TEAM)
+        return refused.value.code, channel.cards
+    assert asked("new_project") == ("project_exists", [])
+    assert asked("add_project") == ("declined", ["add_project"])
 
 
 def test_an_earlier_start_that_no_finish_can_take_up_is_passed_over(first):
