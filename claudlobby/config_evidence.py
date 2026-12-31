@@ -317,9 +317,10 @@ def refused_inputs(basis, effects, root, account):
     ``account`` is the `account_settings_digest` of this render."""
     from .git_update import _FIRST_UPGRADE_PREDECESSOR
 
-    if left_out := local_files.why_left_out(effects.get("local_files"), root):
+    files = basis.get("local_files"), effects.get("local_files")
+    if left_out := local_files.why_left_out(*files, root):
         return left_out, False
-    found = local_files.changes(basis.get("local_files"), effects.get("local_files"))
+    found = local_files.changes(*files)
     if found is not None:
         return local_files.why_refused(found, root) if found else None, False
     if compare_settings(basis.get("settings"), effects.get("settings_proof"))["inputs"] != "changed":
@@ -615,11 +616,10 @@ def _output_digest(builder, contexts, package, content):
             directory = paths.bot_runtime(bot)
             for name in spec.mounts:
                 link = str(directory / "mounts" / name)
-                state = outputs[link]
-                destination = effects["mount_sources"][state["target"]]
-                if destination is None:
-                    return None
-                outputs[link] = dict(state, destination=destination)
+                # One that is left out has no link, which can be compared as well: the publication has to say so.
+                state = outputs.get(link)
+                outputs[link] = dict(state, destination=effects["mount_sources"][state["target"]]) if state else {
+                    "kind": "left out"}
             for name in ("CLAUDE.md", ".claude/settings.local.json", "bot.conf", ".mcp.json", "tools", ".claude/skills"):
                 required[directory / name] = "tree" if name in ("tools", ".claude/skills") else "file"
         path = paths.runtime / "composed.json"

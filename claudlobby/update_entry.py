@@ -424,32 +424,34 @@ def _require_published_inputs(store, record, rendered, package):
     from .active_config import read_current_config
     from .config_evidence import account_settings_digest, compare_settings, refused_inputs
     from .config_plan import _digest, _json
+    from .local_files import why_unproven
     from .update_operation import _require_published_declarations
 
     current = read_current_config(store.root, installation=store.installation, revision=record["before"])
     # Older coordinators never set require_clean or check declarations at prepare.
     if not record.get("require_clean"):
         _require_published_declarations(rendered, current)
-    basis = record.get("publication_basis")
-    if (isinstance(basis, dict) and basis.get("publication") == current["fingerprint"]
-            and basis.get("revision") == current["revision"]):
-        inputs = compare_settings(basis.get("settings"), rendered.effects.get("settings_proof"))["inputs"]
-        if inputs != "unknown":
-            why, untold = refused_inputs(basis, rendered.effects, store.root, account_settings_digest(rendered, package))
-            if why is None:
+    basis, why, untold = record.get("publication_basis"), None, False
+    if basis is None:
+        why, untold = why_unproven(rendered.effects.get("local_files"), store.root), True
+    elif (isinstance(basis, dict) and basis.get("publication") == current["fingerprint"]
+            and basis.get("revision") == current["revision"]
+            and compare_settings(basis.get("settings"), rendered.effects.get("settings_proof"))["inputs"] != "unknown"):
+        why, untold = refused_inputs(basis, rendered.effects, store.root, account_settings_digest(rendered, package))
+        if why is None:
+            return
+    if why and record.get("require_clean"):
+        # Rendered again, for a download or after an interruption: the same files need no second yes.
+        shown = _digest(_json(rendered.effects.get("local_files")))
+        if untold and record.get("files_taken") == shown:
+            return
+        if untold and (taken := _taken_as_they_are(rendered)) is not None:
+            if taken:
+                record["files_taken"] = shown
                 return
-            if record.get("require_clean"):
-                # Rendered again, for a download or after an interruption: the same files need no second yes.
-                shown = _digest(_json(rendered.effects.get("local_files")))
-                if untold and record.get("files_taken") == shown:
-                    return
-                if untold and (taken := _taken_as_they_are(rendered)) is not None:
-                    if taken:
-                        record["files_taken"] = shown
-                        return
-                    why = ("you didn't say yes to this computer's own files as they are now. To see it again and answer, "
-                           "run claudlobby host update apply")
-                raise UpdateError(why)
+            why = ("you didn't say yes to this computer's own files as they are now. To see it again and answer, "
+                   "run claudlobby host update apply")
+        raise UpdateError(why)
     raise UpdateError("cannot verify local inputs for the current publication. "
                       "Check claudlobby host update status --full")
 
