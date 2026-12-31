@@ -158,6 +158,9 @@ _REPEAT_WORDS = re.compile(r" Still true after \d+ (d|h|min)( \d+ (h|min))?, \d+
 _PROBLEM_NAMES = ("task_id", "unit", "repo", "project", "server", "script", "event")
 _PROBLEM_WIDTH = 60
 
+# What a lead does with the open tasks of a bot that left the team: said here, and to the lead once (bot_left.py).
+HAND_ON = "hand each to another bot with claudlobby task reassign, or end it with claudlobby task withdraw"
+
 # What `fleet notify` writes anew into each alert: the same alert told twice differs in these alone.
 _ALERT_STAMPS = ("at", "request_id")
 
@@ -1185,8 +1188,7 @@ def format_brief(brief: dict) -> str:
         out.append(f"  {scope}: {len(items)} open task(s)")
         left = sum(1 for item in items if item["assignment"] and item["assignment"]["left_team"])
         if left:
-            out.append(f"  {left} of them with a bot that isn't on the team any more: hand each to another one with "
-                       "claudlobby task reassign, or end it with claudlobby task withdraw")
+            out.append(f"  {left} of them with a bot that isn't on the team any more: {HAND_ON}")
         shown, more = rows(items)
         for header, item in _by_workstream(shown, items):
             if header:

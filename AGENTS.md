@@ -116,6 +116,7 @@ One line per script, for routing; operators use the public CLI. **Before changin
 - `memory-thrash.py` — the per-minute probe's swap thrash rule: one FLEET ALERT an episode, naming the largest bots
 - `host-health-check.sh` — alert on Pi under-voltage/throttling and SD/MMC storage stalls
 - `orphan-browser-reaper.sh` — Linux-only reap of browser processes orphaned by dead automation
+- `page-browser.py` — starts the browser that takes a page's picture for an approval card (Linux)
 - `browser-scan.py` — browsers outside a render scope, with the bot that started each; fleet-pulse reports them, never stops them
 - `notify-behind.sh` — daily report of framework checkouts behind their newest release
 - `selfstart-snapshot.sh` — after an unplanned reboot, counts which bots self-started; run it before any rescue

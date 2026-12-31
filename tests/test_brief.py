@@ -1810,7 +1810,7 @@ def test_the_brief_says_which_open_work_nobody_on_the_team_has(paths: Paths):
     brief = build_brief(fleet, paths, "mgr", NOW)
     assert {item["task_id"]: item["assignment"]["left_team"] for item in brief["work"]["items"]} == {gone: "rhea", here: None}
     said = format_brief(brief)
-    assert "  1 of them with a bot that isn't on the team any more: hand each to another one with claudlobby task reassign" in said
+    assert "  1 of them with a bot that isn't on the team any more: hand each to another bot with claudlobby task reassign" in said
     assert said.count("rhea left the team") == 1 and "alex left the team" not in said
     # Those two are all that it adds: with everybody on the team the text is the same, byte for byte.
     fleet.bots["rhea"] = BotConfig(bot_id="rhea", name="Rhea", expertise=[])

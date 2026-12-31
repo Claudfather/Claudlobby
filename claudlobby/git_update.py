@@ -6277,7 +6277,11 @@ def _observe_progress(store, record):
         repeated = observe() == state
         if not repeated:
             raise UpdateError("updater job is changing state")
-    if store.load() != record or time.monotonic() > deadline:
+    # An updater at work writes its record after each unit. That is still the look at it, as long as the update, the
+    # attempt, the entry, the phase and the process are the same. One that ended writes nothing any more.
+    current = store.load()
+    same = current == record or state in _LIVE and current is not None and _observation_key(current) == key
+    if not same or time.monotonic() > deadline:
         raise UpdateError("update changed or observation expired")
     return {"key": key, "state": state, "repeated": repeated, "deadline": deadline}
 
@@ -6285,13 +6289,18 @@ def _observe_progress(store, record):
 def _unit_summary(record):
     rows = _frozen_consumers(record)
     field = _STAGE_UNITS.get(_progress_stage(record))
-    bots = bots_done = other_done = held = restored = 0
+    bots = bots_done = running = running_done = other_done = held = restored = 0
     for key, item in rows.items():
         intent = item["intent"]
         bot = bool(intent["bot_binding"])
         done = field and _unit_done(item, field)
         bots += bot
         bots_done += bool(bot and done)
+        # A bot that was down has units to put back too, so `total` keeps it: `healthy` needs every unit. A new one
+        # has nothing to stop, and starts like the others.
+        ran = bot and intent.get("disposition") == "running" and (field != "stop" or intent.get("kind") != "added")
+        running += ran
+        running_done += bool(ran and done)
         other_done += bool(not bot and done)
         if _active_schedule(key, intent) and item.get("stop") == "done":
             if _unit_done(item, "restore"):
@@ -6302,6 +6311,10 @@ def _unit_summary(record):
                 held += 1
     units = {"done": bots_done + other_done if field else None, "total": len(rows),
              "bots_done": bots_done if field else None, "bots_total": bots,
+             "running_done": running_done if field else None, "running_total": running,
+             # Prepared files are checked in full twice more before the first stop (`_quiesce`). Any other update only
+             # compares its input files there.
+             "checking": record["phase"] == "quiesce" and "update_intent" in record and not stops_begun(record),
              "other_done": other_done if field else None, "other_total": len(rows) - bots}
     return units, {"held": held, "restored": restored, "success_after_restore": None}
 
@@ -6900,7 +6913,9 @@ def _read_progress(installation, expected, bind=None, *, browser=False, settings
                     signal.setitimer(signal.ITIMER_REAL, left)
     if stamp != update_record_stamp(installation):
         record, stamp = read(), None
-        frame = progress_view(record, None, _point())
+        # It was seen at work and went on. `progress_view` holds that look to the record as it is now.
+        at_work = observation if observation and observation["state"] in _LIVE else None
+        frame = progress_view(record, at_work, _point())
     # A closing receipt outlives the review hold. Until its predecessor is
     # restored, only continuing the same request can finish cleanup.
     dispatch = (record or {}).get("job_dispatch")
@@ -7009,9 +7024,11 @@ def _live_words(frame):
         said = "The update's own job is starting."
     elif frame["state"] == "resolving" or frame["phase"] == "done" and not (units and units["done"] < units["total"]):
         said = "The update is ending."
+    elif units and units["checking"]:
+        said = "Checking everything once more before anything stops."
     elif doing and units and units["done"] is not None:
-        said = (f"{doing}: {units['bots_done']} of {units['bots_total']} bots, {units['other_done']} of "
-                f"{units['other_total']} jobs and services.")
+        bots = f"{units['running_done']} of {units['running_total']} bots, " if units["running_total"] else ""
+        said = f"{doing}: {bots}{units['other_done']} of {units['other_total']} jobs and services."
     else:
         said = "Switching to the new files."
     more = " This takes longer than usual: claudlobby host update status says more." if frame["sustained"] else ""
