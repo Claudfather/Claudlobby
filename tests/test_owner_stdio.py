@@ -1849,6 +1849,8 @@ def test_stdio_todays_start_refuses_the_answer_key(pipes):
 @pytest.mark.parametrize("answer, expected", [
     ({"approve": True, "actor_alias": "human:ada-lovelace"}, "human:ada-lovelace"),
     ({"approve": False, "actor_alias": None}, "declined"),
+    ({"approve": False, "actor_alias": "human:ada-lovelace"}, "declined by human:ada-lovelace"),
+    ({"approve": False, "actor_alias": "ada-lovelace"}, "invalid_request"),
     ({"approve": True}, "invalid_request"),  # always marked: a yes without the name is no answer
     ({"approve": False}, "invalid_request"),
     ({"approve": True, "actor_alias": "ada-lovelace"}, "invalid_request"),  # the caller compares the start's own name
@@ -1875,7 +1877,30 @@ def test_stdio_the_answer_card_is_marked_like_the_finish_card(pipes, answer, exp
     if expected.startswith("human:"):
         assert outcome[0] == expected
     else:
-        assert isinstance(outcome[0], StdioRefused) and outcome[0].code == expected
+        code, _, by = expected.partition(" by ")
+        assert isinstance(outcome[0], StdioRefused) and outcome[0].code == code and outcome[0].data == {}
+        assert getattr(outcome[0], "alias", "") == by, "only a no that names the person is one to record"
+        assert answer["approve"] or console.approved is None
+
+
+def test_stdio_a_no_that_names_the_person_is_any_other_no_on_the_other_cards(pipes):
+    from claudlobby.commands.owner_stdio import Declined, StdioRefused
+    console, session, _raw = _computer_console(pipes)
+    console.start(computer=True)
+    outcome = []
+
+    def proposal():
+        try:
+            outcome.append(console.approve("finish_team", {"alias": "human:ada-lovelace"}))
+        except StdioRefused as error:
+            outcome.append(error)
+    thread = threading.Thread(target=proposal)
+    thread.start()
+    pending = read_frame(pipes[3])
+    os.write(pipes[2], wire({"version": 1, "type": "decide", "seq": 2, "session_id": session, "approve": False,
+        "proposal_id": pending["proposal_id"], "digest": pending["digest"], "actor_alias": "human:ada-lovelace"}))
+    thread.join(2)
+    assert not thread.is_alive() and outcome[0].code == "declined" and not isinstance(outcome[0], Declined)
 
 
 @pytest.mark.parametrize("sent", [{"permission_id": PERMISSION, "decision": "approve"},

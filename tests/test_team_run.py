@@ -965,6 +965,10 @@ class FakePlan:
         self.expires_at = 4102444800.0
         self.stood = 0
 
+    def no(self):
+        self.said_no = FakePlan("decline", self.alias)
+        return self.said_no
+
     def stands(self):
         self.stood += 1
 
@@ -1019,6 +1023,39 @@ def test_no_yes_records_nothing(started, monkeypatch, ending):
     with pytest.raises(StdioRefused) as refused:
         _answer_run(started, {"permission_id": PERMISSION, "decision": "approve"}, Channel(during=ended))
     assert refused.value.code == ending and calls == [("plan", PERMISSION, "approve")]
+
+
+def _says_no(alias):
+    from claudlobby.commands.owner_stdio import Declined
+
+    def said():
+        raise Declined(alias)
+    return Channel(during=said)
+
+
+def test_a_no_to_the_open_card_is_recorded_as_a_not_yet_in_the_same_run(started, monkeypatch):
+    calls, plan = [], FakePlan("approve")
+    _answering(monkeypatch, plan, calls)
+    channel = _says_no("human:ada-lovelace")
+    data = _answer_run(started, {"permission_id": PERMISSION, "decision": "approve"}, channel)
+    assert data == {"state": "answered", "decision": "decline", "notified": True}
+    assert channel.cards == ["answer_request"] and calls == [("plan", PERMISSION, "approve"), ("answer", "decline")]
+    assert (plan.stood, plan.said_no.stood) == (0, 1), "looked at once more, as what it is now"
+
+
+def test_a_no_under_another_name_or_on_a_line_that_ends_records_nothing(started, monkeypatch):
+    calls, asked = [], {"permission_id": PERMISSION, "decision": "approve"}
+    _answering(monkeypatch, FakePlan("approve"), calls)
+    with pytest.raises(StdioRefused, match="^invalid_request$"):
+        _answer_run(started, asked, _says_no("human:someone-else"))
+    channel = _says_no("human:ada-lovelace")
+
+    def ended():
+        raise StdioRefused("disconnected")
+    channel.check_cancel = lambda: ended() if channel.cards else None
+    with pytest.raises(StdioRefused, match="^disconnected$"):
+        _answer_run(started, asked, channel)
+    assert calls == [("plan", PERMISSION, "approve")] * 2
 
 
 def test_a_yes_under_another_name_records_nothing(started, monkeypatch):
