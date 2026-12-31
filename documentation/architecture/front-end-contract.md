@@ -886,8 +886,8 @@ has. `runs/choices` has the card, the endings and every code the choices can be 
   `earlier_start_unfinished` only while that finish can still be made. A `team` run with `{}` finishes either. A start that
   failed ends as `team_start_failed`, whoever asks, except as below.
 - **A start that was cut off** stands in nobody's way, as after a start with a goal: `none` with a `line` is cleared by the next
-  start. Beside other teams there is no such line: `team.start` then tells of the start before it, with that one's
-  `request_id`. `failed` with `kept_file` needs `again: true` beside `choices` and `team_id`, and the same id may be used. The
+  start. Beside a team that was started from the page there is no such line: `team.start` then tells of that
+  start, with its `request_id`. `failed` with `kept_file` needs `again: true` beside `choices` and `team_id`, and the same id may be used. The
   card then has `kept_file` too. The team can have the same name again while its folder holds nothing else.
 - **Longer lines:** this start and this card may each be 131,072 bytes. The largest team is about 74,000, so the website's page has to take more than it does today.
 

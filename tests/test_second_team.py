@@ -200,7 +200,7 @@ def test_a_project_that_a_team_here_has_by_now_goes_to_no_other(computer, monkey
     joining(computer, monkeypatch, projects=["tea-room"])
     assert _refusal(computer, tea(projects=["tea-room"])) == ("project_exists", {"field": "projects"}, [])
     assert _refusal(computer, tea(), channel := Channel(decline=True))[0] == "declined"
-    assert channel.scopes[0]["team"]["name"] == "tea-room" and channel.scopes[0]["project"] == "tea-room-2"
+    assert channel.scopes[0]["team"]["name"] == channel.scopes[0]["project"] == "tea-room-2", "both always have one name"
 
 
 def test_an_earlier_start_that_no_finish_can_take_up_is_passed_over(first):
