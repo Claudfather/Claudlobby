@@ -76,13 +76,14 @@ def hermetic_run() -> subprocess.CompletedProcess:
     )
 
 
-@pytest.mark.parametrize("status, expected_exit", [
-    pytest.param(200, 0, marks=needs_jq),
-    pytest.param(401, 3, marks=needs_jq),
-    pytest.param(500, 5, marks=needs_jq),
-    pytest.param(None, 2, id="no-jq"),
+@pytest.mark.parametrize("status, expected_exit, bad_row", [
+    pytest.param(200, 0, False, marks=needs_jq),
+    pytest.param(401, 3, False, marks=needs_jq),
+    pytest.param(500, 5, False, marks=needs_jq),
+    pytest.param(None, 2, False, id="no-jq"),
+    pytest.param(200, 1, True, marks=needs_jq, id="malformed-summary-field"),
 ])
-def test_orders_returns_only_a_summary(tmp_path, status, expected_exit):
+def test_orders_returns_only_a_summary(tmp_path, status, expected_exit, bad_row):
     # The bot has permission to run orders, without a separate shell grant for jq.
     for tool in ["bash", "mktemp", "rm", "head", "cat"] + (["jq"] if status else []):
         (tmp_path / tool).symlink_to(shutil.which(tool))
@@ -91,14 +92,17 @@ def test_orders_returns_only_a_summary(tmp_path, status, expected_exit):
     curl.chmod(0o700)
     order = {"id": "sample", "status": "on-hold", "line_items": [{}],
              "address_to": {"email": "private@example.invalid"}}
+    rows = [order]
+    if bad_row:
+        rows.append({**order, "id": order["address_to"]})
     result = subprocess.run(
         [SCRIPT, "orders", "10"], cwd=tmp_path, text=True, capture_output=True, timeout=10,
         env={"PATH": str(tmp_path), "TMPDIR": str(tmp_path), "PRINTIFY_API_KEY": "dummy",
-             "PRINTIFY_SHOP_ID": "888", "BODY": json.dumps({"data": [order]}), "STATUS": str(status or 200)},
+             "PRINTIFY_SHOP_ID": "888", "BODY": json.dumps({"data": rows}), "STATUS": str(status or 200)},
     )
     assert result.returncode == expected_exit
     assert "private@example.invalid" not in result.stdout + result.stderr
-    if status == 200:
+    if expected_exit == 0:
         assert json.loads(result.stdout) == {"total": 1, "orders": [
             {"id": "sample", "shop_order_label": None, "status": "on-hold", "created_at": None, "line_items": 1},
         ]}

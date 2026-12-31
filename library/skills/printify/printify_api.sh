@@ -417,10 +417,17 @@ case "$cmd" in
     # Both the HTTP error body and parser diagnostics can contain customer data.
     out="$(api_get "shops/$SHOP/orders.json?limit=$limit" 2>/dev/null)" \
       || die "orders: request failed" "$?"
-    printf '%s' "$out" | jq -es 'select(length == 1) | .[0] | select(.data | type == "array") | {
-      total: (.data | length),
-      orders: [ .data[] | { id, shop_order_label: .metadata.shop_order_label, status, created_at, line_items: (.line_items | length) } ]
-    }' 2>/dev/null || die "orders: invalid response"
+    # Reject the whole page before printing if a summary field holds nested data.
+    printf '%s' "$out" | jq -es '
+      def identifier: type == "string" or type == "number";
+      def valid_order:
+        (.id | identifier) and (.status | type == "string") and
+        (.metadata.shop_order_label | . == null or identifier) and
+        (.created_at | . == null or type == "string") and (.line_items | type == "array");
+      select(length == 1) | .[0] | select(.data | type == "array" and all(.[]; valid_order)) |
+      { total: (.data | length),
+        orders: [ .data[] | { id, shop_order_label: .metadata.shop_order_label, status, created_at, line_items: (.line_items | length) } ] }
+    ' 2>/dev/null || die "orders: invalid response"
     ;;
   order)
     need_shop; id="${2:?usage: printify_api.sh order <order_id>}"
