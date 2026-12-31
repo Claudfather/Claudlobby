@@ -468,7 +468,7 @@ With `--json`, `list` puts this in `data`:
 | `accounts[]` | One for each linked account. An empty list when GitHub isn't linked |
 | `accounts[].state` | `linked`; `waits` for you at GitHub, to choose projects or, when it is `suspended`, to lift that; or `not_told`, with the reason in `why` and what to do in `hint` |
 | `accounts[].id`, `name`, `page` | GitHub's number for the account and its name, and the page where its projects are chosen. The last two can be null when it is not told |
-| `accounts[].why`, `hint` | Null, but for a link that is not told. `hint` can be null then, too |
+| `accounts[].why`, `hint` | Null unless the link is `not_told`. Even then `hint` can be null |
 | `accounts[].all_projects`, `projects`, `lacks[]` | Whether the App is on all projects of the account, later ones too, how many it reaches now, and each permission that it lacks |
 | `projects[]` | At most 100, and as many as fit in 30 KiB, the ones that somebody last pushed to first: `id`, `name`, `main_branch` (null when its name has a character that this computer doesn't take), `private`, `archived` and `size_kb` |
 | `total` | How many projects there are, or how many with WORD in their name |
