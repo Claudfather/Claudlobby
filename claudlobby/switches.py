@@ -524,9 +524,9 @@ SWITCHES: tuple[Switch, ...] = (
                    "canary available; flip it on once one host has run it "
                    "through a real boot",
         what="record every declared bot at its first observation after a host "
-             "boot — session_created, .spawn with the instant it was read, the "
-             "journal Started time and the derived self-start label — so a boot "
-             "measurement no longer needs a bot to be awake to take it",
+             "boot — session_created, .spawn with the instant it was read and "
+             "the journal Started time — so a boot measurement no longer needs a "
+             "bot to be awake to take it",
     ),
     Switch(
         key="boot-capture-stamp",

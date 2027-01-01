@@ -14,7 +14,7 @@ import json
 import re
 
 from .git_update import UpdateError, _read_closed, ended_update, read_update
-from .installation import InstallationError, checkout_revision
+from .standalone.installation import InstallationError, checkout_revision
 from .plane.time import instant_key
 
 _LINE = re.compile(r"([0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]{40}|[0-9a-f]{64}) [^>]*> (\d+) [+-]\d{4}(?:\t(.*))?")

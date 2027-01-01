@@ -305,9 +305,13 @@ def _owner(access):
 
 
 class AnswerCard:
-    """One answer as the run asks it: the card (None for "Not yet"), the plan's expiry and what it stood on."""
+    """One answer as the run asks it: the card (None for "Not yet"), the plan's expiry and what it stood on.
 
-    def __init__(self, access, package, permission_id, decision, card, expires_at, binding, replay=False):
+    ``merges``: the shared repository and the commit of a merge, for the picture that may stand beside the card
+    (``page_picture.Beside``). It is no part of the card, and ``stands`` never looks at it."""
+
+    def __init__(self, access, package, permission_id, decision, card, expires_at, binding, replay=False, merges=None):
+        self.merges = merges
         self.replay = replay  # the answer was recorded by an earlier run: no card, only the notice is mended
         self.access, self.package = access, package
         self.permission_id, self.decision = permission_id, decision
@@ -361,7 +365,8 @@ def plan_answer(access, package, permission_id, decision, *, checked=None):
                "fleet": situation.fleet, "scope_sha256": situation.permission.scope.digest,
                "stamp": runtime_read_stamp(root, package=package)}
     card = _card(situation, expires_at) if decision == "approve" and not situation.replay else None
-    return AnswerCard(access, package, permission_id, decision, card, expires_at, binding, situation.replay)
+    merges = (_shared(situation.project), situation.commit) if card is not None and situation.commit is not None else None
+    return AnswerCard(access, package, permission_id, decision, card, expires_at, binding, situation.replay, merges)
 
 
 def answer(access, package, plan):

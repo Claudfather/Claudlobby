@@ -24,10 +24,11 @@ from .active_config import read_current_config
 from .config import decode_fleet_snapshot, host_jobs_snapshot, host_override_path, host_unit_name
 from .config_plan import (ConfigInputChanged, ConfigPlanBuilder, LevelUnopened, PlanError,
                           RenderedConfiguration, check_launch_overrides)
+from .git_update import _first_upgrade_source, links_into
 from .config_units import job_units, unit_family
 from .context import Context
 from .paths import Paths, unnamed_team_files
-from .resources import selected_cli
+from .standalone.resources import selected_cli
 from .runtime_admission import RESIDENT_UNIT_PHASES, verify_required_plugins
 from .validator import validate
 
@@ -371,7 +372,7 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
                 or published_review.get("revision") != current["revision"]):
             raise ConfigInputChanged("the selected publication changed")
         published = {Path(item["manifest"]): item for item in current["fleets"].values()}
-        if (set(published) != manifests or len(published) != len(current["fleets"])
+        if ({path.resolve() for path in published} != manifests or len(published) != len(current["fleets"])
                 or any(paths.fleet_yaml not in published or not paths.fleet_yaml.is_file() for paths in fleet_paths)):
             raise PlanError("requested fleet paths differ from the selected publication")
         if published_review.get("resources"):
@@ -398,8 +399,19 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         levels[name] = _levels(tiers, "host" if name is None else "fleet")
 
     migration_reader = claudron_compat.vault_migration_reader()
+    linked = []
+    managed = [root / "state", root / "runtime", *(team.runtime for team in fleet_paths)]
+    if package.installation is not None:
+        managed.append(package.installation.directory)
     for paths in sorted(fleet_paths, key=lambda item: str(item.fleet_yaml)):
         _inputs(builder, paths)
+        for path in (paths.fleet_yaml, paths.projects_yaml):
+            state = builder.inputs[str(path)]["state"]
+            if state["node"]["kind"] == "symlink":
+                resolved = Path(state["resolved"])
+                linked.append(resolved)
+                if any(links_into(resolved, directory) for directory in managed):
+                    raise PlanError("linked declaration points into managed files")
         if published is None:
             fleet_content, fleet_digest = builder.input_snapshot(paths.fleet_yaml)
             projects_content, projects_digest = builder.input_snapshot(paths.projects_yaml)
@@ -482,7 +494,7 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
     # The computer's own through its first team's levels, as its units always were.
     resolve(contexts[0].paths if contexts else Paths(root, package=package))
     switches = {scope: compose._switch_env(found, found) for scope, found in levels.items()}
-    from .update_job import restart_notice_on
+    from .standalone.update_job import restart_notice_on
     builder.effects = {
         "restart_notice": restart_notice_on(host_jobs),
         "host_policy_path": os.path.abspath(policy),
@@ -561,6 +573,15 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
             result = render(paths, output_dir=host, manifests=guard_manifests)
             paths.assert_writable(root / "runtime/_host" / result.name)
             builder.file(root / "runtime/_host" / result.name, result.read_bytes())
+    # Publishing channel access can create missing parents as well as the file.
+    # Missing names have no inode to compare, so reject ambiguous casing too.
+    if linked:
+        missing = [Path(str(path).casefold()) for path in linked if not path.exists()]
+        for targets in builder.effects["bot_paths"].values():
+            for access in targets[1:]:
+                if (any(links_into(path, Path(access)) for path in linked)
+                        or any(Path(access.casefold()).is_relative_to(path) for path in missing)):
+                    raise PlanError("linked declaration points into managed files")
     if update_intent == "settings":
         # Local voices can also live beside the declaration, outside the overlay directories.
         overlays = [d for c in contexts for d in
@@ -590,6 +611,10 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
             for access in targets[1:]:
                 if builder.inputs[access]["state"]["node"] != builder.changes[access].after:
                     # Only what every render puts back: a rule that the team's file sets, or how the file is written.
+                    if _first_upgrade_source(current["revision"]):
+                        from .config_evidence import version_advice
+                        raise ConfigInputChanged(f"cannot preserve published settings: {local_files.begins(account=False)} "
+                                                 f"Channel access differs. {version_advice(current['revision'])}")
                     raise ConfigInputChanged("cannot preserve published settings: " + local_files.why_refused(
                         local_files.Changes([access], [], []), root))
         compare_settings(published_review.get("settings"), proof, require_same=True, revision=current["revision"],

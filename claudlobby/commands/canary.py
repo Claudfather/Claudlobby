@@ -4,7 +4,7 @@ from pathlib import Path
 import subprocess
 
 from .. import canary
-from ..resources import get_resources
+from ..standalone.resources import get_resources
 from ..command_result import CommandFailure, CommandOutput
 
 

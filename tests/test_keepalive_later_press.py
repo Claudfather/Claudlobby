@@ -322,15 +322,20 @@ def test_a_box_that_changed_between_the_looks_starts_the_60_s_again(rig):
     assert rig.sent() == b"\r"
 
 
-@pytest.mark.parametrize("how", ["tool-call-marker", "running-turn-frame"])
+@pytest.mark.parametrize("how", ["tool-call-marker", "running-turn-frame", "configured-busy"])
 def test_a_running_turn_drops_the_first_look_and_gets_no_enter(rig, how):
     rig.look_twice()
     if how == "tool-call-marker":
         rig.markers(tool=int(time.time()))
+    elif how == "configured-busy":
+        # Above the tick's last ten lines, with the same tracked text in the box.
+        rig.conf["KEEPALIVE_BUSY_PATTERNS"] = "'^Building [[:digit:]]+$'"
+        rig.draw("Building 42" + HELD)
     else:
         rig.draw(BUSY)
     rig.tick()
-    assert rig.sent() == b"" and rig.candidate() is None
+    assert rig.sent() == b"" and rig.candidate() is None and not rig.pressed()
+    assert not rig.rows("delivery_enter_repaired")
 
 
 def test_a_compaction_lease_naming_the_bot_gets_no_enter_and_keeps_the_first_look(rig):

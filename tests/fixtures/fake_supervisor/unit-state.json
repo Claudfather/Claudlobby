@@ -1,0 +1,256 @@
+{
+  "active": {
+    "status": 0,
+    "stdout": "enabled loaded active\n",
+    "argv": [
+      [
+        "systemctl",
+        "--user",
+        "show",
+        "--property=Id,LoadState,ActiveState,SubState,UnitFileState,FragmentPath,ControlGroup,MainPID,ControlPID",
+        "worker.service"
+      ]
+    ]
+  },
+  "masked": {
+    "status": 0,
+    "stdout": "masked-runtime masked inactive\n",
+    "argv": [
+      [
+        "systemctl",
+        "--user",
+        "show",
+        "--property=Id,LoadState,ActiveState,SubState,UnitFileState,FragmentPath,ControlGroup,MainPID,ControlPID",
+        "worker.service"
+      ]
+    ]
+  },
+  "absent": {
+    "status": 0,
+    "stdout": "not-found not-found inactive\n",
+    "argv": [
+      [
+        "systemctl",
+        "--user",
+        "show",
+        "--property=Id,LoadState,ActiveState,SubState,UnitFileState,FragmentPath,ControlGroup,MainPID,ControlPID",
+        "worker.service"
+      ]
+    ]
+  },
+  "foreign": {
+    "status": 3,
+    "stdout": "",
+    "argv": [
+      [
+        "systemctl",
+        "--user",
+        "show",
+        "--property=Id,LoadState,ActiveState,SubState,UnitFileState,FragmentPath,ControlGroup,MainPID,ControlPID",
+        "worker.service"
+      ]
+    ]
+  },
+  "duplicate-id": {
+    "status": 3,
+    "stdout": "",
+    "argv": [
+      [
+        "systemctl",
+        "--user",
+        "show",
+        "--property=Id,LoadState,ActiveState,SubState,UnitFileState,FragmentPath,ControlGroup,MainPID,ControlPID",
+        "worker.service"
+      ]
+    ]
+  },
+  "invalid-pid": {
+    "status": 3,
+    "stdout": "",
+    "argv": [
+      [
+        "systemctl",
+        "--user",
+        "show",
+        "--property=Id,LoadState,ActiveState,SubState,UnitFileState,FragmentPath,ControlGroup,MainPID,ControlPID",
+        "worker.service"
+      ]
+    ]
+  },
+  "unknown-state": {
+    "status": 3,
+    "stdout": "",
+    "argv": [
+      [
+        "systemctl",
+        "--user",
+        "show",
+        "--property=Id,LoadState,ActiveState,SubState,UnitFileState,FragmentPath,ControlGroup,MainPID,ControlPID",
+        "worker.service"
+      ]
+    ]
+  },
+  "unavailable": {
+    "status": 3,
+    "stdout": "",
+    "argv": [
+      [
+        "systemctl",
+        "--user",
+        "show",
+        "--property=Id,LoadState,ActiveState,SubState,UnitFileState,FragmentPath,ControlGroup,MainPID,ControlPID",
+        "worker.service"
+      ]
+    ]
+  },
+  "wrong-path": {
+    "status": 3,
+    "stdout": "",
+    "argv": []
+  },
+  "running": {
+    "status": 0,
+    "stdout": "unchanged loaded active\n",
+    "argv": [
+      [
+        "launchctl",
+        "manageruid"
+      ],
+      [
+        "launchctl",
+        "managername"
+      ],
+      [
+        "launchctl",
+        "list"
+      ]
+    ]
+  },
+  "waiting": {
+    "status": 0,
+    "stdout": "unchanged loaded inactive\n",
+    "argv": [
+      [
+        "launchctl",
+        "manageruid"
+      ],
+      [
+        "launchctl",
+        "managername"
+      ],
+      [
+        "launchctl",
+        "list"
+      ]
+    ]
+  },
+  "unloaded": {
+    "status": 0,
+    "stdout": "unchanged unloaded inactive\n",
+    "argv": [
+      [
+        "launchctl",
+        "manageruid"
+      ],
+      [
+        "launchctl",
+        "managername"
+      ],
+      [
+        "launchctl",
+        "list"
+      ]
+    ]
+  },
+  "other-domain": {
+    "status": 3,
+    "stdout": "",
+    "argv": [
+      [
+        "launchctl",
+        "manageruid"
+      ],
+      [
+        "launchctl",
+        "managername"
+      ]
+    ]
+  },
+  "duplicate": {
+    "status": 3,
+    "stdout": "",
+    "argv": [
+      [
+        "launchctl",
+        "manageruid"
+      ],
+      [
+        "launchctl",
+        "managername"
+      ],
+      [
+        "launchctl",
+        "list"
+      ]
+    ]
+  },
+  "truncated": {
+    "status": 3,
+    "stdout": "",
+    "argv": [
+      [
+        "launchctl",
+        "manageruid"
+      ],
+      [
+        "launchctl",
+        "managername"
+      ],
+      [
+        "launchctl",
+        "list"
+      ]
+    ]
+  },
+  "invalid-row": {
+    "status": 3,
+    "stdout": "",
+    "argv": [
+      [
+        "launchctl",
+        "manageruid"
+      ],
+      [
+        "launchctl",
+        "managername"
+      ],
+      [
+        "launchctl",
+        "list"
+      ]
+    ]
+  },
+  "list-refused": {
+    "status": 3,
+    "stdout": "",
+    "argv": [
+      [
+        "launchctl",
+        "manageruid"
+      ],
+      [
+        "launchctl",
+        "managername"
+      ],
+      [
+        "launchctl",
+        "list"
+      ]
+    ]
+  },
+  "unsupported": {
+    "status": 3,
+    "stdout": "",
+    "argv": []
+  }
+}

@@ -82,7 +82,7 @@ def _ensure_container(directory: Path) -> None:
 def dispatch(args) -> CommandOutput:
     from ..git_update import UpdateStore, UpdateError
     from ..paths import _find_fleet_dir, _root_manifest_names_fleet
-    from ..resources import get_resources
+    from ..standalone.resources import get_resources
     from .host import _operator_shell
     from .setup import _root
 

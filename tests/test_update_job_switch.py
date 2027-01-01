@@ -6,6 +6,7 @@ removed is in tests/test_update_services.py.
 import base64
 from copy import deepcopy
 import hashlib
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -16,7 +17,7 @@ import yaml
 
 from claudlobby import git_update as updater, update_services as services
 from tests.test_update_connectors import Computer
-from tests.test_update_services import NATIVE, Store, UnitStates, _runtime_bash, intent
+from tests.test_update_services import Store, UnitStates, intent
 
 SHIPS_ON, SHIPS_OFF = "connector-copies", "weekly-worker-restart"
 GONE = "not-found not-found inactive"
@@ -301,10 +302,13 @@ def test_a_mac_loads_a_job_switched_on_unless_the_mac_keeps_it_off(tmp_path, mon
             "sha256": hashlib.sha256(content).hexdigest()}
 
     class Mac(UnitStates):
-        def read(self, function, *args):
-            return {"svc_inventory_catalog": f"manager\tDarwin\ndomain\tgui/501\ndirectory\t{folder}\nPID\tStatus\tLabel\n",
-                    "svc_inventory_disabled": '\tdisabled services = {\n\t\t"com.alpha.job" => '
-                                              f"{'disabled' if disabled else 'enabled'}\n\t}}\n"}[function]
+        def catalog(self):
+            return f"manager\tDarwin\ndomain\tgui/501\ndirectory\t{folder}\nPID\tStatus\tLabel\n"
+
+        def disabled(self, domain):
+            assert domain == "gui/501"
+            return {"com.alpha.job": "disabled" if disabled else "enabled"}
+
     native = Mac({target: "unchanged unloaded inactive"})
     monkeypatch.setattr(services, "observe_added_absence", lambda *_: {"absent": True})
     monkeypatch.setattr(services, "current_git_declarations", lambda *_: [declaration])
@@ -329,39 +333,39 @@ def test_a_mac_loads_a_job_switched_on_unless_the_mac_keeps_it_off(tmp_path, mon
     ("Linux", "mask", 0), ("Linux", "none", 0), ("Linux", "foreign", 3), ("Linux", "file", 3),
     ("Linux", "failed", 0), ("Linux", "running", 3),
     ("Darwin", "loaded", 3)])
-def test_the_end_of_a_pause_takes_only_this_units_own_mask(tmp_path, manager, node, rc):
+def test_the_end_of_a_pause_takes_only_this_units_own_mask(tmp_path, monkeypatch, manager, node, rc):
     name = "job.timer" if manager == "Linux" else "job.plist"
-    target, file, runtime, trace = "job.timer" if manager == "Linux" else "gui/501/job", tmp_path / name, tmp_path / "run", tmp_path / "calls"
+    target = "job.timer" if manager == "Linux" else "gui/501/job"
+    file, runtime = tmp_path / name, tmp_path / "run"
     link = runtime / "systemd/user" / name
     link.parent.mkdir(parents=True)
-    trace.touch()
     if node in ("mask", "foreign"):
         link.symlink_to("/dev/null" if node == "mask" else "/elsewhere")
     if node == "file":
         file.touch()
-    done = _runtime_bash(r'''
-. "$1/supervisor.sh"
-_OS="$2"; target="$4"; node="$5"; trace="$6"; export XDG_RUNTIME_DIR="$7"
-systemctl() {
-    printf '%s\n' "$*" >> "$trace"
-    case "$2" in
-        reset-failed) node=none ;;
-        unmask) rm "$XDG_RUNTIME_DIR/systemd/user/$target" ;;
-        show)
-            local active=inactive group=
-            case "$node" in failed) active=failed ;; running) active=failed; group=/left ;; esac
-            printf 'Id=%s\nLoadState=not-found\nActiveState=%s\nSubState=dead\nUnitFileState=\nFragmentPath=\nControlGroup=%s\n' \
-                "$target" "$active" "$group" ;;
-    esac
-}
-launchctl() {
-    case "$1" in
-        manageruid) echo 501 ;; managername) echo Aqua ;;
-        list) printf 'PID Status Label\n'; [ "$node" != loaded ] || printf -- '- 0 job\n' ;;
-    esac
-}
-svc_activation_retire "$3" "$target"
-''', NATIVE, manager, file, target, node, trace, runtime)
-    assert done.returncode == rc, done.stderr
-    assert ("unmask" in trace.read_text()) == (node == "mask")
-    assert os.path.lexists(link) == (node == "foreign")
+    from claudlobby.standalone.supervision_inventory import Adapter
+    from claudlobby.standalone.supervisor import SupervisorRefused
+    from tests.test_supervisor_same_result import FIXTURE, GUI, setup_manager, trace
+    import sys
+
+    recorded = json.loads((FIXTURE / "job-retire.json").read_text())[f"{manager}-{node}"]
+    assert recorded["status"] == rc
+    gone = f"Id={target}\nLoadState=not-found\nActiveState=inactive\nSubState=dead\nUnitFileState=\nFragmentPath=\n"
+    state = gone.replace("=inactive", "=failed") if node in ("running", "failed") else gone
+    setup_manager(tmp_path, {**GUI, "list": "PID Status Label\n- 0 job\n",
+                             "show": state + ("ControlGroup=/left\n" if node == "running" else "ControlGroup=\n"),
+                             "unmask": "", "daemon-reload": "", "reset-failed": "", "after_reset-failed": gone})
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", manager.lower())
+    try:
+        result = Adapter(tmp_path).activation_retire(file, target)
+    except SupervisorRefused:
+        assert rc == 3 and node in ("foreign", "file", "loaded")
+    else:
+        assert result.attempted and result.returncode == rc
+    calls = [" ".join(argv[1:]) for argv in trace(tmp_path) if argv[0] == "systemctl"]
+    assert calls == recorded["commands"]
+    assert ("--user unmask --runtime job.timer" in calls) == (node == "mask")
+    if node == "foreign":
+        assert os.readlink(link) == "/elsewhere"

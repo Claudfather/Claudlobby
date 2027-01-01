@@ -18,8 +18,8 @@ import pytest
 
 from claudlobby import git_update as updater, planned_restart
 from claudlobby import update_operation as operation, update_services as services
-from claudlobby.installation import SweepRoster, bots_not_put_back
-from claudlobby.supervision_runtime import RuntimeEvidenceError
+from claudlobby.standalone.installation import SweepRoster, bots_not_put_back
+from claudlobby.standalone.supervision_runtime import RuntimeEvidenceError
 from claudlobby.update_services import NoTelegramToken, service_is_back
 from tests.prepared_computer import saved_copies_unchanged  # noqa: F401
 from tests.test_add_team_or_bot import _in_use, _second
@@ -229,15 +229,15 @@ def test_the_restore_keeps_what_the_sentence_is_made_from(monkeypatch, failure, 
     ("pending", RuntimeEvidenceError("svc_inventory_state", "unit", "bad-setting"), None),
     ("pending", OSError("no more processes"), None), ("pending", "", None),
     ("files", "enabled loaded inactive", False), (None, "enabled loaded inactive", False)])
-def test_a_service_is_back_once_the_service_manager_has_it_loaded(monkeypatch, restore, state, back):
-    from claudlobby import update_services
+def test_a_service_is_back_once_the_service_manager_has_it_loaded(restore, state, back):
+    from claudlobby.standalone.supervisor import UnitState
 
     def answer(*_args, **_kwargs):
         if isinstance(state, Exception):
             raise state
-        return state
-    monkeypatch.setattr(update_services, "_native", answer)
-    assert service_is_back(None, bot("ada", restore=restore)[1]) is back
+        return UnitState(*state.split())
+
+    assert service_is_back(SimpleNamespace(unit_state=answer), bot("ada", restore=restore)[1]) is back
 
 
 def test_a_lead_is_told_of_its_own_team_only():
@@ -460,7 +460,8 @@ def test_only_a_published_host_sender_can_advance_the_reminder(tmp_path, monkeyp
     (first / "refuses").touch()
     _alert_bot(bots, "middle", CHAT)
     last = _alert_bot(bots, "zeta", CHAT)
-    door = (state / "update-work" / ("quiet-" + REQUEST)) if route in ("retained", "old") else installation.native
+    retained = state / "update-work" / ("quiet-" + REQUEST) / "_runtime_scripts"
+    door = retained if route in ("retained", "old") else installation.native
     door.mkdir(parents=True)
     for script in ("lib-common.sh", "supervisor.sh", "cli-context.sh"):
         shutil.copy2(Path(__file__).parents[1] / "claudlobby/_runtime_scripts" / script, door)

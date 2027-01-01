@@ -237,7 +237,7 @@ def _start_alone(root, installation, fleet):
     and nothing that would hold the page's line open. One descriptor more, on purpose: the lock ``_starting``
     asks for, in a file that says whose start it is. When another press for this team was faster, its start
     is the one."""
-    from ..installation import _entry_python
+    from ..standalone.installation import _entry_python
     alive = _private(root, ALIVE, os.O_RDWR | os.O_CREAT)
     try:
         if _held(alive, fcntl.LOCK_EX):
@@ -376,7 +376,7 @@ class TeamRun:
 
     def start(self):
         """Hand the start to a process of its own. ``not_handed_over`` when that could not be: nothing started."""
-        from ..installation import InstallationError
+        from ..standalone.installation import InstallationError
         try:
             _start_alone(self.access.root, self.package.installation, self.fleet)
         except (OSError, InstallationError, AccessUnavailable):

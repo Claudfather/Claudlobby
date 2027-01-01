@@ -66,7 +66,7 @@ def _then(one, during) -> tuple[str, ...]:
 
 
 def dispatch(args) -> CommandOutput:
-    from ..installation import InstallationError, read_installation
+    from ..standalone.installation import InstallationError, read_installation
     from ..plain_words import visible
     from ..update_history import HistoryError, read_history, update_at, version_at
 

@@ -12,10 +12,9 @@ The start runs here from start-bot.sh's own text: its plugin step through the
 session spawn, then its closing alert through its last line, with lib-common
 sourced as the start sources it. Stubbed: `claude` (each update passes or fails
 as the case says), the spawn (it records that it ran), the manager's session
-check, and the two calls beneath the manager-pane send: its tmux call and the
-verified send, which records the text bot_tmux_send hands it, cleaned as the
-pane gets it. The alert's plane event lands on a served scratch plane and its
-Telegram send on the tg-post stub.
+check and the manager-pane send, which records the alert text. The alert's
+plane event lands on a served scratch plane and its Telegram send on the
+tg-post stub.
 """
 
 from __future__ import annotations
@@ -68,8 +67,7 @@ set -Eeuo pipefail
 trap 'printf "ERR %s\n" "$BASH_COMMAND" >> "$ERRORS"' ERR
 bot_session_spawn() { printf 'spawned\n' >> "$RECORD"; }
 check_tmux_session() { return 0; }
-bot_tmux() { return 0; }
-pane_send_verified() { printf 'pane %s %s: %s\n' "$1" "$2" "$3" >> "$RECORD"; }
+bot_tmux_send() { printf 'pane %s %s: %s\n' "$1" "$2" "$3" >> "$RECORD"; }
 """
 
 

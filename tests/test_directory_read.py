@@ -27,6 +27,8 @@ from tests.test_status import _land_heartbeats
 @pytest.fixture
 def published(current_runtime, monkeypatch):
     root, _, _, host = current_runtime
+    from claudlobby.standalone.supervisor_systemd import Systemd
+    monkeypatch.setattr("claudlobby.standalone.supervisor.select", Systemd)
     ctx = load_active_context(root, "example", package=host.package)
     published = SimpleNamespace(contexts=(ctx,), snapshot=host.snapshot, check=Mock())
     native = SimpleNamespace(calls=[], scratch_by_bot={},
@@ -34,34 +36,47 @@ def published(current_runtime, monkeypatch):
     # This private installation has no enrolled units. Model a clean stop
     # and a session that remained alive after de-enrollment.
     def run(command, *, timeout, **kwargs):
-        function, *args = command[5:]
-        native.calls.append((function, args))
         assert 0 < timeout <= directory.LOCAL_SECONDS
-        if function == "svc_inventory_catalog":
-            out = f"manager\tLinux\ndirectory\t{host.directory}\n"
-        elif function == "svc_inventory_properties":
+        if command[0] == "systemctl" and command[3].startswith("--property=Id,"):
+            function = "svc_activation_quiet" if "ControlGroup" in command[3] else "svc_inventory_properties"
+            args = command[4:]
+        elif command[0] == "systemctl":
+            operation = command[2]
+            native.calls.append((operation, command[6:] if operation == "list-unit-files" else command[7:]))
+            return subprocess.CompletedProcess(command, 0, str(host.directory).encode() if operation == "show" else b"", b"")
+        else:
+            function, *args = command[5:]
+        native.calls.append((function, args))
+        if function == "svc_inventory_properties":
             out = "\n".join(f"Id={name}\nLoadState=not-found\nActiveState=inactive\n"
                             "UnitFileState=\nFragmentPath=\nDropInPaths=\nNeedDaemonReload=no\n"
                             "Triggers=\nTriggeredBy=\nWorkingDirectory=\nEnvironment=\n" for name in args)
         elif function == "svc_bot_unit_owned_by":
             assert Path(args[0]).parent == Path(args[1])
             out = ""
-        elif function == "svc_bot_session_observe":
+        elif function == "svc_bot_bridge_ready":
             bot = Path(args[0]).name
             scratch = Path(kwargs["env"]["TMPDIR"])
             native.scratch_by_bot[bot] = scratch
             (scratch / "temporary").touch()
-            assert args[1] == f"com.example.{bot}"
-            assert Path(args[3]) == host.directory / args[4]
-            out = native.observations[bot]
-            if callable(out):
-                return out(timeout)
+            return native.observations[bot](timeout)
         elif function == "svc_activation_quiet":
-            out = "inactive\tno-cgroup-witness"
+            out = (f"Id={args[0]}\nLoadState=not-found\nActiveState=inactive\nSubState=dead\n"
+                   "UnitFileState=\nFragmentPath=\nControlGroup=\nMainPID=0\nControlPID=0\n")
         else:
             pytest.fail(f"unexpected native call {function}")
         return subprocess.CompletedProcess(command, 0, out, "")
 
+    def session_state(self, bot_dir, label, tmpdir, installed, target):
+        native.calls.append(("session_state", (bot_dir, label, tmpdir, installed, target)))
+        assert label == f"com.example.{bot_dir.name}"
+        assert Path(installed) == host.directory / target
+        answer = native.observations[bot_dir.name]
+        if callable(answer):
+            return self._session_bridge(bot_dir, label, tmpdir, 123, 30)
+        return answer
+
+    monkeypatch.setattr(Adapter, "session_state", session_state)
     monkeypatch.setattr(Adapter, "_run", staticmethod(run))
     return root, published, native
 
@@ -123,7 +138,7 @@ def test_direct_session_observations_survive_missing_plane_and_keep_orphans(publ
     assert not db_file(root).exists()
     # One stable catalog pair and one exact properties read for both bots.
     names = ["com.example.manager.service", "com.example.worker.service"]
-    assert [sorted(a) for f, a in native.calls if f == "svc_inventory_catalog"] == [names, names]
+    assert [sorted(a) for f, a in native.calls if f in {"list-units", "list-unit-files"}] == [names] * 4
     assert [sorted(a) for f, a in native.calls if f == "svc_inventory_properties"] == [names]
     assert not any(f == "svc_bot_unit_owned_by" for f, _ in native.calls)
     selected.check.assert_called_once_with()
@@ -266,7 +281,7 @@ def test_changed_generated_unit_and_signal_failures_stay_local(published):
     native.calls.clear()
     result = directory.observe_bots(selected)
     assert result["coverage"] == dict(declared=2, ready=1, absent=0, unknown=1)
-    assert [a[1] for f, a in native.calls if f == "svc_bot_session_observe"] == ["com.example.manager"]
+    assert [a[1] for f, a in native.calls if f == "session_state"] == ["com.example.manager"]
 
 
 def test_unreadable_worker_unit_does_not_erase_manager(published, monkeypatch):
@@ -292,7 +307,7 @@ def test_unreadable_worker_unit_does_not_erase_manager(published, monkeypatch):
         current_git_declarations(selected.snapshot, "Linux")
     result = directory.observe_bots(selected)
     assert result["coverage"] == dict(declared=2, ready=1, absent=0, unknown=1)
-    assert [a[1] for f, a in native.calls if f == "svc_bot_session_observe"] == ["com.example.manager"]
+    assert [a[1] for f, a in native.calls if f == "session_state"] == ["com.example.manager"]
 
 
 def test_slow_stopped_unit_preserves_ready_peer(published, monkeypatch):
@@ -301,12 +316,12 @@ def test_slow_stopped_unit_preserves_ready_peer(published, monkeypatch):
     quiet = []
 
     def stalled(command, **kwargs):
-        if command[5] == "svc_activation_quiet":
-            quiet.append(command[7])
+        if command[0] == "systemctl" and "ControlGroup" in command[3]:
+            quiet.append(command[4])
             return _run_child(["/bin/sleep", "30"], **kwargs)
         result = run(command, **kwargs)
-        if command[5] == "svc_inventory_catalog":
-            result.stdout += "loaded\tcom.example.worker.service\n"
+        if command[2] == "list-units":
+            result.stdout += b"com.example.worker.service loaded inactive dead\n"
         return result
 
     monkeypatch.setattr(Adapter, "_run", staticmethod(stalled))
@@ -316,18 +331,11 @@ def test_slow_stopped_unit_preserves_ready_peer(published, monkeypatch):
 
 
 def test_missing_owner_reader_keeps_recorded_activity(published, monkeypatch):
-    import importlib
+    from claudlobby.standalone.unit_owner import Ownership
 
     root, selected, _ = published
     _land_heartbeats(root, "example", "manager", ["IDLE"])
-    original = importlib.import_module
-
-    def unavailable(name, package=None):
-        if name.endswith("bot-unit-owner"):
-            raise ModuleNotFoundError(name)
-        return original(name, package)
-
-    monkeypatch.setattr(importlib, "import_module", unavailable)
+    monkeypatch.setattr(Adapter, "unit_owner", lambda *a, **kw: Ownership.UNKNOWN)
     result = directory.observe_bots(selected)
     assert result["coverage"]["unknown"] == 2
     assert result["items"][0]["activity"] == "idle"
@@ -358,7 +366,7 @@ def test_hung_catalog_keeps_recorded_activity(published, monkeypatch):
     _land_heartbeats(root, "example", "manager", ["IDLE"])
 
     def slow(command, **kwargs):
-        assert command[5] == "svc_inventory_catalog"
+        assert command[2] == "show"
         return _run_child(["/bin/sleep", "30"], **kwargs)
 
     monkeypatch.setattr(Adapter, "_run", staticmethod(slow))
@@ -476,7 +484,7 @@ def test_unit_changed_after_publication_is_not_probed(published, monkeypatch):
 
     monkeypatch.setattr(directory, "collect_enrollment", drift)
     assert directory.observe_bots(selected)["coverage"] == dict(declared=2, ready=0, absent=1, unknown=1)
-    assert [a[1] for f, a in native.calls if f == "svc_bot_session_observe"] == ["com.example.worker"]
+    assert [a[1] for f, a in native.calls if f == "session_state"] == ["com.example.worker"]
 
 
 def test_unreadable_socket_is_not_absent(published, monkeypatch):
@@ -539,7 +547,7 @@ def test_oversized_file_is_refused_without_reading_and_keeps_other_bots(
     result = directory.observe_bots(selected)
     assert [(item["bot_id"], item["session"]) for item in result["items"]] == [
         ("manager", "unknown"), ("worker", "absent")]
-    assert [a[1] for f, a in native.calls if f == "svc_bot_session_observe"] == ["com.example.worker"]
+    assert [a[1] for f, a in native.calls if f == "session_state"] == ["com.example.worker"]
 
 
 def test_configuration_change_during_observation_invalidates_ready(published):
@@ -585,7 +593,7 @@ def test_bad_properties_batch_is_retried_individually(published, monkeypatch, fa
     run = Adapter._run
 
     def mixed(command, **kwargs):
-        if command[5] == "svc_inventory_properties" and len(command) == 8:
+        if command[0] == "systemctl" and command[3].startswith("--property=Id,") and len(command) == 6:
             if failure == "timeout":
                 assert kwargs["timeout"] <= 1.0
                 raise subprocess.TimeoutExpired(command, kwargs["timeout"])
@@ -624,10 +632,38 @@ def test_composed_session_uses_plain_mode(published):
                                   label, "/tmp")
 
 
+@pytest.mark.parametrize("platform, state, expected", [
+    ("linux", "exited", "absent"), ("linux", "running", "unknown"),
+    ("darwin", None, "unknown"), ("darwin", "inactive", "absent"),
+    ("darwin", "active", "unknown"), ("darwin", "failed-read", "unknown"),
+])
+def test_missing_session_requires_native_evidence(tmp_path, monkeypatch, platform, state, expected):
+    from claudlobby.standalone.supervisor import ServiceStatus, UnitState
+
+    (tmp_path / "bot.conf").write_text("BOT_SERVICE=svc-worker\n")
+    monkeypatch.setattr("sys.platform", platform)
+    adapter = Adapter(SimpleNamespace())
+    installed = tmp_path / "svc-worker.plist"
+    target = f"gui/{os.getuid()}/svc-worker"
+    adapter.service_status = Mock(return_value=ServiceStatus(True, state))
+    adapter.unit_state = Mock(return_value=UnitState("unchanged", "loaded", state))
+    if state == "failed-read":
+        adapter.unit_state.side_effect = InventoryError("unavailable")
+    unit = (installed, target) if platform == "darwin" and state else ()
+    assert adapter.session_state(tmp_path, "svc-worker", str(tmp_path), *unit) == expected
+    if unit:
+        adapter.unit_state.assert_called_once_with(*unit)
+    elif platform == "linux":
+        adapter.service_status.assert_called_once_with("svc-worker")
+    else:
+        adapter.unit_state.assert_not_called()
+        adapter.service_status.assert_not_called()
+
+
 @pytest.mark.parametrize(("rc", "output", "expected"), [
-    (0, "0:123\n", "ready"), (1, "0:123\n", "unknown"),
-    (0, "1:123\n", "unknown"), (0, "0:123\n0:456\n", "unknown"),
-    (0, "0:0\n", "unknown"), (0, "", "unknown"),
+    (0, "0:123:10:%0\n", "ready"), (1, "0:123:10:%0\n", "unknown"),
+    (0, "1:123:10:%0\n", "unknown"), (0, "0:123:10:%0\n0:456:10:%1\n", "unknown"),
+    (0, "0:0:10:%0\n", "unknown"), (0, "", "unknown"),
 ])
 def test_direct_tmux_requires_one_exact_live_pane(tmp_path, monkeypatch, rc, output, expected):
     import socket
@@ -635,11 +671,11 @@ def test_direct_tmux_requires_one_exact_live_pane(tmp_path, monkeypatch, rc, out
 
     def run(argv, *, env, **kwargs):
         assert argv == ["tmux", "-L", "svc-xray", "list-panes", "-s", "-t", "=xray:",
-                        "-F", "#{pane_dead}:#{pane_pid}"]
+                        "-F", "#{pane_dead}:#{pane_pid}:#{session_created}:#{pane_id}"]
         assert env["TMUX_TMPDIR"] == directory
         return subprocess.CompletedProcess(argv, rc, output, "")
 
-    monkeypatch.delenv("TMUX_BIN", raising=False)
+    monkeypatch.setenv("TMUX_BIN", "tmux")
     adapter = Adapter(SimpleNamespace(), runner=run)
     with TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX) as server:
         endpoint = Path(directory) / f"tmux-{os.getuid()}" / "svc-xray"
@@ -648,6 +684,16 @@ def test_direct_tmux_requires_one_exact_live_pane(tmp_path, monkeypatch, rc, out
         assert adapter.plain_session(*args) is None
         server.bind(str(endpoint))
         assert adapter.plain_session(*args) == expected
+        bot = args[0]
+        bot.mkdir()
+        conf = bot / "bot.conf"
+        conf.write_text(f"BOT_SERVICE=svc-xray\nTMUX_TMPDIR={directory}\n")
+        assert adapter.session_state(*args) == expected
+        if expected == "ready":
+            conf.write_text(conf.read_text() + "TELEGRAM_BOT_HANDLE=example\n")
+            adapter.call = Mock(return_value=subprocess.CompletedProcess([], 1))
+            assert adapter.session_state(*args) == "unknown"
+            assert adapter.call.call_args.args == ("svc_bot_bridge_ready", *args, "123")
         # A link to an owned socket must still check every window of the exact session.
         target = endpoint.rename(endpoint.with_name("real"))
         endpoint.symlink_to(target)
@@ -660,7 +706,8 @@ def test_direct_tmux_requires_one_exact_live_pane(tmp_path, monkeypatch, rc, out
     (None, "/example/path/tmux", "/opt/homebrew/bin/tmux"),
     ("/example/override/tmux", "/example/path/tmux", None),
 ])
-def test_gui_probe_resolves_tmux_before_launchctl(tmp_path, monkeypatch, override, on_path, fallback):
+@pytest.mark.parametrize("as_user", [False, True])
+def test_probe_resolves_tmux_with_a_minimal_path(tmp_path, monkeypatch, override, on_path, fallback, as_user):
     import socket
     from tempfile import TemporaryDirectory
 
@@ -675,9 +722,11 @@ def test_gui_probe_resolves_tmux_before_launchctl(tmp_path, monkeypatch, overrid
         assert path == "/usr/bin:/usr/local/bin:/opt/homebrew/bin"
         return fallback
 
-    monkeypatch.setattr("claudlobby.supervision_inventory.shutil.which", lookup)
-    runner = Mock(return_value=subprocess.CompletedProcess([], 0, "0:123\n", ""))
-    gui = Adapter(SimpleNamespace(), runner=runner).in_selected_gui(f"gui/{os.getuid()}/svc-xray")
+    monkeypatch.setattr("claudlobby.standalone.supervision_inventory.shutil.which", lookup)
+    runner = Mock(return_value=subprocess.CompletedProcess([], 0, "0:123:10:%0\n", ""))
+    adapter = Adapter(SimpleNamespace(), runner=runner)
+    if as_user:
+        adapter = adapter.in_selected_gui(f"gui/{os.getuid()}/svc-xray")
     with TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX) as server:
         endpoint = Path(directory) / f"tmux-{os.getuid()}" / "svc-xray"
         endpoint.parent.mkdir()
@@ -685,11 +734,12 @@ def test_gui_probe_resolves_tmux_before_launchctl(tmp_path, monkeypatch, overrid
         args = (tmp_path / "xray", "svc-xray", directory)
         binary = override or on_path or fallback
         if binary is None:
-            assert gui.plain_session(*args) is None
+            assert adapter.plain_session(*args) is None
             runner.assert_not_called()
         else:
-            assert gui.plain_session(*args) == "ready"
-            assert runner.call_args.args[0][:4] == ["/bin/launchctl", "asuser", str(os.getuid()), binary]
+            assert adapter.plain_session(*args) == "ready"
+            prefix = ["/bin/launchctl", "asuser", str(os.getuid())] if as_user else []
+            assert runner.call_args.args[0][:len(prefix) + 1] == [*prefix, binary]
 
 
 def test_plain_pane_requires_an_unambiguous_no_bridge_binding():

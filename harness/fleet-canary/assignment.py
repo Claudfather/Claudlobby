@@ -151,7 +151,7 @@ import claudlobby
 if Path(claudlobby.__file__).resolve() != source / "claudlobby/__init__.py":
     raise ValueError("unexpected installation package")
 from claudlobby.commands.operator_context import require_operator_context
-from claudlobby.resources import get_resources
+from claudlobby.standalone.resources import get_resources
 package = get_resources()
 if package.installation.data_root != root or package.source_revision != revision:
     raise ValueError("different installation")

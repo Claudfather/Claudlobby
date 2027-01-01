@@ -806,7 +806,7 @@ def test_a_receipt_the_leaf_writes_is_one_the_probe_reads(host, tmp_path, monkey
     monkeypatch.setattr(leaf, "boot_id", lambda: "22222222-2222-4222-8222-222222222222")
     monkeypatch.setattr(leaf, "derive_selection", lambda selected, api: dict(chosen))
     monkeypatch.setattr(leaf, "binding", lambda selected, api: copy.deepcopy(bound))
-    monkeypatch.setattr(leaf, "inspect_plan", lambda kind, selected, api: copy.deepcopy(plan))
+    monkeypatch.setattr(leaf, "inspect_plan", lambda kind, selected, api, approved=None: copy.deepcopy(plan))
     monkeypatch.setattr(leaf, "package_health", lambda: {})
     monkeypatch.setattr(leaf, "package_plan", lambda: copy.deepcopy(packages))
     monkeypatch.setattr(leaf, "manager_plan", lambda selected: copy.deepcopy(manager))

@@ -9,17 +9,11 @@ age out. The ruling's hard edges, enforced here:
     :data:`PRUNABLE_SYSTEM_EVENTS`. Deletion for retention is not
     mutation of history (spec §10).
 
-    **The "and NOTHING else" this docstring used to claim was load-bearing
-    for code outside this module**, which is why the second lane is an
-    allowlist rather than an age sweep. ``claudlobby/_runtime_scripts/selfstart-snapshot.sh``
-    reads ``fleet_rescue`` receipts from the plane and its boot gate fails
-    CLOSED on an UNREACHABLE read (exit 7, "a receipt gate that fails OPEN
-    is the one failure this measurement must never have") — but a receipt
-    that was PRUNED is not unreachable, it is absent, and absent is read as
-    a certain no-receipt. A second deletion lane could therefore silently
-    credit a rescued boot as a self-start without touching that gate at
-    all. ``boot-capture`` records land as system events for the same stated
-    reason.
+    **The second lane is an allowlist rather than an age sweep** because a
+    row that was PRUNED is absent, and whoever reads the record takes absent
+    for a certain no. So a type leaves only by being named here: a
+    ``fleet_rescue`` receipt or a ``boot-capture`` record is kept whatever its
+    age, and so is a type that nobody has thought of yet.
   - **The ledger is NEVER touched.** ``ingest_ledger`` is the ordering
     authority AND the event_id dedupe horizon — its rows outlive every
     family row, so the dedupe window is the ledger's lifetime. A
@@ -73,8 +67,8 @@ class RetentionResult:
 #: **An allowlist, and the direction IS the safety property.** Forgetting to
 #: list a type here means it is KEPT; a denylist of protected types would mean
 #: a forgotten type is DELETED. The first failure costs disk, the second costs
-#: a boot-integrity gate — see the module docstring on `fleet_rescue`. So this
-#: set names what may go, and the complement is everything else, proved by
+#: a record that nothing brings back — see the module docstring. So this set
+#: names what may go, and the complement is everything else, proved by
 #: construction rather than by enumerating what was checked.
 #:
 #: **No door decides anything by them.** They are shown where every event is

@@ -11,10 +11,11 @@ with this checkout's resources bound to the fixture's revision.
 
 from __future__ import annotations
 
+from tests.package_fixtures import RecordedQuiet
 import base64
 from contextlib import contextmanager, redirect_stderr, suppress
 from copy import copy, deepcopy
-from dataclasses import replace
+from dataclasses import asdict, replace
 import hashlib
 import json
 import os
@@ -28,6 +29,7 @@ from unittest.mock import patch
 
 import yaml
 
+from claudlobby.standalone.supervisor import UnitState
 from claudlobby import (
     git_update as updater,
     update_entry,
@@ -37,7 +39,8 @@ from claudlobby import (
 from claudlobby.active_config import read_current_config
 from claudlobby.config_plan import read_rendered
 from claudlobby.git_update import UpdateStore, read_update
-from claudlobby.installation import install_launcher, install_updater
+from claudlobby.standalone.installation import install_launcher, install_updater
+from claudlobby.supervision_inventory import FileSnapshot, _json_value
 from tests.package_fixtures import source_package
 from tests.test_package_resources import _run, _source_installation
 
@@ -100,7 +103,7 @@ def _snapshot(path):
     }
 
 
-class Native:
+class Native(RecordedQuiet):
     """A Linux user manager's unit table, keyed by unit name."""
 
     def __init__(self, directory, package):
@@ -109,25 +112,44 @@ class Native:
         self.states = {}
         self.calls = []
 
-    def read(self, function, *args):
-        if function == "svc_inventory_catalog":
-            return f"manager\tLinux\ndirectory\t{self.directory}\n"
-        # The end of an update looks at the notice of a restart that it has just put in, and at nothing else.
-        target = args[-1]
-        assert target.startswith("com.claudlobby.update.restart."), (function, target)
+    def native_session(self, bot_dir, label, tmpdir, **kwargs):
+        # This installation has a unit table and no tmux process to checkpoint.
+        return None
+
+    def properties(self, *names, timeout=30):
+        from claudlobby.standalone.supervisor import PropertyRead
+        if len(names) == 1 and names[0].startswith("com.claudlobby.update.restart."):
+            return PropertyRead(0, self._notice_properties(names[0]), "")
+        return PropertyRead.from_process(self.call("svc_inventory_properties", *names, timeout=timeout))
+
+    def catalog(self):
+        return f"manager\tLinux\ndirectory\t{self.directory}\n"
+
+    def update_job_exec(self, file, target):
+        from claudlobby.standalone.supervisor import ExecStart
+        assert target.startswith("com.claudlobby.update.restart.")
+        updater = str(self.package.installation.bin / "claudlobby-update")
+        return ExecStart(updater, (updater, "_restart-notice"), False)
+
+    def set_restart_notice(self, file, target, *, on):
+        from claudlobby.standalone.supervisor import JobEffect
+        assert target.startswith("com.claudlobby.update.restart.")
+        if not on:
+            Path(file).unlink()
+        return JobEffect(True, "enabled" if on else "removed")
+
+    def _notice_properties(self, target):
         installation = self.package.installation
         updater = str(installation.bin / "claudlobby-update")
         argv = [updater, "_restart-notice"]
-        if function == "svc_inventory_state":
-            return self.state(self.directory / target, target)
-        if function == "svc_update_job_exec":
-            return json.dumps({"type": "a(sasbttttuii)", "data": [[updater, argv, False, 0, 0, 0, 0, 0, 0, 0]]})
-        assert function == "svc_inventory_properties", function
         return "\n".join(f"{key}={value}" for key, value in {
             "Id": target, "LoadState": "loaded", "ActiveState": "inactive", "UnitFileState": "enabled",
             "FragmentPath": self.directory / target, "DropInPaths": "", "NeedDaemonReload": "no", "Triggers": "",
             "TriggeredBy": "", "WorkingDirectory": installation.directory, "Environment": "",
             "ExecStart": f"{{ path={updater} ; argv[]={' '.join(argv)} ; }}"}.items())
+
+    def unit_state(self, installed, target):
+        return UnitState(*self.state(installed, target).split())
 
     def state(self, installed, target):
         if target in self.states:
@@ -144,9 +166,7 @@ class Native:
     def call(self, function, *args, timeout=30):
         self.calls.append((function, args))
         output = ""
-        if function == "svc_inventory_catalog":
-            output = self.read(function)
-        elif function == "svc_activation_start":
+        if function == "svc_activation_start":
             self.states[args[1]] = "enabled loaded active"
         elif function == "svc_activation_pause":
             self.states[args[1]] = "masked-runtime masked inactive"
@@ -156,12 +176,7 @@ class Native:
             if os.path.lexists(args[0]):
                 return SimpleNamespace(returncode=3, stdout="", stderr="still has a definition")
             self.states.pop(args[1], None)
-        elif function == "svc_restart_notice_enable_exact":
-            output = "enabled"
-        elif function == "svc_restart_notice_remove_exact":
-            Path(args[0]).unlink()
-            output = "removed"
-        elif function in {"svc_inventory_state", "svc_activation_snapshot"}:
+        elif function == "svc_activation_snapshot":
             output = self.state(args[0], args[1])
         elif function == "svc_activation_quiet":
             output = (
@@ -174,7 +189,7 @@ class Native:
             output = "30\tfixture-fence"
         elif function == "svc_activation_bot_ready":
             output = "session-ready"
-        elif function == "svc_bot_session_observe":
+        elif function == "session_state":
             # The socket-only probe sees no tmux server in this stand-in.
             if len(args) == 3:
                 output = "absent"
@@ -207,7 +222,7 @@ def _commit(installation, message):
 
 def _family_installation(family, tmp_path):
     """tests/test_package_resources.py's tiny checkout, at the preparation script's paths."""
-    from claudlobby.installation import Installation, write_installation
+    from claudlobby.standalone.installation import Installation, write_installation
 
     fixture = _source_installation(tmp_path / "layout")
     installation = Installation(family / "install", family / "data")
@@ -246,10 +261,6 @@ class Case:
         shutil.copy2(
             REPO / "claudlobby/runtime_versions.py",
             source / "claudlobby/runtime_versions.py",
-        )
-        shutil.copy2(
-            REPO / "claudlobby/supervision_runtime.py",
-            source / "claudlobby/supervision_runtime.py",
         )
         (source / "claudlobby/_runtime_scripts/supervisor.sh").write_text(
             "# fixture native support\n"
@@ -327,7 +338,7 @@ class Case:
         # The native layer.
         monkeypatch.setattr(platform, "system", lambda: "Linux")
         monkeypatch.setattr(
-            operator_context, "require_operator_context", lambda root=None: None
+            operator_context, "require_operator_context", lambda root=None, **_kwargs: None
         )
         monkeypatch.setattr(
             supervision_inventory, "Adapter", lambda _package: self.native
@@ -376,7 +387,7 @@ class Case:
         return later
 
     def _inventory(
-        self, data_root, declarations, *, adapter=None, only_names=None, **_kwargs
+        self, data_root, declarations, *, adapter=None, only_names=None, absent=None, **_kwargs
     ):
         """The enrollment inventory of the native directory, as the unit table reads it."""
         rows = []
@@ -386,11 +397,18 @@ class Case:
                 continue
             installed = self.directory / name
             state = self.native.state(installed, name)
+            generated = _snapshot(declaration.source) if declaration.source.exists() else None
+            if generated is None:
+                copies = [FileSnapshot.read(installed)] if installed.exists() else []
+                generated = absent[str(declaration.source)].stand_in(declaration.source, copies)
+                if generated is None:
+                    continue
+                generated = _json_value(asdict(generated))
             rows.append(
                 {
                     "target": name,
                     "installed": [_snapshot(installed)] if installed.exists() else [],
-                    "generated": _snapshot(declaration.source),
+                    "generated": generated,
                     "declaration": {
                         "source": str(declaration.source),
                         "scope": declaration.scope,
@@ -447,12 +465,15 @@ class Case:
         initialization=None,
         convert_sealed=False,
         mission_owner=False,
+        settings=False,
         require_basis=None,
     ):
         """One application stage, as update_entry.main runs it, in this process."""
         store._assert_locked()
         if mission_owner:
             assert stage == "authorize" and initialization is None and not convert_sealed
+        if settings:
+            assert stage == "authorize" and initialization is None and not convert_sealed and not mission_owner
         record = store.load()
         self.trace.append(stage)
         if stage == "authorize":
@@ -525,7 +546,7 @@ class Case:
     def _job(self, store):
         directory = Path(store.load()["native_install_directory"])
         if self.real_job:
-            from claudlobby.update_job import update_job_definition
+            from claudlobby.standalone.update_job import update_job_definition
 
             return update_job_definition(
                 self.installation, manager="Linux", domain="", install_directory=directory
@@ -551,12 +572,12 @@ class Case:
         def prepare(*_args):
             if self.real_job:
                 # update_job.prepare_update_job's two writes; enrollment is native.
-                from claudlobby.update_job import _publish_missing
+                from claudlobby.standalone.update_job import _publish_missing
 
                 _publish_missing(job.source, job.content)
                 _publish_missing(job.installed, job.content)
 
-        from claudlobby import update_job
+        from claudlobby.standalone import update_job
         jobs = SimpleNamespace(
             verify_update_job_runner=lambda *args, **kwargs: {"native_member": True},
             set_restart_notice=update_job.set_restart_notice,

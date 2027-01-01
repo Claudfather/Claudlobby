@@ -11,8 +11,8 @@ import subprocess
 import venv
 
 from .canary_agent import AGED_READ_CASES, HOST_PLACEHOLDER, TIER_LABELS, agent_pipes
-from .installation import Installation, install_launcher, write_installation
-from .resources import get_resources
+from .standalone.installation import Installation, install_launcher, write_installation
+from .standalone.resources import get_resources
 
 BOTS = ("manager", "worker")
 FLEET = "canary"

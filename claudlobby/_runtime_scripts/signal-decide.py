@@ -662,7 +662,7 @@ class Trace:
 @functools.lru_cache(maxsize=None)
 def ancestry():
     """(pids, process groups) from this process up to PID 1: /proc on Linux,
-    else one ps snapshot (macOS). supervisor-caller.py's ancestry() forks ps
+    else one ps snapshot (macOS). supervisor_caller.py's ancestry() forks ps
     for every step and keeps no groups, so it is not called here."""
     if os.path.exists("/proc/self/stat"):
         parent = _proc_stat

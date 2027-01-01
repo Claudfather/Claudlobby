@@ -2,10 +2,10 @@
 
 from dataclasses import replace
 from datetime import datetime, timezone
+from functools import partial
 import json
 import os
 import shutil
-import shlex
 import sqlite3
 from uuid import uuid4
 
@@ -17,7 +17,8 @@ from claudlobby.config import BotConfig, FleetConfig
 from claudlobby.context import Context
 from claudlobby.message_context import MessageRoute
 from claudlobby.message_payload import MessageBody
-from claudlobby.message_transport import TransportDestination, TransportOutcome, send as native_send
+from claudlobby import message_transport
+from claudlobby.message_transport import TransportDestination, TransportOutcome
 from claudlobby.paths import Paths
 from claudlobby.plane import emit_api
 from claudlobby.plane.db import connect, db_file
@@ -30,6 +31,7 @@ from claudlobby.request_receipts import ReceiptConflict, RequestStore, locked_re
 from claudlobby.report_payload import ReportPayload
 from claudlobby.task_operations import TaskActor, TaskOperationContext
 from claudlobby import task_operations as tasks
+from tests.conftest import _write_exec
 from tests.ingest_listener import listening_socket, short_socket_dir
 from tests.package_fixtures import source_package
 from tests.plane_setup import initialize_plane
@@ -102,40 +104,36 @@ def test_submitted_send_replay_has_one_native_effect_and_exact_facts(estate, dur
     assert b"Private SECRET body" not in path.read_bytes()
 
 
-@pytest.fixture
-def refused_native(estate, tmp_path):
-    """The shipped shell helper and transport, with a private read-only pane fake."""
-    route, package, _ = estate
-    native = tmp_path / "refused-native"
-    native.mkdir()
-    launches, writes = tmp_path / "launches", tmp_path / "writes"
-    (native / "lib-common.sh").write_text(
-        f". {shlex.quote(str(package.native / 'lib-common.sh'))}\n"
-        f"printf 'launch\n' >> {shlex.quote(str(launches))}\n"
-        "bot_tmux() {\n"
-        "  shift\n"
-        "  case \"$1\" in\n"
-        "    has-session) [ \"${REFUSE_NO_SESSION:-}\" != 1 ] ;;\n"
-        "    capture-pane) [ \"${REFUSE_NO_PANE:-}\" != 1 ] && printf '> PREEXISTING Esc to cancel\n' ;;\n"
-        f"    send-keys) printf 'unexpected input\n' >> {shlex.quote(str(writes))} ;;\n"
-        "  esac\n"
-        "}\n")
-    package = replace(package, native=native)
-    selected = replace(route.selected, paths=Paths(root=route.selected.paths.root, package=package))
-    return replace(route, origin=selected, selected=selected, peer_context=selected), package, launches, writes
+def _refused_native(tmp_path, refusal):
+    """Run the shipped pane worker with only a private tmux on its PATH."""
+    launches, writes = [], tmp_path / "writes"
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    _write_exec(tools / "tmux", """#!/bin/sh
+case "$3" in
+    has-session) [ "$REFUSAL" != no-session ] ;;
+    capture-pane) [ "$REFUSAL" != unreadable ] && echo '> PREEXISTING Esc to cancel' ;;
+    send-keys) echo 'unexpected input' >> "$WRITES" ;;
+    *) exit 1 ;;
+esac
+""")
+
+    def runner(command, *, env, **kwargs):
+        launches.append(command)
+        env.update(PATH=str(tools), REFUSAL=refusal, WRITES=str(writes))
+        return message_transport._run(command, env=env, **kwargs)
+
+    return partial(message_transport.send, runner=runner), launches, writes
 
 
 @pytest.mark.parametrize("durable", [False, True])
-@pytest.mark.parametrize("refusal, stand_in, reason", [
-    ("held", "", "recipient input already held text; nothing was sent"),
-    ("no-session", "REFUSE_NO_SESSION=1", "native session precheck dropped the send"),
-    ("unreadable", "REFUSE_NO_PANE=1", "recipient pane could not be read; nothing was sent")])
-def test_native_prewrite_refusal_records_failed_and_replay_is_pure(estate, refused_native, durable, refusal, stand_in,
-                                                                   reason):
-    _, _, conn = estate
-    route, package, launches, writes = refused_native
-    helper = package.native / "lib-common.sh"
-    helper.write_text(f"{stand_in}\n" + helper.read_text())
+@pytest.mark.parametrize("refusal, reason", [
+    ("held", "recipient input already held text; nothing was sent"),
+    ("no-session", "native session precheck dropped the send"),
+    ("unreadable", "recipient pane could not be read; nothing was sent")])
+def test_native_prewrite_refusal_records_failed_and_replay_is_pure(estate, tmp_path, durable, refusal, reason):
+    route, package, conn = estate
+    native_send, launches, writes = _refused_native(tmp_path, refusal)
     alerts = []
     def notify(*args, **kwargs):
         alerts.append(kwargs)
@@ -160,12 +158,12 @@ def test_native_prewrite_refusal_records_failed_and_replay_is_pure(estate, refus
     assert replay.replayed and replay.message_id == first.message_id
     assert replay.delivery == "failed" and replay.recording == "committed"
     assert replay.alert is None and alerts == [] and _counts(conn) == (1, 1)
-    assert launches.read_text().splitlines() == ["launch"] and not writes.exists()
+    assert len(launches) == 1 and not writes.exists()
 
 
-def test_nonretained_native_refusal_still_commits_failed_transmission(estate, refused_native):
-    _, _, conn = estate
-    route, package, _, writes = refused_native
+def test_nonretained_native_refusal_still_commits_failed_transmission(estate, tmp_path):
+    route, package, conn = estate
+    native_send, _, writes = _refused_native(tmp_path, "held")
     request_id = str(uuid4())
     # Obtain the real operation owner's frozen intent/route, then exercise its
     # no-retention transmission leg. No malformed observation may degrade it.

@@ -28,6 +28,7 @@ def _named(exc: BaseException, data: dict) -> str | None:
     data["cause"] = failure_cause(exc)
     if isinstance(exc, UnitDriftError):
         data["drift"] = [dict(row) for row in exc.rows]
+        return exc.way_out
     return None
 
 

@@ -8,7 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from claudlobby import git_update as updater, installation
+from claudlobby import git_update as updater
+from claudlobby.standalone import installation
 from tests.test_update_failed_unit import REQUEST, bot
 
 BEFORE, NOW = "11111111-2222-4333-8444-555555555555", "99999999-2222-4333-8444-555555555555"

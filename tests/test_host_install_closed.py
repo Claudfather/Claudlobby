@@ -7,7 +7,7 @@ import pytest
 
 from claudlobby import git_update as updater
 from claudlobby import local_files
-from claudlobby.installation import Installation
+from claudlobby.standalone.installation import Installation
 from tests import test_update_later_version
 from tests.test_host_install import (NOW, REQUEST_ID, ROOT, STATUS_KEYS, SUMMARY_BASE, _commit, _installation,
                                      _launched, _prepared, _record, invoke_update, local_install_source,  # noqa: F401
