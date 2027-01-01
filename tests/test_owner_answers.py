@@ -292,7 +292,7 @@ def test_a_team_that_keeps_no_words_is_answered_only_while_its_bot_runs(site):
 
 def test_the_room_reads_answers_through_the_index_of_the_person_who_gave_them(site):
     with closing(connect_ro(db_file(site.root))) as conn:
-        for sql in (question_reads._ANSWERS_SQL, question_reads._TASK_SQL, question_reads._SENT_SQL,
+        for sql in (question_reads._ENDED_SQL, question_reads._TASK_SQL, question_reads._SENT_SQL,
                     question_reads._REQUESTS_SQL):
             plan = " ".join(row[3] for row in conn.execute("EXPLAIN QUERY PLAN " + sql, dict(
                 emitter="e", fleet="f", task="t", limit=1, host="h", ids="[]", persons="[]")))
