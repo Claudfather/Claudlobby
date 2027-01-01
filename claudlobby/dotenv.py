@@ -37,7 +37,6 @@ from itertools import count
 import logging
 import os
 import re
-import shlex
 import stat
 import sys
 import tempfile
@@ -45,6 +44,7 @@ import time
 from pathlib import Path
 
 from .command_result import CommandFailure
+from .standalone import env_files
 
 _log = logging.getLogger(__name__)
 
@@ -56,18 +56,12 @@ class NotText(UnicodeDecodeError):
         return self.reason
 
 
-def read(path: Path) -> dict[str, str]:
-    """Parse a .env file into {var: value}.
-
-    Handles both `VAR=value` and `export VAR=value` forms. Parses
-    shell-quoted values via shlex.split (handles shlex.quote output like
-    ``'it'"'"'s'``). Returns {} if the file doesn't exist. Lines that
-    start with `#` or have no `=` are skipped silently.
-    """
+def read(path: Path, *, keep_unresolved: bool = True) -> dict[str, str]:
+    """Read a file for inspection, including names whose shell values are unresolved."""
     if not path.is_file():
         return {}
     try:
-        return parse(path.read_text())
+        return env_files.parse(path.read_bytes().decode("utf-8"), keep_unresolved=keep_unresolved)
     except UnicodeDecodeError as exc:  # the same error, with the file and the line in it
         row = exc.object.count(b"\n", 0, exc.start) + 1
         raise NotText(exc.encoding, exc.object, exc.start, exc.end, f"{path} is not text (line {row})") from None
@@ -75,27 +69,7 @@ def read(path: Path) -> dict[str, str]:
 
 def parse(text: str) -> dict[str, str]:
     """:func:`read` for a text the caller already holds."""
-    out: dict[str, str] = {}
-    for line in text.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        k, v = line.split("=", 1)
-        k = k.strip()
-        if k.startswith("export "):
-            k = k[len("export ") :].strip()
-        v = v.strip()
-        # Parse shell-quoted values (handles shlex.quote output like 'it'"'"'s')
-        if v and v[0] in ('"', "'"):
-            try:
-                v = shlex.split(v)[0]
-            except ValueError:
-                # Malformed quoting — strip matching outer quotes as fallback
-                if len(v) >= 2 and v[0] == v[-1]:
-                    v = v[1:-1]
-        if k:
-            out[k] = v
-    return out
+    return env_files.parse(text, keep_unresolved=True)
 
 
 def written(path: Path) -> dict[str, str]:

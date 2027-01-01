@@ -689,13 +689,30 @@ def _validate_env_contracts(paths: Paths, report: ValidationReport) -> None:
             )
 
 
-def _env_settings(path: Path, report: ValidationReport) -> dict[str, str]:
-    """One ``.env`` file's settings. A shell also reads one that is not text, so that only warns."""
+def _env_settings(path: Path, report: ValidationReport, *, check_lines: bool) -> dict[str, str]:
+    """An explicit config check names every unsupported row without quoting the line.
+
+    A render must still be able to proceed with a file that contains a non-text row.
+    The updater checks for an unreadable file separately before it stops any bot.
+    """
+    from .standalone import env_files
+
     try:
-        return dotenv.read(path)
-    except UnicodeDecodeError as exc:  # it names the file and the line
+        if not check_lines:
+            return dotenv.read(path)
+        skipped: list[int] = []
+        values = env_files.read(path, skipped=skipped)
+    except UnicodeDecodeError as exc:
         report.warn("env-not-text", f"{exc}: its settings are not checked")
         return {}
+    except OSError:
+        if not check_lines:
+            raise
+        report.errors.append(f"{path} could not be read")
+        return {}
+    for number in skipped:
+        report.errors.append(f"{path} line {number} is unsupported. Use one literal NAME='VALUE' per line.")
+    return values
 
 
 def _validate_bots(
@@ -703,7 +720,7 @@ def _validate_bots(
     paths: Paths,
     fleet_env: dict[str, str],
     report: ValidationReport,
-    *, migration_reader: MigrationReader | None = None,
+    *, migration_reader: MigrationReader | None = None, check_env_lines: bool = False,
 ) -> None:
     """Per-bot validation: expertise, voice, skills, MCP, env vars, integrations, etc."""
     if migration_reader is None:
@@ -770,7 +787,7 @@ def _validate_bots(
 
     for bot_name, bot in fleet.bots.items():
         report.bot = bot_name
-        bot_env = _env_settings(paths.bot_runtime(bot_name) / ".env", report)
+        bot_env = _env_settings(paths.bot_runtime(bot_name) / ".env", report, check_lines=check_env_lines)
         effective_env: dict[str, str] = {**os.environ, **fleet_env, **bot_env}
 
         for sf in audit_bot_sources(bot, fleet, paths, _load_bot_fragments(bot, paths)):
@@ -3012,14 +3029,12 @@ def _validate_mcp_packages(
 
     try:
         armed = _et.armed(_et.resolve(paths, fleet_name=fleet.name), _mp.PROBE_FLAG)
-    except Exception:  # noqa: BLE001 — the cascade shells out and refuses
-        # Resolver errors can carry stderr or malformed rows with private
-        # values. Name the failed instrument and repair path, never raw text.
+    except Exception:  # noqa: BLE001 — never forward private details of a failed read
         report.warn(
             "mcp-unchecked",
             f"could not read whether {_mp.PROBE_FLAG} is armed — runtime .env "
-            "tier resolution failed; check claudlobby/_runtime_scripts/env-tiers.sh "
-            "and its dependencies. The registry check did NOT run; this is not a "
+            "tier resolution failed. Check file access with claudlobby host env tiers. "
+            "The registry check did NOT run; this is not a "
             "statement that the declared packages resolve"
         )
         return
@@ -3049,7 +3064,7 @@ def _note_sandbox_off(fleet: FleetConfig, report: ValidationReport) -> None:
 
 def validate(
     fleet: FleetConfig, paths: Paths, *, migration_reader: MigrationReader | None = None,
-    published: dict[Path, dict] | None = None,
+    published: dict[Path, dict] | None = None, check_env_lines: bool = False,
 ) -> ValidationReport:
     """Validate a fleet against the library (env vars, MCP refs, scopes); returns a ValidationReport."""
     report = ValidationReport()
@@ -3069,11 +3084,17 @@ def validate(
 
     _validate_placeholders(fleet, report)
 
-    fleet_env = _env_settings(paths.env_file, report)
-    _warn_dead_flags(fleet_env, paths, report)
+    if check_env_lines:
+        levels = dict.fromkeys(t.path for t in paths.env_tiers() if t.exists)
+        settings = {path: _env_settings(path, report, check_lines=True) for path in levels}
+        fleet_env = {name: value for level in settings.values() for name, value in level.items()}
+        _warn_dead_flags(settings.get(paths.env_file, {}), paths, report)
+    else:
+        fleet_env = _env_settings(paths.env_file, report, check_lines=False)
+        _warn_dead_flags(fleet_env, paths, report)
     if migration_reader is None:
         migration_reader = claudron_compat.vault_migration_reader()
-    _validate_bots(fleet, paths, fleet_env, report, migration_reader=migration_reader)
+    _validate_bots(fleet, paths, fleet_env, report, migration_reader=migration_reader, check_env_lines=check_env_lines)
     _validate_teams(fleet, report)
     _validate_fleet(fleet, report)
     _validate_timers(fleet, report)
@@ -3082,7 +3103,7 @@ def validate(
     _validate_alert_target(fleet, report)
     _validate_alert_sender(fleet, report)
     _validate_fleet_pulse_cap(fleet, report)
-    # Resolved once for both rungs that ask (#1680) — the cascade shells out.
+    # Resolved once for both rungs that ask (#1680).
     # Gated on a leaf manager because neither rung can reach a doors-consuming
     # branch without one.
     _ign_doors = None

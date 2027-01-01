@@ -19,28 +19,19 @@ Three things are gated here, and they are not the same thing:
 from __future__ import annotations
 
 import itertools
-import shutil
 import subprocess
 import textwrap
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from claudlobby.env_tiers import EnvTier, ResolverUnavailable, cascade, places_kept, read_tiers
+from claudlobby.env_tiers import ResolverUnavailable, cascade, read_tiers
 from tests.package_fixtures import source_package
 from claudlobby.paths import Paths
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LIB = REPO_ROOT / "claudlobby/_runtime_scripts" / "lib-common.sh"
-RESOLVER = REPO_ROOT / "claudlobby/_runtime_scripts" / "env-tiers.sh"
-# lib-common.sh unconditionally sources supervisor.sh from its own directory
-# (#1573 task 6) -- a real-content copy of lib-common.sh written into a
-# throwaway estate now needs this sibling present too, exactly as it already
-# needs lib-common.sh itself.
-SUPERVISOR = REPO_ROOT / "claudlobby/_runtime_scripts" / "supervisor.sh"
-
 TIERS = ("host", "root", "fleet", "bot")
 
 # start-bot.sh moved from lib/ in #1989, and `git log -- <path>` does not follow
@@ -118,7 +109,7 @@ def _env_for(root: Path) -> dict[str, str]:
 
 
 @pytest.mark.parametrize("present", list(itertools.product([False, True], repeat=4)))
-def test_new_door_matches_the_pre_rewire_block(estate: Path, present: tuple) -> None:
+def test_new_door_matches_the_pre_rewire_block(estate: Path, present: tuple, monkeypatch) -> None:
     """Every presence combination produces the identical source list.
 
     Sixteen cases rather than one: the tiers are guarded by four different
@@ -139,6 +130,10 @@ def test_new_door_matches_the_pre_rewire_block(estate: Path, present: tuple) -> 
         f"presence={dict(zip(TIERS, present))}\n"
         f"legacy:\n{legacy.stdout}\nnew:\n{new.stdout}"
     )
+    monkeypatch.setenv("HOME", env["HOME"])
+    rows = read_tiers(_paths(estate), "solo")
+    assert [t.tier for t in rows] == list(TIERS)
+    assert [str(t.path) for t in rows if t.exists] == legacy.stdout.splitlines()
     # Not vacuous: with anything present there must BE a source list.
     if any(present):
         assert new.stdout.strip(), "agreement on two empty outputs proves nothing"
@@ -263,12 +258,9 @@ def _shell_resolved(estate: Path, var: str) -> str:
 
 
 def _python_resolved(estate: Path, var: str):
-    rows = _bash('env_tier_rows "$BOT_DIR" "$FLEET_NAME"', _env_for(estate)).stdout
-    tiers = [
-        EnvTier(t, Path(p) if p else None, s)
-        for t, p, s in (ln.split("\t") for ln in rows.splitlines() if ln.strip())
-    ]
-    return cascade(tiers).get(var)
+    from claudlobby.standalone.env_files import tier_rows
+
+    return cascade(tier_rows(*(p.parent for p in _tier_paths(estate).values()))).get(var)
 
 
 def _write(estate: Path, **by_tier: str) -> None:
@@ -372,9 +364,6 @@ def test_ambient_env_cannot_redirect_the_answer(estate: Path, monkeypatch) -> No
 
     paths = Paths(root=estate, fleet_dir=estate / "local" / "acme",
                   package=replace(source_package(), native=estate / "lib"))
-    (estate / "lib" / "env-tiers.sh").write_bytes(RESOLVER.read_bytes())
-    (estate / "lib" / "lib-common.sh").write_bytes(LIB.read_bytes())
-    (estate / "lib" / "supervisor.sh").write_bytes(SUPERVISOR.read_bytes())
     tiers = read_tiers(paths, bot_name="solo")
     by_tier = {t.tier: t for t in tiers}
     assert by_tier["fleet"].path == estate / "local" / "acme" / ".env"
@@ -382,13 +371,10 @@ def test_ambient_env_cannot_redirect_the_answer(estate: Path, monkeypatch) -> No
     assert decoy not in by_tier["bot"].path.parents
 
 
-def test_a_missing_resolver_raises_rather_than_guessing(estate: Path) -> None:
-    """No fallback ordering. A fallback IS the second copy, consulted exactly
-    when the two are most likely to have diverged."""
-    paths = Paths(root=estate, fleet_dir=estate / "local" / "acme",
-                  package=replace(source_package(), native=estate / "lib"))
-    with pytest.raises(ResolverUnavailable, match="will not substitute"):
-        read_tiers(paths, bot_name="solo")
+def test_no_shell_or_script_is_needed_to_resolve_tiers(estate: Path, monkeypatch) -> None:
+    monkeypatch.setenv("PATH", "")
+    _write(estate, bot="TOKEN=from-bot\n")
+    assert _paths(estate).env_resolved("solo")["TOKEN"].value == "from-bot"
 
 
 # --------------------------------------------------------------------------
@@ -617,13 +603,9 @@ def test_one_bad_var_does_not_smear_across_the_others() -> None:
 
 @pytest.fixture
 def wired(tmp_path: Path, monkeypatch) -> Path:
-    """A root carrying the REAL resolver, in real overlay layout."""
+    """A root in real overlay layout, with no runtime scripts."""
     (tmp_path / "library").mkdir()
     (tmp_path / "lib").mkdir()
-    # supervisor.sh is a third required sibling: lib-common.sh unconditionally
-    # sources it from its own directory (#1573 task 6).
-    for f in ("lib-common.sh", "env-tiers.sh", "supervisor.sh"):
-        (tmp_path / "lib" / f).write_bytes((REPO_ROOT / "claudlobby/_runtime_scripts" / f).read_bytes())
     fleet_dir = tmp_path / "local" / "acme"
     (fleet_dir / "runtime" / "bots" / "solo").mkdir(parents=True)
     (fleet_dir / "fleet.yaml").write_text(FLEET_YAML.format(name="acme"))
@@ -654,79 +636,35 @@ def test_env_resolved_reads_all_four_tiers(wired: Path) -> None:
     }
 
 
-def test_while_places_are_kept_only_the_places_are(wired: Path) -> None:
-    """A file that comes, goes or changes in the middle of a render is seen as it is then."""
+def test_a_file_that_comes_goes_or_changes_is_seen_as_it_is_now(wired: Path) -> None:
     paths, bot = _paths(wired), wired / "local/acme/runtime/bots/solo/.env"
-    with places_kept():
-        assert "D" not in paths.env_resolved("solo")
-        (wired / "lib/env-tiers.sh").write_text("exit 9\n")  # the runtime isn't asked again for the same bot
-        bot.write_text("export D=bot\n")
-        assert paths.env_resolved("solo")["D"].value == "bot"
-        bot.write_text("export D=other\n")
-        assert paths.env_resolved("solo")["D"].value == "other"
-        bot.unlink()
-        assert [tier.state for tier in read_tiers(paths, bot_name="solo")] == ["absent"] * 4
-        with pytest.raises(ResolverUnavailable):
-            read_tiers(paths)  # the team's own levels are another question
-    with pytest.raises(ResolverUnavailable):
-        read_tiers(paths, bot_name="solo")
+    assert "D" not in paths.env_resolved("solo")
+    bot.write_text("export D=bot\n")
+    assert paths.env_resolved("solo")["D"].value == "bot"
+    bot.write_text("export D=other\n")
+    assert paths.env_resolved("solo")["D"].value == "other"
+    bot.unlink()
+    assert [tier.state for tier in read_tiers(paths, bot_name="solo")] == ["absent"] * 4
 
 
-@pytest.mark.parametrize("other", ["bot", "team", "folder", "root", "home", "script"])
-def test_a_kept_place_answers_its_own_question_alone(wired: Path, monkeypatch, other) -> None:
+@pytest.mark.parametrize("other", ["bot", "team", "folder", "root", "home"])
+def test_a_place_answers_its_own_question_alone(wired: Path, monkeypatch, other) -> None:
     paths = _paths(wired)
-    shutil.copytree(wired / "lib", wired / "lib2")
-    (wired / "lib2/env-tiers.sh").write_text("printf 'host\\t/made/up/.env\\tabsent\\n'\n")
-    then = {"folder": {"fleet_dir": wired / "local/second"}, "root": {"root": wired / "elsewhere"},
-            "script": {"package": replace(paths.package, native=wired / "lib2")}}.get(other, {})
-    with places_kept():
-        first = read_tiers(paths, "solo", "acme")
-        if other == "home":
-            monkeypatch.setenv("HOME", str(wired))
-        asks = (replace(paths, **then), "duo" if other == "bot" else "solo", "second" if other == "team" else "acme")
-        started, run = [], subprocess.run
-        monkeypatch.setattr(subprocess, "run", lambda *args, **how: started.append(1) or run(*args, **how))
-        second = read_tiers(*asks)
-        assert started == [1]
-        assert (second == first) == (other == "team")  # the folder says where a team's levels are, not its name
-        assert read_tiers(*asks) == second and started == [1]
+    then = {"folder": {"fleet_dir": wired / "local/second"}, "root": {"root": wired / "elsewhere"}}.get(other, {})
+    first = read_tiers(paths, "solo", "acme")
+    if other == "home":
+        monkeypatch.setenv("HOME", str(wired))
+    asks = (replace(paths, **then), "duo" if other == "bot" else "solo", "second" if other == "team" else "acme")
+    assert (read_tiers(*asks) == first) == (other == "team")  # the folder says where a team's levels are
 
 
-def test_an_answer_that_failed_is_asked_again(wired: Path) -> None:
-    script = wired / "lib/env-tiers.sh"
-    works = script.read_text()
-    with places_kept():
-        script.write_text("exit 9\n")
+def test_an_answer_that_failed_is_asked_again(wired: Path, monkeypatch) -> None:
+    paths = _paths(wired)
+    with monkeypatch.context() as bad:
+        bad.setenv("HOME", str(wired / ("x" * 300)))
         with pytest.raises(ResolverUnavailable):
-            read_tiers(_paths(wired))
-        script.write_text(works)
-        assert len(read_tiers(_paths(wired))) == 4
-
-
-def test_nothing_is_kept_after_an_end_by_an_error(wired: Path) -> None:
-    script = wired / "lib/env-tiers.sh"
-    with pytest.raises(RuntimeError), places_kept():
-        assert read_tiers(_paths(wired))[0].path == wired / "fakehome/.env"
-        raise RuntimeError
-    script.write_text("printf 'host\\t/made/up/.env\\tabsent\\n'\n")
-    assert read_tiers(_paths(wired))[0].path == Path("/made/up/.env")
-
-
-def test_two_that_keep_places_never_share_them(wired: Path) -> None:
-    """One inside the other, and one on another thread."""
-    paths, script = _paths(wired), wired / "lib/env-tiers.sh"
-
-    def elsewhere():
-        with places_kept():
-            return read_tiers(paths)[0].path
-    with places_kept():
-        first = read_tiers(paths)[0].path
-        script.write_text("printf 'host\\t/made/up/.env\\tabsent\\n'\n")
-        assert elsewhere() == Path("/made/up/.env")
-        with ThreadPoolExecutor(1) as pool:
-            assert pool.submit(elsewhere).result() == Path("/made/up/.env")
-            assert pool.submit(lambda: read_tiers(paths)[0].path).result() == Path("/made/up/.env")
-        assert read_tiers(paths)[0].path == first == wired / "fakehome/.env"
+            read_tiers(paths)
+    assert len(read_tiers(paths)) == 4
 
 
 def test_env_resolved_honours_most_specific_wins(wired: Path) -> None:

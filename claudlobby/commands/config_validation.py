@@ -148,7 +148,7 @@ def dispatch(args) -> CommandOutput:
     if args.runtime:
         return _runtime_audit(args, context)
 
-    report = validate(context.fleet, paths)
+    report = validate(context.fleet, paths, check_env_lines=True)
     warnings = render_warnings(report)
     data = {"mode": "authored", "fleet": context.fleet.name, "errors": list(report.errors),
             "warnings": warnings, "warning_categories": report.warning_categories,

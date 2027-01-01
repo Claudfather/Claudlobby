@@ -492,7 +492,9 @@ def test_installed_resources_match_direct_and_sdist_wheels(tmp_path):
     with zipfile.ZipFile(wheel) as archive:
         assert not any(name.startswith("lib/") for name in archive.namelist())
     assert {"keepalive.sh", "lib-common.sh", "supervisor.sh", "git-credential-github-app",
-            "env-tiers.sh", "plane-socket-client.py"} <= native
+            "plane-socket-client.py"} <= native
+    assert "env-tiers.sh" not in native
+    assert "claudlobby/standalone/env_files.py" in payload
     assert not native.intersection({"setup-fleet", "setup-fleets"})
     assert not any(name.startswith(("rehearse-", "ab-", "boot-strand-", "plane-canary-"))
                    for name in native)

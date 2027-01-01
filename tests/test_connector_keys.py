@@ -38,6 +38,7 @@ from claudlobby.dotenv import key_line, read
 from claudlobby.key_checks import FleetCheck, KeyResult
 from claudlobby.plane.registries import SYSTEM_EVENT_SEVERITY
 from claudlobby.plane.retention import PRUNABLE_SYSTEM_EVENTS
+from claudlobby.standalone import env_files
 from tests.conftest import constructed_env
 from tests.fixtures.fake_provider import bot, decl, fake  # noqa: F401 - a fixture
 from tests.fixtures.key_crew import BEFORE, FLEET, KEY, NEW_KEY, OLD_KEY, Crew, scripted
@@ -998,27 +999,16 @@ def test_a_key_every_bot_has_for_itself_is_not_tested_and_that_is_why(crew, set_
     assert status == 0 and "no bot reads it from here" in shown and "nothing checks" not in shown and fake.seen == []
 
 
-def test_a_line_that_would_keep_the_bots_on_another_levels_key_is_named_first(crew, set_key):
+def test_an_unsupported_line_does_not_hide_the_key_below_it(crew, set_key):
     crew.level.write_text(f"# one\nOTHER=<your-token>\n{key_line(KEY, OLD_KEY)}\n")
-    # With no other level's value, the bots do get the key, so nothing stops it (tests/test_env_writer.py).
-    assert set_key(NEW_KEY, "yes", "")[0] == 0
-    (crew.home / ".env").write_text(key_line(KEY, "lin-made-up-host-key") + "\n")
-    before = crew.level.read_text()
-    status, out, shown = set_key()  # refused before a value is asked for
-    assert status == 4 and f"line 2 of {crew.level}" in out and "your-token" not in out + shown
-    assert crew.level.read_text() == before
-    # An empty one there would leave the bots with no key at all.
-    (crew.home / ".env").write_text(f"{KEY}=\n")
-    assert set_key()[0] == 4 and crew.level.read_text() == before
-    # Its own line is the one replaced, so it is in nobody's way.
+    for wider in ("lin-made-up-host-key", ""):
+        (crew.home / ".env").write_text(key_line(KEY, wider) + "\n")
+        status, out, shown = set_key(NEW_KEY, "yes", "")
+        assert status == 0 and "your-token" not in out + shown
+        assert env_files.read(crew.level)[KEY] == NEW_KEY
+    # Its own line is the one replaced.
     crew.level.write_text(f"{KEY}=<your-token>\n")
     assert set_key(NEW_KEY, "yes", "")[0] == 0 and read(crew.level) == {KEY: NEW_KEY}
-
-
-def _session_reads(crew, shell: str) -> str:
-    """What a bot's own shell has of the key once it read both levels."""
-    script = f'. "{crew.home}/.env"; . "{crew.level}"; printf %s "${KEY}"'
-    return subprocess.run([shell, "-c", script], stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout
 
 
 @pytest.mark.parametrize("above, below", [
@@ -1031,26 +1021,19 @@ def _session_reads(crew, shell: str) -> str:
     ("", "if true; then\n"),
     ("", "f() {\n"),
 ])
-def test_only_what_keeps_a_bots_shell_from_the_key_is_refused(crew, set_key, above, below):
-    """Held against the shells themselves. What is broken below the key keeps none from it."""
+def test_saving_a_key_leaves_the_surrounding_lines_alone(crew, set_key, above, below):
     (crew.home / ".env").write_text(key_line(KEY, "lin-made-up-host-key") + "\n")
     crew.level.write_text(f"{above}{key_line(KEY, OLD_KEY)}\n{below}")
-    had = {shell: _session_reads(crew, shell) for shell in ("bash", "zsh") if shutil.which(shell)}
-    refused = set(had.values()) == {"lin-made-up-host-key"}
-    assert refused or set(had.values()) == {OLD_KEY}, had
-    status, out, shown = set_key(*(() if refused else (NEW_KEY, "yes", "yes")))
-    if refused:
-        assert status == 4 and "nothing was changed" in out and "New value" not in shown and "your-token" not in out
-    else:
-        assert status == 0 and {_session_reads(crew, shell) for shell in had} == {NEW_KEY}
+    assert set_key(NEW_KEY, "yes", "yes")[0] == 0
+    assert crew.level.read_text() == f"{above}{key_line(KEY, NEW_KEY)}\n{below}"
+    assert env_files.read(crew.level)[KEY] == NEW_KEY
 
 
-def test_a_new_key_after_something_that_has_no_end_is_refused(crew, set_key):
-    """It would go last, inside what is open."""
+def test_a_new_key_can_follow_an_unsupported_statement(crew, set_key):
     (crew.home / ".env").write_text(key_line(KEY, "lin-made-up-host-key") + "\n")
     crew.level.write_text("A=1\nif true; then\nB=2\n")
-    status, out, _shown = set_key()
-    assert status == 4 and ("has no end" in out or f"line 2 of {crew.level}" in out)  # newer shells name the line
+    assert set_key(NEW_KEY, "yes", "")[0] == 0
+    assert env_files.read(crew.level) == {"A": "1", "B": "2", KEY: NEW_KEY}
 
 
 def test_a_bot_that_restarted_by_itself_meanwhile_is_told_as_it_runs_now(crew, set_key):

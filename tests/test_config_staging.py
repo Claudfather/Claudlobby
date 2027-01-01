@@ -104,12 +104,11 @@ def staging_case(tmp_path, monkeypatch):
     cli.chmod(0o755)
     (root / 'state/update-work').mkdir()
 
-    # The native shell resolver and host probes are separate contracts. Keep
-    # real dotenv parsing over these explicit fixture-owned tier paths.
+    # Explicit fixture-owned paths for comparison with the runtime reader.
     def tiers(paths, bot_name=None, fleet_name=None):
         locations = (
             ("host", Path.home() / ".env"), ("root", paths.root / ".env"),
-            ("fleet", paths.fleet_config_dir / ".env"),
+            ("fleet", paths.fleet_config_dir / ".env" if fleet_name or paths.fleet_dir else None),
             ("bot", paths.bot_runtime(bot_name) / ".env" if bot_name else None),
         )
         return [env_tiers.EnvTier(name, path, "unresolved" if path is None else
@@ -2445,8 +2444,7 @@ EXAMPLE_TEAMS = sorted((Path(__file__).resolve().parents[1] / "examples/teams").
 
 @pytest.fixture
 def script_starts(staging_case, monkeypatch):
-    """The runtime itself says where the levels are. One entry for each time its script was started: the bot folder and team."""
-    monkeypatch.setattr(env_tiers, "read_tiers", read_tiers)
+    """Watch for the retired resolver while running the real reader."""
     starts, run = [], subprocess.run
 
     def watched(argv, *args, **kwargs):
@@ -2458,7 +2456,7 @@ def script_starts(staging_case, monkeypatch):
 
 
 @pytest.mark.parametrize("example", EXAMPLE_TEAMS, ids=lambda path: path.parent.name)
-def test_every_example_team_comes_out_the_same_with_the_script_asked_once(staging_case, script_starts, monkeypatch, example):
+def test_every_example_team_comes_out_the_same_without_a_shell_query(staging_case, script_starts, monkeypatch, example):
     case, name = staging_case, yaml.safe_load(example.read_bytes())["fleet"]["name"]
     folder = case.root / "local" / name
     _write(folder / "fleet.yaml", example.read_text(encoding="utf-8"))
@@ -2467,21 +2465,19 @@ def test_every_example_team_comes_out_the_same_with_the_script_asked_once(stagin
     team = Paths(root=case.root, fleet_dir=folder, package=case.package)
     noon = datetime.datetime(2026, 12, 29, 12, tzinfo=datetime.timezone.utc)  # a render writes down when it was
     monkeypatch.setattr(composer, "datetime", SimpleNamespace(timezone=datetime.timezone, datetime=SimpleNamespace(now=lambda _zone: noon)))
-    kept = _tree(_render(case, team).directory)
-    asked = list(script_starts)
-    script_starts.clear()
-    monkeypatch.setattr(config_staging, "_render_configuration", config_staging._render_configuration.__wrapped__)
-    assert _tree(_render(case, team, again=True).directory) == kept
-    assert len(asked) == len(set(asked)) and set(asked) == set(script_starts) and len(script_starts) > len(asked)
+    reference = _tree(_render(case, team).directory)
+    monkeypatch.setattr(env_tiers, "read_tiers", read_tiers)
+    assert _tree(_render(case, team, again=True).directory) == reference
+    assert script_starts == []
 
 
-def test_a_render_starts_the_script_once_for_each_question(staging_case, script_starts):
-    """Of a team of three bots: each bot, the team and the computer. The check and the composer ask the same."""
+def test_a_render_needs_no_script_for_a_team_or_its_bots(staging_case, script_starts, monkeypatch):
+    monkeypatch.setattr(env_tiers, "read_tiers", read_tiers)
     case = staging_case
     text = case.paths.fleet_yaml.read_text(encoding="utf-8")
     _write(case.paths.fleet_yaml, text + "    primary-third:\n      expertise: [stage-role]\n")
     _render(case)
-    assert len(script_starts) == 5 and len(set(script_starts)) == 5
+    assert script_starts == []
 
 
 def test_a_bots_env_that_appears_during_a_render_is_seen(staging_case, script_starts, monkeypatch):
@@ -2497,25 +2493,23 @@ def test_a_bots_env_that_appears_during_a_render_is_seen(staging_case, script_st
     monkeypatch.setattr(env_tiers, "read_tiers", asked)
     _render(case)
     assert seen == ["absent", "present"]
-    assert sum(bot == str(file.parent) for bot, _ in script_starts) == 1
+    assert script_starts == []
 
 
-def test_each_render_asks_for_itself_also_after_one_that_failed(staging_case, script_starts, monkeypatch, tmp_path):
+def test_each_render_asks_for_itself_also_after_one_that_failed(staging_case, script_starts, monkeypatch):
     """The comparison after a yes stands on two answers, never on one that was kept."""
-    case, native = staging_case, tmp_path / "native"
-    shutil.copytree(case.package.native, native)
-    case.package = replace(case.package, native=native)
-    case.paths = Paths(root=case.root, package=case.package)
-    _env(case.root / ".env", "SESSION_EXPORT_ENABLED=0")
+    case = staging_case
+    monkeypatch.setattr(env_tiers, "read_tiers", read_tiers)
+    level = _env(case.root / ".env", "SESSION_EXPORT_ENABLED=0")
     assert _render(case).effects["switches"]["fleets"]["primary"]["SESSION_EXPORT_ENABLED"] == "0"
-    elsewhere = _env(tmp_path / "elsewhere/.env", "SESSION_EXPORT_ENABLED=1")
-    _write(native / "env-tiers.sh", f"printf 'root\\t%s\\tpresent\\n' '{elsewhere}'\n")
+    _env(level, "SESSION_EXPORT_ENABLED=1")
     with monkeypatch.context() as broken:
         broken.setattr(config_staging, "validate", lambda *_args, **_kwargs: 1 / 0)
         with pytest.raises(ZeroDivisionError):
             _render(case, again=True)
-    _write(native / "env-tiers.sh", f"printf 'root\\t%s\\tabsent\\n' '{tmp_path / 'nothing'}'\n")
+    level.unlink()
     assert _render(case).effects["switches"]["fleets"]["primary"] == {}
+    assert script_starts == []
 
 
 def test_a_key_or_a_level_file_that_changes_after_the_render_is_no_input(staging_case):

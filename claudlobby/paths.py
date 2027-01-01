@@ -641,15 +641,14 @@ class Paths:
     def env_tiers(self, bot_name: str | None = None) -> list["EnvTier"]:
         """The four ``.env`` tiers in runtime sourcing order, least specific first.
 
-        Answered by ``claudlobby/_runtime_scripts/env-tiers.sh`` — the runtime's own resolver — not by a
-        copy of its order kept here. Pass *bot_name* to include that bot's tier;
-        without it the bot tier reports ``unresolved`` rather than guessing.
+        Pass *bot_name* to include that bot's tier. Otherwise
+        the bot tier reports ``unresolved`` rather than guessing.
         """
         from .env_tiers import read_tiers
 
         return read_tiers(self, bot_name=bot_name)
 
-    def env_resolved(self, bot_name: str | None = None, timeout: float | None = None) -> dict[str, "Resolution"]:
+    def env_resolved(self, bot_name: str | None = None) -> dict[str, "Resolution"]:
         """Every env var the runtime would see, with the tier that decided it.
 
         The read door :attr:`env_file` was mistaken for. Values are merged the
@@ -658,7 +657,7 @@ class Paths:
         """
         from .env_tiers import resolve
 
-        return resolve(self, bot_name=bot_name, **({} if timeout is None else {"timeout": timeout}))
+        return resolve(self, bot_name=bot_name)
 
     @property
     def runtime(self) -> Path:

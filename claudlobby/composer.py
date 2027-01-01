@@ -4269,36 +4269,18 @@ def _upstream_env_names(paths: Paths, *, for_tier: str = "bot") -> frozenset[str
     invisible at runtime (it produces a guard that merely does less), so a typo
     must fail loudly at the call site instead of degrading to no protection.
     """
-    # WHICH tiers are upstream is sliced out of ENV_TIERS, which is pinned by
-    # test against what the runtime resolver emits — so adding a tier to the
-    # cascade cannot leave this guard silently reading a short list.
-    #
-    # The tier -> PATH mapping below is the one place in the compositor that
-    # still restates something the resolver knows, and it is deliberate rather
-    # than overlooked: reading it from claudlobby/_runtime_scripts/env-tiers.sh means a bash subprocess
-    # inside `generate`, and no test fixture root carries a lib/. The order —
-    # the part that actually drifted and caused #1226 — now comes from the
-    # pinned registry; only the leaf names are local. Tracked as the residual.
     if for_tier not in ENV_TIERS:
         raise ValueError(
             f"_upstream_env_names: unknown tier {for_tier!r} "
             f"(expected one of {', '.join(ENV_TIERS)})"
         )
-    tier_path = {
-        "host": Path.home() / ".env",
-        "root": paths.root / ".env",
-        "fleet": paths.env_file,
-    }
-    above = ENV_TIERS[: ENV_TIERS.index(for_tier)]
-    tiers: tuple[Path, ...] = tuple(
-        tier_path[t] for t in above if t in tier_path
-    )
-
     names: set[str] = set()
-    for tier in tiers:
+    for tier in paths.env_tiers():
+        if tier.tier == for_tier:
+            break
         try:
-            if tier.is_file():
-                names |= {n for n, v in dotenv.read(tier).items() if v}
+            if tier.exists:
+                names.update(n for n, v in dotenv.read(tier.path).items() if v)
         except (OSError, UnicodeDecodeError):
             # UnicodeDecodeError is a ValueError, not an OSError: one latin-1
             # byte in a password in ~/.env would otherwise abort the whole

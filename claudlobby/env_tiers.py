@@ -1,82 +1,27 @@
-"""The ``.env`` tier cascade, as the compositor sees it.
+"""Where each .env assignment comes from.
 
-**This module owns no order.** It asks ``claudlobby/_runtime_scripts/env-tiers.sh`` — which is
-``env_tier_rows`` in ``lib-common.sh``, the same function ``start-bot.sh``
-sources at boot — and reports what the runtime says. That is the whole point
-of #1226: ``Paths.env_file`` used to pick ONE tier (fleet if present, else
-root) while the runtime cascaded FOUR, so a credential placed at the bot or
-host tier resolved correctly at boot and read as missing to every tool.
-
-A Python reimplementation of the order would have been cheaper and is exactly
-the failure this repo keeps having — a predicate fixed centrally while a
-consumer keeps its own copy (#892, #1143). The subprocess costs ~240ms, and a
-render starts it once per question (`places_kept`). A silent disagreement about
-where a secret comes from costs more.
-
-Precedence, which is shell assignment semantics and nothing cleverer:
-
-    The MOST SPECIFIC tier that ASSIGNS a key decides its value.
-
-Assigns, not "supplies a value". ``export FOO=`` at the bot tier beats a real
-secret at the fleet tier and resolves to the empty string, because ``.`` is
-assignment. Measured, both bash and zsh. So an empty value is a WIN, not a
-miss, and :attr:`Resolution.empty` exists to make that visible rather than to
-paper over it — on this estate ``GITHUB_PAT`` is present-but-empty at the fleet
-tier of two of four fleets, which is why the GitHub MCP has been wired to ``""``
-there without anyone noticing (#1213).
+The runtime and the compositor share standalone.env_files. The most specific
+assignment wins, including an empty one that masks an earlier value (#1226).
 """
 
 from __future__ import annotations
 
 import logging
 import os
-import subprocess
-from contextlib import contextmanager
-from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 from . import dotenv
+from .standalone.env_files import EnvTier, tier_rows
 
 if TYPE_CHECKING:
     from .paths import Paths
 
 _log = logging.getLogger(__name__)
 
-#: Seconds to wait for the resolver. Generous: it sources lib-common.sh, which
-#: is ~3300 lines, and the measured cost on a Raspberry Pi 5 is ~240ms.
-_RESOLVER_TIMEOUT_S = 30
-
 
 class ResolverUnavailable(RuntimeError):
-    """The runtime's resolver could not be reached.
-
-    Raised, never swallowed into a default. A fallback ordering here would BE
-    the second copy this module exists to avoid, and it would be consulted
-    exactly when the two are most likely to disagree.
-    """
-
-
-class EnvTier(NamedTuple):
-    """One tier row as the runtime reports it."""
-
-    tier: str  # "host" | "root" | "fleet" | "bot"
-    path: Path | None  # None only when state == "unresolved"
-    state: str  # "present" | "absent" | "unresolved"
-
-    @property
-    def exists(self) -> bool:
-        return self.state == "present"
-
-    @property
-    def applies(self) -> bool:
-        """False when the tier does not apply at all (no fleet, no bot).
-
-        Distinct from :attr:`exists`: a fleet tier that applies and holds no
-        file is a fleet nobody has given a ``.env`` yet, which is a different
-        fact from a query that named no fleet.
-        """
-        return self.state != "unresolved"
+    """A selected level could not be examined. Its settings are unknown."""
 
 
 class Resolution(NamedTuple):
@@ -134,118 +79,22 @@ class Resolution(NamedTuple):
         return tuple(t for t, has_value in self.assignments[:-1] if has_value)
 
 
-def resolver_path(paths: Paths) -> Path:
-    """Where ``env-tiers.sh`` lives in the selected package."""
-    return paths.lib / "env-tiers.sh"
+def read_tiers(paths: Paths, bot_name: str | None = None, fleet_name: str | None = None) -> list[EnvTier]:
+    """Use the selected paths, so an ambient bot session cannot redirect a query.
 
-
-#: What the runtime answered to each question since `places_kept` began; None outside of it.
-_PLACES: ContextVar[dict | None] = ContextVar("env_tier_places", default=None)
-
-
-@contextmanager
-def places_kept():
-    """Start the runtime's script once for each question while one render runs, whose parts ask the same for every bot.
-
-    Kept is only where the levels are. Whether a file is there is asked of the file system each time, since a render can
-    write a bot's `.env` itself, and what is in it is read anew. The answers end with the ``with``: the next render, one
-    inside this one and one on another thread each ask for themselves.
+    With an explicit fleet in root mode the root and fleet levels can name
+    the same file. An explicitly empty fleet selects no fleet level.
     """
-    before = _PLACES.set({})
+    fleet = paths.fleet_name if fleet_name is None else fleet_name
     try:
-        yield
-    finally:
-        _PLACES.reset(before)
-
-
-def read_tiers(
-    paths: Paths, bot_name: str | None = None, fleet_name: str | None = None, timeout: float | None = None
-) -> list[EnvTier]:
-    """The four tiers in runtime sourcing order, least specific first.
-
-    The child's environment is built explicitly rather than inherited. Every
-    var the resolver reads — ``HOME``, ``CLAUDLOBBY_ROOT``, ``FLEET_ROOT``,
-    ``FLEET_NAME``, ``BOT_DIR`` — is also a var an ambient bot session exports,
-    so an inherited environment would let the caller's own session silently
-    redirect the answer.
-    That has already happened here once, to a ledger assertion, and it read as
-    a clean pass on every arm at once.
-
-    Every way the resolver can fail raises :class:`ResolverUnavailable` and
-    nothing else: it cannot be examined or started, it times out or exits
-    non-zero, its output is not valid text, or its rows do not parse. Callers
-    catch that type to treat the failure as unknown; a failure raised as
-    another type passes their catch.
-    """
-    script = resolver_path(paths)
-    try:
-        present = script.is_file()
-    except OSError as exc:
-        # is_file() answers False for an absent path and raises for other OS
-        # errors, such as a directory that cannot be searched.
-        raise ResolverUnavailable(f"could not look for {script}: {exc}") from exc
-    if not present:
-        raise ResolverUnavailable(
-            f"env tier resolver not found at {script} — the compositor reads the "
-            f"tier order from the runtime and will not substitute a copy of it"
+        return tier_rows(
+            Path.home() if os.environ.get("HOME") != "" else None,
+            paths.root,
+            paths.fleet_config_dir if fleet else None,
+            paths.bot_runtime(bot_name) if bot_name else None,
         )
-
-    fleet = fleet_name if fleet_name is not None else _fleet_name_for(paths)
-    bot_dir = str(paths.bot_runtime(bot_name)) if bot_name else ""
-
-    env = {
-        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-        "HOME": os.environ.get("HOME", str(Path.home())),
-        "CLAUDLOBBY_ROOT": str(paths.root),
-        "FLEET_ROOT": str(paths.fleet_config_dir),
-        "FLEET_NAME": fleet,
-        "BOT_DIR": bot_dir,
-    }
-    places, question = _PLACES.get(), (str(script), *env.items())
-    if places is not None and question in places:
-        return [tier if tier.path is None else tier._replace(state="present" if os.path.isfile(tier.path) else "absent")
-                for tier in places[question]]
-    try:
-        proc = subprocess.run(  # noqa: S603 — fixed argv, no shell
-            ["bash", str(script), bot_dir, fleet],
-            capture_output=True,
-            text=True,
-            env=env,
-            timeout=_RESOLVER_TIMEOUT_S if timeout is None else timeout,
-            check=False,
-        )
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        # text=True decodes the output strictly, so output that is not valid
-        # text raises UnicodeDecodeError, a ValueError, from inside this call.
-        raise ResolverUnavailable(f"could not run {script}: {exc}") from exc
-    if proc.returncode != 0:
-        raise ResolverUnavailable(
-            f"{script} exited {proc.returncode}: {proc.stderr.strip()[:400]}"
-        )
-
-    rows: list[EnvTier] = []
-    for line in proc.stdout.splitlines():
-        if not line.strip():
-            continue
-        parts = line.split("\t")
-        if len(parts) != 3:
-            raise ResolverUnavailable(f"malformed row from {script}: {line!r}")
-        tier, raw_path, state = parts
-        rows.append(EnvTier(tier, Path(raw_path) if raw_path else None, state))
-    if not rows:
-        raise ResolverUnavailable(f"{script} returned no tiers")
-    if places is not None:
-        places[question] = tuple(rows)
-    return rows
-
-
-def _fleet_name_for(paths: Paths) -> str:
-    """The fleet name the runtime would use, or "" in root mode.
-
-    The resolved directory is supplied separately as ``FLEET_ROOT`` so the
-    native query does not have to rediscover a flat, nested or vault layout.
-    """
-    return paths.fleet_name or ""
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ResolverUnavailable("could not examine the selected .env levels") from exc
 
 
 class Cascade(dict):
@@ -288,13 +137,9 @@ def cascade(tiers: list[EnvTier]) -> dict[str, Resolution]:
     return winner
 
 
-def resolve(
-    paths: Paths, bot_name: str | None = None, fleet_name: str | None = None, timeout: float | None = None
-) -> dict[str, Resolution]:
-    """Every var the runtime would see for *bot_name*, and where it came from. *timeout* is the resolver's limit
-    in seconds, for a reader that cannot wait the usual one."""
-    limit = {} if timeout is None else {"timeout": timeout}
-    return cascade(read_tiers(paths, bot_name=bot_name, fleet_name=fleet_name, **limit))
+def resolve(paths: Paths, bot_name: str | None = None, fleet_name: str | None = None) -> dict[str, Resolution]:
+    """The winning settings and where they came from."""
+    return cascade(read_tiers(paths, bot_name=bot_name, fleet_name=fleet_name))
 
 
 #: The two parts of a bot in fleet.yaml that give it a value. They stand where

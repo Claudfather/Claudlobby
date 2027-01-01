@@ -4352,10 +4352,8 @@ resolve_bots_dir() {
 # APPLY (no fleet name, no CLAUDLOBBY_ROOT), which is a different fact from a
 # tier that applies and is empty.
 #
-# THIS IS THE SSOT FOR THE ORDER. start-bot.sh builds the session's source list
-# from it; the Python compositor reads it through claudlobby/_runtime_scripts/env-tiers.sh. Neither side
-# keeps a copy — a private copy of a shared predicate is how a fleet-wide fact
-# quietly forks, and it has already done so twice in this repo (#892, #1143).
+# Shell callers still take these rows. tests/test_env_cascade.py compares
+# them with standalone/env_files.py for every combination of present files.
 #
 # Usage: env_tier_rows [bot_dir] [fleet_name]
 env_tier_rows() {

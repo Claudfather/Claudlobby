@@ -49,41 +49,10 @@ def _arm_briefing(text: str) -> str:
 def _validate_with_real_resolver(
     fleet_dir, monkeypatch, *, env_text: str = "TASK_RECHECK_ENABLED=0\n"
 ):
-    """`validate()` with the repo's REAL `claudlobby/_runtime_scripts/` wired (#1633/#1680).
-
-    task-recheck ships opt-out, so a resolver-unavailable fallback reads it as
-    ARMED and every disarmed ignition case collapses to silence; the `.env`
-    then disarms it so "no door armed" is reachable at all. Returns
-    ``(report, fleet)``.
-    """
+    """Disarm the default-on switch through the same reader as the validator."""
     monkeypatch.setenv("GITHUB_PAT", "ghp_test")
     monkeypatch.setenv("TELEGRAM_TOKEN_LEAD", "123:abc")
     monkeypatch.setenv("TELEGRAM_TOKEN_WORKER1", "456:def")
-    # Wire whatever is MISSING rather than keying on the directory's existence
-    # (origin/main's fix for the same #1588 class, adopted here). `fleet_dir`
-    # now ships a real `mcp-package-grammar.py`, so `claudlobby/_runtime_scripts/` EXISTS without being
-    # wired, and an existence check skips the wiring silently: the switch
-    # resolver then cannot read its doors, `task-recheck` falls back to ARMED
-    # regardless of `.env`, and `_validate_ignition`'s early return makes every
-    # scenario below pass vacuously.
-    #
-    # Per-entry links, never a whole-dir symlink: fixtures delete files under
-    # `claudlobby/_runtime_scripts/`, and through a directory symlink those unlinks reach the repo's
-    # own copies.
-    lib = fleet_dir / "lib"
-    lib.mkdir(exist_ok=True)
-    for real in (REPO / "claudlobby/_runtime_scripts").iterdir():
-        link = lib / real.name
-        if not link.exists():
-            link.symlink_to(real)
-    # Repairing is not the same as having repaired: assert the wiring is LIVE
-    # (#1689). Testing for the FILE the resolver needs tests the proposition;
-    # testing that a directory exists is the proxy that failed (#1588).
-    assert (lib / "env-tiers.sh").is_file(), (
-        f"{lib} exists but does not carry the real claudlobby/_runtime_scripts/ — the switch resolver "
-        f"cannot run, so TASK_RECHECK_ENABLED=0 never lands and task-recheck "
-        f"reads ARMED. Every disarmed case here would measure the wrong state."
-    )
     (fleet_dir / ".env").write_text(env_text)
     fleet, _md = load_fleet(fleet_dir / "fleet.yaml")
     return validate(fleet, _make_paths(fleet_dir)), fleet
@@ -2989,10 +2958,7 @@ class TestIgnitionValidation:
     """#1633: the same composite ignition question as doctor's check_ignition,
     at validate() time too. `fleet_dir`'s `lead`/`worker-1` team already makes
     `lead` a leaf manager, so these tests need only control which door is
-    armed — but the shared fixture carries no `claudlobby/_runtime_scripts/`, and task-recheck ships
-    opt-out (on by default), so a resolver-unavailable fallback reads it as
-    armed regardless of scenario. Wire the repo's real claudlobby/_runtime_scripts/ (the
-    test_switches.py / test_doctor.py pattern) so "off" is reachable at all.
+    armed. Set TASK_RECHECK_ENABLED=0 to disarm the default-on switch.
     """
 
     def test_ignition_warns_when_a_leaf_manager_fleet_has_no_armed_door(
@@ -3051,10 +3017,7 @@ class TestGoalBindingAndIgnitionNameEachOther:
 
     `fleet_dir`'s lead/worker-1 team already makes `lead` a leaf manager and
     the fixture declares no projects; what varies below is only which of the
-    two conditions is fixed. The repo's real claudlobby/_runtime_scripts/ is wired (the
-    TestIgnitionValidation pattern) because task-recheck ships opt-out and a
-    resolver-unavailable fallback reads it as ARMED, which would collapse
-    every disarmed case here to silence.
+    two conditions is fixed.
     """
 
     def _report(self, fleet_dir, monkeypatch):
@@ -3148,46 +3111,15 @@ class TestGoalBindingAndIgnitionNameEachOther:
 
 
 class TestTheValidatorFixtureRefusesDeadWiring:
-    """#1689 positive control for `_validate_with_real_resolver` — the twin of
-    `test_doctor.py::TestTheFixtureRefusesDeadWiring`.
+    """A partial scripts directory must no longer affect the settings a validator sees."""
 
-    This is the site that actually broke on #1588 (`fleet_dir / "lib"`), so
-    the assertion guarding it is the one most worth proving fires.
-    """
-
-    def test_the_shared_fixtures_pre_made_lib_is_REPAIRED_not_skipped(
-        self, fleet_dir, monkeypatch
-    ):
-        """Armed with the REAL shipped armer rather than a synthetic
-        directory: `conftest.equip_grammar` plants a one-file `claudlobby/_runtime_scripts/` for the
-        modules that need the package grammar, and its own docstring records
-        that helpers linked the real tree only when `root / "lib"` did not exist
-        — so a partial one made them skip, and run the test against doors it
-        could not read. A module that equips the grammar and then calls
-        this helper is the live pairing, and it must be repaired, not skipped.
-        """
+    @pytest.mark.parametrize("enabled", ["0", "1"])
+    def test_validation_reads_the_setting_even_with_only_the_grammar_installed(self, fleet_dir, monkeypatch, enabled):
         from tests.conftest import equip_grammar
 
         equip_grammar(fleet_dir)
-        assert (fleet_dir / "lib").exists(), "precondition: the armer ran"
-        assert not (fleet_dir / "lib" / "env-tiers.sh").exists(), (
-            "precondition: claudlobby/_runtime_scripts/ must be PARTIAL — that is the case an "
-            "existence-keyed guard gets wrong"
-        )
-        report, _fleet = _validate_with_real_resolver(fleet_dir, monkeypatch)
-        assert (fleet_dir / "lib" / "env-tiers.sh").is_file()
-        assert _ignition_warnings(report), (
-            "with the wiring live the disarm lands and the ignition warning "
-            "fires — which is what the repair protects"
-        )
-
-    def test_the_assertion_FIRES_when_repair_is_impossible(
-        self, fleet_dir, monkeypatch
-    ):
-        (fleet_dir / "lib").mkdir(exist_ok=True)
-        (fleet_dir / "lib" / "env-tiers.sh").mkdir()
-        with pytest.raises(AssertionError, match="does not carry the real claudlobby/_runtime_scripts/"):
-            _validate_with_real_resolver(fleet_dir, monkeypatch)
+        report, _ = _validate_with_real_resolver(fleet_dir, monkeypatch, env_text=f"TASK_RECHECK_ENABLED={enabled}\n")
+        assert bool(_ignition_warnings(report)) == (enabled == "0")
 
 
 class TestAnUnknownCredentialSourceIsAnError:

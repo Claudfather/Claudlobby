@@ -57,7 +57,6 @@ from pathlib import Path
 import re
 import signal
 import stat
-import subprocess
 from time import monotonic
 from typing import Any, Callable, NamedTuple
 import unicodedata
@@ -705,36 +704,6 @@ def _files_of(context, name: str) -> list[Path]:
               if managed else []),
             *(paths.fleet_config_dir / one for one in bot.secret_files.values()),
             *([_channel_file(bot)] if telegram_handle(bot) is not None else [])]
-
-
-def _shell_stops_at(path: Path, name: str) -> int | None:
-    """What keeps a shell from the line that sets ``name`` in a level file, or will once it is saved: the number
-    of a line above it, 0 when that is not known, and None when the shell gets there.
-
-    ``bash -n``, which runs nothing, is given the file up to that line. What is below it stops no shell before it,
-    and what is open above it, such as an ``if`` with no ``fi``, is told only at the end of what is read.
-    """
-    line = dotenv.key_line(name, "x")
-    text = dotenv._with_line(path.read_bytes() if path.exists() else b"", name, line + "\n", path)
-    rows = text.split(b"\n")
-    upto = rows.index(line.encode()) + 1
-    try:
-        done = subprocess.run(["bash", "-n"], input=b"\n".join(rows[:upto]) + b"\n", capture_output=True,
-                              env={"PATH": os.environ.get("PATH", os.defpath), "LC_ALL": "C"})
-    except OSError:
-        return None
-    if done.returncode == 0 and not done.stderr:
-        return None
-    said = done.stderr.decode(errors="replace").partition("\n")[0]  # the next one repeats the line itself
-    found = re.search(r"(?:at|on) line (\d+)", said) or re.search(r"^bash: line (\d+): ", said)
-    return int(found[1]) if found and int(found[1]) < upto else 0
-
-
-def _stops_at(path: Path, name: str) -> int | None:
-    try:
-        return _shell_stops_at(path, name)
-    except (OSError, CommandFailure):  # a line that sets it in another way, so ``_bot_value`` says what is not known
-        return None
 
 
 class Look:
@@ -2094,8 +2063,8 @@ def begin_set(*, root: Path, fleet: str | None, names: list[str], bot: str | Non
     """What saving ``names`` for the whole fleet, or for ``bot`` alone, would touch. Changes nothing.
 
     Refuses, before anybody is asked for a value, a name no bot reads, without repeating it since it
-    may be a value typed in the wrong place, and a level file that could not take a key, or whose
-    shell would stop before it. One that is refused refuses them all.
+    may be a value typed in the wrong place, and a level file that could not take a key.
+    One that is refused refuses them all.
     """
     reading = read_for(root=root, fleet=fleet, names=names, bot=bot)
     return KeyChanges([_set_change(reading, name, "that name" if len(names) == 1 else f"the name in place {names.index(name) + 1}")
@@ -2136,9 +2105,6 @@ def _set_change(reading: Reading, name: str, by: str = "that name", need=None) -
         if token is None:
             unclear = _channel_file(config.bots[one]), None
     dotenv.set_key(level.path, name, "x", check_only=True)
-    stops = _shell_stops_at(level.path, name)
-    if stops is not None and at:  # an empty line hides nothing, but a shell takes it like any other
-        raise _unread(level.path, name, stops, list(at)[-1])
     return (KeyFileChange if is_file else KeyChange)(
         context, name, level.path, bots, **own_lines(at_bot), channel=channels(targets, name), reads=reads, old=old,
         unclear=unclear, level=level.tier, bot=bot, also=reading.also(name), provider=plan.session,
@@ -2169,29 +2135,3 @@ def own_lines(at_bot: dict[str, tuple[str, str, str | None]]) -> dict[str, dict[
                 blank={one: place for one, (_, place, value) in at_bot.items() if value == ""},
                 own_values={one: value for one, (_, _, value) in at_bot.items() if value},
                 source={one: source for one, (source, _, _) in at_bot.items()})
-
-
-def _unread(path: Path, name: str, stops: int, other: str) -> CommandFailure:
-    """The refusal when something above ``name`` stops a bot's shell and a less specific level has the name too.
-
-    A bot gets each key twice: from ``start-bot.sh``, which reads the levels row by row and gets past
-    such a line, then from its session's own shell, which does not. The shell's word is the last, so
-    the bot would run with the other level's value while every check reads this one. With no such
-    value, the first reading stands and nothing is wrong.
-    """
-    what, repair = stopped_shell(path, name, stops)
-    return CommandFailure(
-        "conflict", f"{what}, so the bots would run with the {other} level's {name}, not the one saved here; "
-                    "nothing was changed", hint=f"{repair}; then run the command again")
-
-
-def stopped_shell(path: Path, name: str, stops: int) -> tuple[str, str]:
-    """What ``_shell_stops_at`` found, in words, and what repairs it. An empty line below it takes nothing away until a
-    shell reaches it, so whatever key that is for, it goes first."""
-    first = "first delete each line below {} that has a name and no value, unless that is meant to take the key away; then "
-    if stops:
-        return (f"line {stops} of {path} stops a bot's shell from reading the lines below it",
-                first.format(f"line {stops}") + f"put single quotes around the value on line {stops}, or delete line {stops} "
-                "if no bot needs it")
-    return (f"something in {path}, above the line for {name}, has no end, such as an if or a brace, and stops a bot's "
-            "shell from reading that line", first.format("it") + "end it, or delete it")

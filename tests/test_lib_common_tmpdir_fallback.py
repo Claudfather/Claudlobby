@@ -38,7 +38,7 @@ from tests.conftest import constructed_env
 
 REPO = Path(__file__).resolve().parents[1]
 LIB_COMMON = REPO / "claudlobby/_runtime_scripts" / "lib-common.sh"
-ENV_TIERS = REPO / "claudlobby/_runtime_scripts" / "env-tiers.sh"
+CLAUDE_VERSION = REPO / "claudlobby/_runtime_scripts" / "claude-version.sh"
 
 
 def _source_probe(tmp_path: Path, env: dict) -> subprocess.CompletedProcess:
@@ -136,8 +136,8 @@ class TestThePrimaryFailingFallsThroughToTheFallback:
 class TestBothAttemptsFailingNamesTheHelper:
     """The actual reported defect: before the fix, this path surfaced as a
     bare, context-free mktemp error -- nothing connecting it back to
-    lib-common.sh or `_LC_TMPDIR`. Exercised through the real downstream
-    door the issue names, `claudlobby/_runtime_scripts/env-tiers.sh`, not just lib-common.sh alone."""
+    lib-common.sh or `_LC_TMPDIR`. Exercised through a downstream
+    script that still loads lib-common.sh."""
 
     @pytest.fixture
     def failing_mktemp(self, tmp_path: Path) -> Path:
@@ -151,14 +151,14 @@ class TestBothAttemptsFailingNamesTheHelper:
         command.chmod(0o755)
         return binaries
 
-    def test_env_tiers_names_lc_tmpdir_not_a_bare_exit(
+    def test_a_caller_names_lc_tmpdir_not_a_bare_exit(
         self, tmp_path: Path, failing_mktemp: Path
     ):
         env = constructed_env(
             PATH=f"{failing_mktemp}:{os.environ['PATH']}", CLAUDLOBBY_ROOT=str(tmp_path)
         )
         r = subprocess.run(
-            ["bash", str(ENV_TIERS)], capture_output=True, text=True, env=env
+            ["bash", str(CLAUDE_VERSION), "/usr/bin/false"], capture_output=True, text=True, env=env
         )
         assert r.returncode == 1
         assert "_LC_TMPDIR" in r.stderr, r.stderr

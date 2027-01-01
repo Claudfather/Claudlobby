@@ -129,6 +129,27 @@ class TestConfigValidate:
         result = main(["--root", str(fleet_dir), "config", "validate"])
         assert result == 0
 
+    def test_every_bad_env_line_is_named_once_without_its_contents(self, fleet_dir, monkeypatch, tmp_path, capsys):
+        home = tmp_path / "home"
+        root = tmp_path / "data"
+        team = root / "local" / "test-fleet"
+        team.parent.mkdir(parents=True)
+        fleet_dir.rename(team)
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("GOOD", "external")
+        paths = [home / ".env", root / ".env", team / ".env", team / "runtime/bots/lead/.env"]
+        for path in paths:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("# a note\nBAD=$(echo undisclosed)\nexport GOOD='a ; $(literal)'\nundisclosed\n")
+        assert main(["--root", str(root), "--fleet", "test-fleet", "config", "validate"]) == 4
+        shown = capsys.readouterr()
+        text = shown.out + shown.err
+        assert "undisclosed" not in text and "$(literal)" not in text
+        for path in paths:
+            for line in (2, 4):
+                assert text.count(f"{path} line {line} ") == 1
+        assert "line 3 is unsupported" not in text
+
     def test_strict_with_warnings_returns_one(self, fleet_dir):
         """If validate produces warnings and --strict is set, return 1."""
         # This may or may not return 1 depending on whether the minimal

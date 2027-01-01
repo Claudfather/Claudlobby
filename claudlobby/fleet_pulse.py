@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+from uuid import UUID
 
 from .config import FLEET_PULSE_TIMEOUT_RANGE
 from .context import native_environment
@@ -217,6 +219,33 @@ def _remind(installation, roster) -> None:
         print(f"fleet-pulse: the daily reminder of an unfinished update failed: {type(exc).__name__}", file=sys.stderr)
 
 
+def _start_alerts(context, bots) -> None:
+    """Consume only admitted bots' redacted observations, never text supplied by a bot."""
+    from .recording_alerts import page_start_failure
+    from .standalone.start_env import SKIPPED
+
+    for bot in bots:
+        try:
+            marker = context.paths.bot_runtime(bot) / "data" / SKIPPED
+            if not marker.is_file() or marker.is_symlink():
+                continue
+            incident, source, count = marker.read_text().split()
+            if (str(UUID(incident)) != incident or not re.fullmatch(r"(host|root|fleet|bot):[1-9][0-9]*", source)
+                    or not re.fullmatch(r"[1-9][0-9]*", count)):
+                raise ValueError("invalid start observation")
+            tier, line = source.split(":")
+            page_start_failure(context, bot, incident,
+                               f"FLEET ALERT [{context.fleet.name}] {bot} skipped {count} unsupported "
+                               f".env line(s) at startup, first at {tier} line {line}. Run config validate.")
+        except Exception as exc:
+            print(f"fleet-pulse: {bot} startup alert unresolved ({type(exc).__name__})", file=sys.stderr)
+
+
+def _pulse_notices(installation, roster, context):
+    _remind(installation, roster)
+    _start_alerts(context, roster.teams[context.fleet.name][1])
+
+
 def pulse_fleet(*, root: Path, fleet: str | None) -> FleetPulseResult:
     with mutation_admission(root, expected_release=os.environ.get("CLAUDLOBBY_RELEASE_ID")) as release:
         destination, origin = resolve_operation_scope(root=root, fleet=fleet)
@@ -244,7 +273,7 @@ def pulse_fleet(*, root: Path, fleet: str | None) -> FleetPulseResult:
                         f"{destination.fleet.name}.pulse-summary.txt")
         pulse = destination.fleet.fleet_pulse
         # Beside the sweep: a carrier that does not answer takes nothing of the sweep's time.
-        reminder = threading.Thread(target=_remind, args=(release.installation, roster), daemon=True)
+        reminder = threading.Thread(target=_pulse_notices, args=(release.installation, roster, destination), daemon=True)
         reminder.start()
         try:
             summary, stderr_tail, returncode = _sweep([str(native), destination.fleet.name], env,

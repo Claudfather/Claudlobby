@@ -28,8 +28,7 @@ from . import dotenv, env_tiers, key_addresses
 from .command_result import CommandFailure
 from .config import TELEGRAM_PLUGIN_TOKEN_VAR
 from .connector_changes import (_TELEGRAMS, ANOTHER, NONE, OLD, UNSEEN, KeyChange, KeyChanges, Reading, _bare, _names_a_key,
-                                _own_line, _stops_at, bots_using, channels, gets_the_plugins, lines_giving, own_lines, read_for,
-                                stopped_shell)
+                                _own_line, bots_using, channels, gets_the_plugins, lines_giving, own_lines, read_for)
 from .credentials import unset
 from .key_checks import _ALIKE, plan_fleet
 from .key_listing import _CLAUDES, CHANNEL, Source, _source, _used_for, in_words
@@ -228,17 +227,17 @@ def _left(reading: Reading, name: str, users, bots=None) -> Left:
     """What each of ``users`` has without the lines of the level that ``reading`` is of. Once these are gone, ``bots`` are
     the ones that they were for."""
     context, declared, _plan, level = reading[:4]
-    there = [found for tier in (*reading.wider, level) if (found := env_tiers.cascade([tier]).get(name))]
-    stay = [one for one in there if bots is not None or one.path != level.path]
+    levels = reading.wider if bots is None else [*reading.wider, level]
+    fallback = env_tiers.cascade(levels).get(name)
     keeps, after, unclear = {}, dict(declared), {}
     for one in users:
         needs, values = declared[one]
         found, line = values.get(name), _own_line(context, one, name, values.get(name), level.tier)
         own = line and found and found._replace(assignments=found.assignments[-1:])  # as that place alone gives it
-        if line and (line[0] != "bot" or (_applies([*there, found], name)[1] is None if bots is None else one not in bots)):
+        if line and (line[0] != "bot" or bots is None or one not in bots):
             keeps[one], given = line, own
-        else:  # its own line, if any, is one that its shell may not reach, so it may have this level's value now
-            given, unclear[one] = _applies([*stay, *([own] if own else [])], name)
+        else:
+            given = own or fallback
         values = copy.copy(values)
         values.pop(name, None)
         if given is not None:
@@ -246,7 +245,8 @@ def _left(reading: Reading, name: str, users, bots=None) -> Left:
         after[one] = needs, values
     for target in reading.plan.targets:
         # As in ``begin_remove``, a channel can have its plugin's variable.
-        if target.service == "telegram" and target.bot in unclear and name in (target.key, TELEGRAM_PLUGIN_TOKEN_VAR):
+        if (target.service == "telegram" and target.bot in users and target.bot not in keeps
+                and name in (target.key, TELEGRAM_PLUGIN_TOKEN_VAR)):
             values = after[target.bot][1]
             other = lines_giving(context, target.bot, TELEGRAM_PLUGIN_TOKEN_VAR, values.get(TELEGRAM_PLUGIN_TOKEN_VAR))
             if unset(values.get(target.key)) and other and not other[0].empty:
@@ -263,7 +263,7 @@ def _left(reading: Reading, name: str, users, bots=None) -> Left:
         channel = next((target for target in targets if target.service == "telegram"), None)
         if channel and name == TELEGRAM_PLUGIN_TOKEN_VAR != channel.key:  # its own token, by the name the bot declares
             channel.reads = (*channel.reads, name)
-        gets[one] = _source(context, plan, one, name, after[one][1], _stops_at, next(
+        gets[one] = _source(context, plan, one, name, after[one][1], next(
             (target for target in targets if target.key == name), channel if name == TELEGRAM_PLUGIN_TOKEN_VAR else None))
         for target in targets if one not in keeps else ():
             if target.key == plan.instead.get((one, name)):
@@ -272,25 +272,6 @@ def _left(reading: Reading, name: str, users, bots=None) -> Left:
                 still[one] = still.get(one, frozenset()) | _used_for(target.key, needs, targets)
     asks = {(target.bot, target.key): target.signature for target in plan.only(name, users).targets}
     return Left(keeps, gets, enough, still, asks, plan, {one: what for one, what in after.items() if not unclear.get(one)})
-
-
-def _applies(lines: list, name: str) -> tuple[Any, str | None]:
-    """The one of ``lines`` that gives a bot its value, the least specific first and each an `env_tiers.Resolution`, and
-    why that is not known, or None. The shell of its session reads those files in turn, so it is the last one. But bash
-    ends at some lines that zsh reads past, and then it is the last one that bash gets to. Where it gets to none, what
-    start-bot.sh has read stands, which is the last one again."""
-    if not lines:
-        return None, None
-    last = lines[-1]
-    bash = next((one for one in reversed(lines) if _stops_at(one.path, name) is None), last)
-    if bash.value == last.value:
-        return last, None
-
-    def gives(one) -> str:
-        return f"what {one.path} has" if one.value else "nothing"
-
-    return last, (f"{stopped_shell(last.path, name, _stops_at(last.path, name))[0]}, if that is bash. It gets {gives(bash)} "
-                  f"then, and {gives(last)} otherwise")
 
 
 def _given(line: str) -> str:

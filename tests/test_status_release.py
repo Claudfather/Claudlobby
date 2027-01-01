@@ -148,11 +148,10 @@ def test_the_next_start_of_the_whole_team_has_one_short_limit(mock_fleet, mock_p
         limits.append(timeout)
         return mock_paths.root / "state" / "bin" / "claude"
 
-    def program_of(self, name, bot, paths, timeout=None):
+    def program_of(self, name, bot, paths):
         seen.append(name)
-        limits.append(timeout)
-        if name == silent:  # its settings are not given, and the reader gives up at the limit it was handed
-            time.sleep(timeout)
+        if name == silent:
+            time.sleep(session_release.LOOK_UP_SECS)
             raise env_tiers.ResolverUnavailable("made up")
         return None, True
 
@@ -165,7 +164,8 @@ def test_the_next_start_of_the_whole_team_has_one_short_limit(mock_fleet, mock_p
     assert bots["alice"].release == (unknown if silent == "alice" else known)
     assert bots["bob"].release == unknown
     assert seen == asked  # after the limit no other bot is asked about
-    assert limits == sorted(limits, reverse=True) and 0 < limits[-1] <= limits[0] <= 1  # each gets what is left
+    assert len(limits) == len(asked) - 1
+    assert all(0 < limit <= 1 for limit in limits)  # each process gets what is left
 
 
 def blocks(folder):
@@ -188,19 +188,9 @@ def ended(pid_file):
     return pids, left
 
 
-def test_a_settings_reader_that_hangs_is_ended_at_the_limit(mock_fleet, mock_paths, tmp_path, monkeypatch, no_color):
-    install(mock_paths, "7.2.0")
-    running(monkeypatch, alice=(True, "7.1.0"), bob=(True, "7.1.0"))
-    monkeypatch.setattr(session_release, "LOOK_UP_SECS", 1)
-    body, pid = blocks(tmp_path)
-    script = tmp_path / "env-tiers.sh"
-    script.write_text(body)
-    monkeypatch.setattr(env_tiers, "resolver_path", lambda paths: script)
-    bots = read(mock_fleet, mock_paths)
-    started, left = ended(pid)
-    assert len(started) == 1 and left == []  # one child, and it is gone; none was started for the other bot
-    assert [bot.release.next_reason for bot in bots.values()] == [session_release.NOT_LOOKED_UP] * 2
-    assert [bot.release.running for bot in bots.values()] == ["7.1.0"] * 2
+def test_a_settings_read_starts_no_child(mock_fleet, mock_paths, monkeypatch):
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: pytest.fail("started a process"))
+    assert ClaudeCode(mock_paths).program_of("alice", mock_fleet.bots["alice"], mock_paths) == (None, True)
 
 
 def test_a_search_that_hangs_is_ended_at_the_limit(mock_paths, tmp_path):

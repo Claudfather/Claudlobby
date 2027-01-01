@@ -2002,8 +2002,7 @@ def run_doctor(fleet: FleetConfig, paths: Paths, *,
     Code is checked and no program is started for it."""
     report = DoctorReport()
     # Resolved ONCE for the three rungs that ask the same question (#1680):
-    # ignition_doors goes through the switch cascade, which shells out to
-    # claudlobby/_runtime_scripts/env-tiers.sh. Falling back to None rather than guarding here keeps
+    # ignition_doors reads the switch cascade. Falling back to None here keeps
     # the HOIST itself from becoming a new failure point — where a resolver
     # failure surfaces is then whatever it is on main. Deliberately not a
     # claim about WHICH rung that is: on a fleet with a leaf manager

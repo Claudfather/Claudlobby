@@ -20,8 +20,6 @@ from tests.package_fixtures import source_package
 from claudlobby.paths import Paths
 from claudlobby.__main__ import main
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-
 FLEET = dedent("""\
     fleet:
       manager: solo
@@ -38,16 +36,12 @@ FLEET = dedent("""\
 
 @pytest.fixture
 def world(tmp_path: Path, monkeypatch):
-    """A root carrying the REAL resolver, so the register reads the real order."""
+    """A root with a separate overlay, so each level has its own file."""
     for kind in ("expertise", "skills"):
         (tmp_path / "library" / kind).mkdir(parents=True)
     fleet_dir = tmp_path / "local" / "acme"
     (fleet_dir / "library" / "mcp").mkdir(parents=True)
     (tmp_path / "lib").mkdir()
-    # supervisor.sh is a third required sibling: lib-common.sh unconditionally
-    # sources it from its own directory (#1573 task 6).
-    for f in ("lib-common.sh", "env-tiers.sh", "supervisor.sh"):
-        (tmp_path / "lib" / f).write_bytes((REPO_ROOT / "claudlobby/_runtime_scripts" / f).read_bytes())
     (tmp_path / "library" / "expertise" / "x.md").write_text("---\ntitle: x\n---\n# x\n")
     (fleet_dir / "library" / "mcp" / "github.json").write_text(
         json.dumps(
@@ -336,10 +330,10 @@ def test_the_bot_tier_is_reported_unresolved_without_a_bot(world) -> None:
     assert "not shown here" in reg.format_report(r)
 
 
-def test_the_register_refuses_rather_than_guessing(world) -> None:
+def test_the_register_refuses_rather_than_guessing(world, monkeypatch) -> None:
     """Its whole claim is that it reports what a boot would actually find."""
     fleet, paths, _, _ = world
-    (paths.lib / "env-tiers.sh").unlink()
+    monkeypatch.setenv("HOME", str(paths.root / ("x" * 300)))
     with pytest.raises(reg.ResolverUnavailable):
         reg.build(fleet, paths, bot="solo")
 

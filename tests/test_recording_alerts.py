@@ -247,3 +247,40 @@ def test_confirmed_write_clear_waits_for_inflight_alert_marker(private_alert, mo
         assert clear.result(timeout=12).manager
     assert _notify(private_alert).manager.status == "submitted"
     assert len((root / "manager-capture").read_text().splitlines()) == 2
+
+
+def test_startup_skips_bad_rows_and_only_rearms_the_page_after_recovery(private_alert, capsys, monkeypatch):
+    from claudlobby.config import FleetPulseConfig
+    from claudlobby.fleet_pulse import _start_alerts
+    from claudlobby.standalone.start_env import startup_environment
+
+    context, _, manager, tier = private_alert
+    monkeypatch.setattr("claudlobby.message_context._transport", lambda *_: manager)
+    root = context.paths.root
+    context.fleet.fleet_pulse = FleetPulseConfig(escalation_chat_id=tier["FLEET_PULSE_ESCALATION_CHAT_ID"],
+                                                escalation_state_dir=tier["FLEET_PULSE_ESCALATION_STATE_DIR"])
+    bot = context.paths.bot_runtime("manager")
+    bot.mkdir(parents=True)
+    source = bot / ".env"
+    pane, chat = root / "manager-capture", root / "telegram-capture"
+    offline = root / "telegram-fails"
+    offline.touch()
+
+    def start_and_pulse(failed):
+        source.write_text(("BAD=$(secret-token)\n" if failed else "") + "OK=present\n")
+        assert startup_environment(root / "home", root, None, bot) == {"OK": "present"}
+        _start_alerts(context, ["manager"])
+
+    start_and_pulse(True)
+    assert "channel=telegram status=failed" in capsys.readouterr().err
+    assert not chat.exists()
+    offline.unlink()
+    start_and_pulse(True)
+    start_and_pulse(True)
+    assert len(pane.read_text().splitlines()) == len(chat.read_text().splitlines()) == 1
+    start_and_pulse(False)
+    assert "assignments recovered" in capsys.readouterr().err
+    start_and_pulse(True)
+    for page in (pane, chat):
+        assert page.read_text().count("bot line 1") == 2
+        assert "secret-token" not in page.read_text()

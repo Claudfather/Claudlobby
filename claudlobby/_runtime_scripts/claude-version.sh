@@ -10,7 +10,7 @@
 # lib-common.sh, the reader the update job gates on, and this file exists so a
 # non-bash consumer (the compositor's registry scan, via
 # claudlobby/claude_version.py) asks the runtime its own question instead of
-# keeping a second copy of the answer: the env-tiers.sh pattern.
+# keeping a second copy of the answer.
 #
 # Usage: claude-version.sh [--report] [<binary>]
 #   With no argument: the binary the fleet launches (fleet_claude_path: CLAUDE_BIN,

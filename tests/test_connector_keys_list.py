@@ -21,7 +21,7 @@ import pytest
 from claudlobby import credential_check, key_listing, key_problems
 from claudlobby.commands.connector_keys_read import STEPS
 from claudlobby.config import ConnectorEntry, GithubAppConfig, TelegramConfig
-from claudlobby.connector_changes import stopped_shell, unreached
+from claudlobby.connector_changes import unreached
 from claudlobby.credentials import DeclarationsUnreadable, Declared
 from claudlobby.doctor import DoctorReport, check_credentials
 from claudlobby.github_login import APP, COMPUTER, Login
@@ -284,90 +284,30 @@ def test_a_fleet_in_the_installations_own_folder_has_one_team_level(crew, listed
 
 
 @pytest.mark.parametrize("above", ["OTHER=<your-token>\n", "if true; then\n"])
-def test_a_line_that_a_bots_shell_does_not_reach_offers_no_restart(crew, listed, set_key, above):  # noqa: F811
-    """`connector keys set` finds that line too, in the same words, and refuses."""
+def test_a_key_below_an_unsupported_line_still_offers_the_restart(crew, listed, above):  # noqa: F811
     (crew.root / ".env").write_text(f"{KEY}={OLD_KEY}\n")
     crew.level.write_text(f"{above}{KEY}={NEW_KEY}\n")
-    for name in ("tester", "writer"):
-        crew.started(name, **{KEY: OLD_KEY if name == "writer" else NEW_KEY})  # one began before that line was there
+    crew.started("tester", **{KEY: NEW_KEY})
+    crew.started("writer", **{KEY: OLD_KEY})
     block = listed(as_json=False)[KEY]
-    problem = next(line for line in block.splitlines() if "Problem" in line)
-    what = problem.removeprefix("  Problem    ").partition(", so ")[0]
-    assert problem.endswith(f", so when they next start, tester and writer get the {KEY} of this installation, not this one")
-    assert str(crew.level) in what and what in set_key()[1] and "your-token" not in block
-    assert "  To fix     " in block and "bot restart" not in block
-    row = listed()["keys"][0]
-    assert [(bot["runs_with"], bot["restart"]) for bot in row["bots"]] == [("current", None), ("another", None)]
-    assert problem == f"  Problem    {row['problem']}"  # so --json says why there is no restart
-    crew.down("writer")
-    assert listed(as_json=False)[KEY].splitlines()[-1] == "  Stopped    writer is not running"
-    # With no other line for the name the bots get this one, and with an empty one they get none.
-    (crew.root / ".env").write_text(f"{KEY}=\n")
-    assert f", so when they next start, tester and writer get no {KEY}\n" in listed(as_json=False)[KEY]
-    (crew.root / ".env").write_text("")
-    assert "Problem" not in listed(as_json=False)[KEY]
+    assert "Problem" not in block and "your-token" not in block
+    assert f"  Restart    writer runs with another value: {_restart('writer')}" in block
+    row, = listed()["keys"]
+    assert row["problem"] is None
+    assert [(bot["runs_with"], bot["restart"]) for bot in row["bots"]] == [
+        ("current", None), ("another", _restart("writer"))]
 
 
-def _gets(crew, name="writer", key=KEY) -> str | None:  # noqa: F811
-    """What the bot has of the key when it starts now, as its shell reads the files."""
-    crew.started(name)
-    return crew.variables[crew.process[FLEET, name]].get(key)
-
-
-def test_the_advice_for_an_empty_line_that_a_shell_does_not_reach_keeps_the_key(crew, listed):  # noqa: F811
-    """What it says is done here, one step after the other, and after each the bot still has the key."""
-    crew.shell = "bash"
+def test_an_empty_line_still_masks_the_key_of_an_older_session(crew, listed):  # noqa: F811
     (crew.root / ".env").write_text(f"{KEY}={OLD_KEY}\n")
     crew.level.write_text(f"OTHER=<your-token>\n{KEY}=\n")
-    assert _gets(crew) == OLD_KEY
-    said = (f"an empty line in {crew.level}, which a bot's shell does not reach, so when it next starts, writer gets the {KEY} of this "
-            "installation. Delete that line before you repair anything above it, or it gets none")
-    shown = listed("--bot", "writer", as_json=False)
-    assert shown[KEY] == f"{KEY}, for linear\n  Not set    {said}\n  Used by    writer" and STEPS not in str(shown)
-    row, = listed("--bot", "writer")["keys"]
-    assert (row["problem"], row["bots"][0]["runs_with"], row["bots"][0]["restart"]) == (said, "not_known", None)
-    crew.level.write_text(f"OTHER='<your-token>'\n{KEY}=\n")
-    assert not _gets(crew)  # so the other way round it is lost
-    for text in ("OTHER=<your-token>\n", "OTHER='<your-token>'\n"):
-        crew.level.write_text(text)
-        assert _gets(crew) == OLD_KEY
-        row, = listed("--bot", "writer")["keys"]
-        assert (row["level"], row["problem"], row["bots"][0]["runs_with"]) == ("root", None, "current")
-    # With no value behind it either there is none to lose.
-    (crew.root / ".env").write_text(f"{KEY}=\n")
-    crew.level.write_text(f"OTHER=<your-token>\n{KEY}=\n")
-    block = listed(as_json=False)[KEY]
-    assert f"so when they next start, tester and writer get no {KEY}. Delete that line before you repair anything above it\n" in block
-    assert "  Still has  writer runs with a value that nothing gives it any more" in block
-
-
-@pytest.mark.parametrize("above, repaired", [("OTHER=<your-token>\n", "OTHER='<your-token>'\n"), ("if true; then\n", "")])
-def test_the_repair_begins_with_the_empty_lines_that_it_would_let_the_shell_reach(crew, listed, set_key, above, repaired):  # noqa: F811
-    """Whatever key they are for: the list is of ``writer`` alone, and here ``lead`` would lose one."""
-    crew.shell = "bash"
-    crew.needs["lead"] = [decl("ACME_TOKEN", "mcp/acme")]
-    (crew.root / ".env").write_text(f"{KEY}={OLD_KEY}\nACME_TOKEN=made-up-acme-token\n")
-    line, empty = f"{KEY}={NEW_KEY}\n", "ACME_TOKEN=\n"
-
-    def get(*parts):
-        crew.level.write_text("".join(parts))
-        return _gets(crew), _gets(crew, "lead", "ACME_TOKEN")
-
-    assert get(above, line, empty) == (OLD_KEY, "made-up-acme-token")
+    crew.started("writer", **{KEY: OLD_KEY})
     block = listed("--bot", "writer", as_json=False)[KEY]
-    fix = next(one for one in block.splitlines() if one.startswith("  To fix ")).removeprefix("  To fix     ")
-    assert re.fullmatch("first delete each line below (line 1|it) that has a name and no value, unless that is meant to take the key "
-                        "away; then (put single quotes around the value on line 1, or delete line 1 if no bot needs it|end it, or "
-                        "delete it)", fix) and "ACME_TOKEN" not in block
-    assert f"{fix}; then run the command again" in set_key()[1]
-    assert not get(repaired, line, empty)[1]  # so the other way round it is lost
-    assert get(above, line) == (OLD_KEY, "made-up-acme-token")
-    assert get(repaired, line) == (NEW_KEY, "made-up-acme-token")
-
-
-@pytest.mark.parametrize("stops", [3, 0])
-def test_both_repairs_begin_with_the_empty_lines(stops):
-    assert stopped_shell(Path("/home/example/.env"), KEY, stops)[1].startswith(f"first delete each line below {'line 3' if stops else 'it'} ")
+    assert f"an empty line in {crew.level} gives it no value" in block
+    assert "  Still has  writer runs with a value that nothing gives it any more" in block
+    row, = listed("--bot", "writer")["keys"]
+    assert (row["set"], row["problem"], row["bots"][0]["runs_with"], row["bots"][0]["restart"]) == (
+        False, None, "another", None)
 
 
 @pytest.mark.parametrize("first, second", [("tester", "writer"), ("writer", "tester")])
@@ -1090,29 +1030,21 @@ def test_a_sign_in_that_a_line_may_set_unseen_is_not_known(crew, listed):  # noq
                                   "read")
 
 
-def test_a_sign_in_that_a_bots_shell_does_not_reach_is_told_as_a_key_is(signs_in, listed):
+def test_a_sign_in_below_an_unsupported_line_is_told_as_a_key_is(signs_in, listed):
     (signs_in.root / ".env").write_text(f"{TOKEN}={OLD_SIGN_IN}\n")
     signs_in.level.write_text(f"OTHER=<your-token>\n{TOKEN}={NEW_SIGN_IN}\n")
     lines, found = _claude(listed, "--bot", "writer"), listed("--bot", "writer")["sign_ins"][0]
-    assert found["problem"].startswith(f"line 1 of {signs_in.level} ") and found["problem"].endswith(
-        f", so when it next starts, writer gets the {TOKEN} of this installation, not this one")
-    assert f"  Problem    {found['problem']}" in lines and "bot restart" not in "".join(lines)
-    assert found["bots"][0]["restart"] is None
+    assert found["key"] == TOKEN and found["problem"] is None
+    assert f"  Restart    writer runs with another value: {_restart('writer')}" in lines
+    assert found["bots"][0]["restart"] == _restart("writer")
 
 
-def test_an_empty_sign_in_that_a_bots_shell_does_not_reach_leaves_the_next_one(signs_in, listed):
-    above = signs_in.root / ".env"
-    above.write_text(f"{TOKEN}={OLD_SIGN_IN}\n")
+def test_an_empty_sign_in_below_an_unsupported_line_leaves_the_account(signs_in, listed):
+    (signs_in.root / ".env").write_text(f"{TOKEN}={OLD_SIGN_IN}\n")
     signs_in.level.write_text(f"OTHER=<your-token>\n{TOKEN}=\n")
-    for path in (above, signs_in.level):
-        _at(path, -9)
-    assert _claude(listed, "--bot", "writer") == [
-        f"  From       {TOKEN}: an empty line in {signs_in.level}, which a bot's shell does not reach, so when it next starts, writer "
-        f"gets the {TOKEN} of this installation. Delete that line before you repair anything above it, or it gets none", *REFUSES]
-    found = listed("--bot", "writer")["sign_ins"][0]
-    assert (found["key"], found["to_sign_in"], found["refused"][0]["sign_in"]) == (TOKEN, None, "current")
-    above.write_text(f"{TOKEN}=\n")  # and an empty one leaves the account
     assert _claude(listed, "--bot", "writer")[0].startswith("  From       the account in ")
+    found = listed("--bot", "writer")["sign_ins"][0]
+    assert found["key"] is None and found["bots"][0]["runs_with"] == "another"
 
 
 def test_a_sign_in_in_fleet_yaml_has_to_be_applied(crew, listed):  # noqa: F811

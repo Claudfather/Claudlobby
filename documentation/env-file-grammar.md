@@ -82,20 +82,48 @@ Use these functions for any code that changes a `.env` file. `tests/test_env_wri
 function that may write one. Claude's sign-in is saved through
 `set_key` too, the first one and one that takes its place.
 
-## Who reads it
+## Checking hand-written lines
 
-Three readers take a line of this form alike: `parse_env_file` in
-`claudlobby/_runtime_scripts/lib-common.sh`, `read` in `claudlobby/dotenv.py`, and the bot's own
-shell, which sources the file. They also accept other lines that people write by hand, but not all
-in the same way: `parse_env_file` skips any other line that holds `;`, `|`, a backtick or `$(`.
-`parse_env_file` and `read` go row by row, so to them a row inside a longer value is a line of its
-own. The bot's shell passes on what it reads with or without `export`.
+`claudlobby config validate` checks the computer, installation, selected fleet and each bot in
+that order. It reports every unsupported assignment by file and line number, omits its text,
+and fails the check. `claudlobby host env tiers` lists the selected files, including missing
+ones. An empty assignment at a more specific level still hides an earlier value.
 
-A line you write by hand can also stop the bot's shell before it gets to a key below it. Before a key
-is saved, `connector keys set` asks `bash -n` whether it does. That finds a quote, an `if` or a brace
-with no end. It does not find a `return`, or what stops only zsh, the shell of a Mac, such as
-`SHARE=~no-such-user`. So once the key is saved, the command does not go by the files: it looks at what each
-running bot has.
+The shared reader in `claudlobby/standalone/env_files.py` takes the saved form above. For
+hand-written files it also takes these literal spellings.
+
+- Use one assignment per line, with an optional `export`. The name can use lowercase letters
+  too. Keep `=` against the name and value.
+- A plain value can use letters, digits and `_./,:@%+=-`. Quote a value beginning with `=`
+  or containing `:=`, which zsh may expand.
+- Single quotes keep the text between them exactly. Double quotes permit literal text and
+  backslash escapes for a double quote, dollar sign, backtick or backslash. Use single quotes
+  around an exclamation mark. Adjacent parts join into one value, so `NAME='it'"'"'s'` reads
+  as `it's`.
+- Blank lines and comments beginning with `#` are ignored. Put a space before a trailing comment.
+  Use UTF-8 with a newline between assignments. A carriage return becomes part of the value in
+  a shell, so the check flags it.
+
+The reader skips a line that runs a command, expands a variable, leaves a quote open or
+otherwise falls outside these forms. It still reads the next line. For example,
+`URL='https://example.org/?a=1&b=2'` takes the whole address. The bare `&` in an unquoted
+address would run part of the line in the background in a shell.
+
+## What happens at startup
+
+The launcher and the bot session both read these files as data. A bad line does not
+run a command or stop the session. The startup log names the file and line number.
+For example, if the fleet file has a malformed first line and a valid setting on the
+second, the bot gets that second setting even when the computer has a different value.
+
+The next fleet pulse reports the number of skipped lines and the first affected
+level and line for that bot. A failed delivery is visible in the pulse log and
+the affected channel retries on the next pulse. A clean startup read clears the
+incident. To find every affected line, run `claudlobby config validate` for the fleet.
+
+Key checks also inspect older assignments that only a shell could resolve. They can
+report uncertainty without trying a different key. After a save, the CLI still checks
+the running session to see which settings actually reached the bot.
 
 ## Keys that are files
 
