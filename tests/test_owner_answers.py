@@ -206,6 +206,13 @@ def test_nobody_answers_what_no_longer_waits_or_nothing_proves(site):
     shown, = site.read(f"tasks/{site.task.task_id}?fleet=example")["task"]["questions"]
     assert (shown["state"], shown["withdrawn_by"], shown["answer"]) == ("withdrawn", "bot:example/worker", None)
     assert (site.answers(), site.sent) == (1, [])
+    # The room keeps it: a question that a bot took back is no answer, and it is not lost.
+    room = site.read("channel?fleet=example")
+    taken, = room["taken_back"]
+    assert room["answers"] == [] and not room["answers_window"]["unread"]
+    assert taken == {"question_id": site.id, "task_id": site.task.task_id, "asked_at": shown["at"],
+                     "question": "Open on Sundays?", "choices": None, "by": "bot:example/worker", "at": taken["at"]}
+    assert taken["at"] >= taken["asked_at"] and "taken_back" not in site.read("channel")
 
 
 def test_a_busy_task_records_nothing_and_the_same_press_works_afterwards(site):

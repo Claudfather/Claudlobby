@@ -199,6 +199,24 @@ def test_every_read_of_a_question_has_its_choices_and_what_the_answer_took(estat
     assert room[asked.id]["asked_at"] == asked.read().asked_at
 
 
+def test_a_room_keeps_a_question_that_was_taken_back_with_its_choices(estate, monkeypatch):  # noqa: F811
+    asked, answered = Asked(*estate, choices=OFFERED), Asked(*estate)
+    assert _room(asked)["taken_back"] == []
+    asked.withdraw(asked.worker)
+    answered.answer("Yes, until noon.")
+    room = _room(asked)
+    (taken,), (given,) = room["taken_back"], room["answers"]
+    assert (taken["question_id"], taken["choices"], taken["by"], taken["question"]) == (
+        asked.id, SHOWN, "bot:example/worker", "Open on Sundays?")
+    assert "answer" not in taken and given["question_id"] == answered.id and "by" not in given
+    assert taken["asked_at"] == asked.read().asked_at and taken["at"] == asked.read().end.at
+    # The window is for both together: the newest ends, whatever they were.
+    monkeypatch.setattr(question_reads, "SHOWN", 1)
+    room = _room(asked)
+    assert room["answers_window"] == {"limit": 1, "truncated": True, "unread": False}
+    assert [row["question_id"] for row in (*room["answers"], *room["taken_back"])] == [answered.id]
+
+
 # --- the command ---------------------------------------------------------------------------------------------
 
 @pytest.fixture
