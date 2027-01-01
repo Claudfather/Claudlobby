@@ -4,6 +4,9 @@
 keepalive-all.sh can see without starting Python that nothing is to do, or that the bot is not running. The file is a
 hint and proves nothing: whoever acts on one reads the question and its answer from the record. It never holds an
 answer's words.
+
+A note beside them that isn't named by a question, ``left_`` and the number of a change, says that this lead is still to be told
+of a bot that left its team (``bot_left.tell_lead``).
 """
 
 from __future__ import annotations
@@ -53,18 +56,20 @@ def note(root, fleet, question_id, bot, *, new=False) -> bool:
     return True
 
 
-def forget(root, fleet, question_id) -> None:
+def forget(root, fleet, question_id) -> bool:
+    """Take the note away. Whether this call did."""
     try:
         (_folder(root, fleet) / question_id).unlink()
     except OSError:
-        pass
+        return False
+    return True
 
 
-def waiting(root, fleet) -> tuple[tuple[str, str], ...]:
-    """(question ID, the name in its file) for every note, oldest first."""
+def waiting(root, fleet, names=ID_PATTERNS["event"]) -> tuple[tuple[str, str], ...]:
+    """(question ID, the name in its file) for every note, oldest first. ``names`` is the pattern of the notes looked for."""
     found = []
     try:
-        paths = [path for path in _folder(root, fleet).iterdir() if re.fullmatch(ID_PATTERNS["event"], path.name)]
+        paths = [path for path in _folder(root, fleet).iterdir() if re.fullmatch(names, path.name)]
     except OSError:
         return ()
     for path in paths:

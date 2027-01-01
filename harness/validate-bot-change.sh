@@ -202,6 +202,8 @@ val_initialize_plane "$ROOT"
 # they bind to the exact source tree; only the admission guard is a private,
 # writable file for this fixture's override.
 mkdir "$ROOT/lib"
+# The startup and pane workers live beside the runtime scripts in the package.
+ln -s "$VAL_REPO/claudlobby/standalone" "$ROOT/standalone"
 for _val_script in "$LIB_DIR"/*; do
     [ "${_val_script##*/}" = runtime-admission.sh ] && continue
     ln -s "$_val_script" "$ROOT/lib/${_val_script##*/}"

@@ -251,11 +251,11 @@ bot_tmux "$TMUX_SOCKET" kill-session -t "$TMUX_SESSION" 2>/dev/null || true
 
 # Two starts cut off in a row page once (start_cut_off, emit_failure_alert): here, before Claude Code starts,
 # because this start can be cut off too. data/.start-cut-off holds the count, or "paged", and goes with the mark.
-# It begins anew when somebody ordered this start, since that order ended the one before it. While systemd retries
-# a failed start nothing is raised: the pulse names that (crash_loop).
+# It begins anew when somebody ordered this start, the bot itself included, since that order ended the one before
+# it. While systemd retries a failed start nothing is raised: the pulse names that (crash_loop).
 _cut_count="$BOT_DIR/data/.start-cut-off"
 case "$_cut_off:$_start_cause" in
-    :* | *:operator | *:rolling | *:weekly | *:update) rm -f "$_cut_count" 2>/dev/null || true ;;
+    :* | *:operator | *:self | *:rolling | *:weekly | *:update) rm -f "$_cut_count" 2>/dev/null || true ;;
     *)
         _cuts=""
         if [ -f "$_cut_count" ]; then IFS= read -r _cuts <"$_cut_count" || true; fi

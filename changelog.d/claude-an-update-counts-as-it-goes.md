@@ -1,0 +1,5 @@
+### Fixed — the line that shows an update counts up while it stops and starts things
+
+At a terminal, `apply` and `continue` show in one line what the update does. That line often said "The update could not be looked at just now" just when units went down or came up, because a look was thrown away as soon as the update had written to its record meanwhile. Now it counts, as long as the same update, attempt and process is at work. An update that ended is judged as before. `host update status --progress` and the website's view of an update gain the same.
+
+With `config apply` and `claudlobby update`, which check their prepared files again, the line says "Checking everything once more before anything stops." until the first stop begins, instead of "Stopping: 0 of 18 bots". `host update status --watch` no longer ends as if the update had failed when the record was written during three looks in a row. The line at the terminal leaves out bots that were down when the update began. With `--json`, `units` has `running_done`, `running_total` and `checking` for this.

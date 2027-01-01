@@ -1185,10 +1185,17 @@ def inspect(install, data, expected, python, runner, env, in_use=False):
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1
                     or stat.S_IMODE(info.st_mode) != 0o644 or info.st_size > 8192):
                 raise Refusal("existing_installation", next_step="inspect")
-        for name, module in (("claudlobby", "installation.py"), ("claudlobby-update", "git_update.py")):
+        for name in ("claudlobby", "claudlobby-update"):
             path = entries / name
             if path.exists() or path.is_symlink():
-                if plain_file(path, 1024 * 1024, 0o755) != ("#!" + str(python) + "\n").encode() + plain_file(source / "claudlobby" / module, 1024 * 1024, mode=None):
+                module = "claudlobby/git_update.py"
+                if name == "claudlobby":
+                    launchers = ("claudlobby/standalone/installation.py", "claudlobby/installation.py")
+                    tracked = git(runner, env, source, "ls-tree", "--name-only", expected["ref"], "--", *launchers).stdout.decode().splitlines()
+                    if len(tracked) != 1 or tracked[0] not in launchers:
+                        raise Refusal("source_mismatch", next_step="inspect")
+                    module = tracked[0]
+                if plain_file(path, 1024 * 1024, 0o755) != ("#!" + str(python) + "\n").encode() + plain_file(source / module, 1024 * 1024, mode=None):
                     raise Refusal("identity_changed", next_step="inspect")
             elif state["complete"]:
                 raise Refusal("identity_changed", next_step="inspect")
@@ -1544,6 +1551,8 @@ def closed_notes(data):
 # Files on the computer that an update doesn't take in unseen, by the sentence of update_entry.py that refuses it.
 CHANGED_FILES = {"account_changed": "The selected Claude account or its settings.json changed.",
                  "files_changed": "local files changed since publication."}
+# Where nobody can say what changed, a person has to look. An updater from before `needs_yes` leaves only these words.
+UNTOLD = "nobody can say"
 
 
 def closed_since(notes, update):
@@ -1556,10 +1565,12 @@ def closed_since(notes, update):
                key=lambda note: note["at"], default=None)
     if last is None or last.get("by_itself") is not True:
         return None
-    changed = next((why for why, words in CHANGED_FILES.items() if words in str(last.get("reason"))), None)
+    reason = str(last.get("reason"))
+    changed = next((why for why, words in CHANGED_FILES.items() if words in reason), "refused")
+    refused = "needs_yes" if last.get("needs_yes") is True or UNTOLD in reason else changed
     return {"request_id": last["request_id"], "target": last["target"], "at": last["at"],
             "kind": "addition" if last.get("addition") is True else "update",
-            "why": (changed or "refused") if last.get("refused") is True else "timed_out"}
+            "why": refused if last.get("refused") is True else "timed_out"}
 
 
 def launch(runner, env, python, found, *arguments, timeout=15):
@@ -2169,8 +2180,8 @@ host-install-v1.sh; never part of the leaf, which it names. LEAF is sha256 of
 linux-system-v1.sh; CONTRACT fingerprints what the card leaves that this revision
 relies on; SUFFICIENT maps each earlier leaf, newest first, to (its CONTRACT, why
 the change to the next newer leaf is optional). A changed CONTRACT empties it."""
-LEAF = "a4f5b2d14ed850fb2ca9c1f6c32161b730da26ba4997c32bf5cff19e28097026"
-CONTRACT = "402211bb29b8f5068a49955fb7d3139bca0a01d2b55d2b09375b46517f56f65c"
+LEAF = "847009cedd84dd46cfd7f8fa9e7b881cafaa1e05747a3dd803a67346a4aadcac"
+CONTRACT = "77ab04377e3234a6460f3814cb2d94af3dd86e3934b8279e9914f1539e279cad"
 SUFFICIENT = {}
 # END LINUX SYSTEM LEDGER
 '''

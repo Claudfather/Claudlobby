@@ -1,0 +1,8 @@
+{
+  "Linux-False-True": {"status": 0, "stdout": "enabled\n", "argv": [["systemctl", "--user", "daemon-reload"], ["systemctl", "--user", "enable", "com.claudlobby.update.restart.0123456789abcdef.service"]], "file_present": true},
+  "Linux-False-False": {"status": 0, "stdout": "removed\n", "argv": [["systemctl", "--user", "disable", "--now", "com.claudlobby.update.restart.0123456789abcdef.service"], ["systemctl", "--user", "daemon-reload"]], "file_present": false},
+  "Darwin-False-True": {"status": 0, "stdout": "enabled\n", "argv": [["launchctl", "manageruid"], ["launchctl", "managername"], ["launchctl", "manageruid"], ["launchctl", "managername"], ["launchctl", "list"], ["launchctl", "bootstrap", "gui/501", "{root}/com.claudlobby.update.restart.0123456789abcdef.plist"]], "file_present": true},
+  "Darwin-False-False": {"status": 0, "stdout": "removed\n", "argv": [["launchctl", "manageruid"], ["launchctl", "managername"], ["launchctl", "manageruid"], ["launchctl", "managername"], ["launchctl", "list"]], "file_present": false},
+  "Darwin-True-True": {"status": 0, "stdout": "enabled\n", "argv": [["launchctl", "manageruid"], ["launchctl", "managername"], ["launchctl", "manageruid"], ["launchctl", "managername"], ["launchctl", "list"]], "file_present": true},
+  "Darwin-True-False": {"status": 0, "stdout": "removed\n", "argv": [["launchctl", "manageruid"], ["launchctl", "managername"], ["launchctl", "manageruid"], ["launchctl", "managername"], ["launchctl", "list"], ["launchctl", "bootout", "gui/501/com.claudlobby.update.restart.0123456789abcdef"]], "file_present": false}
+}

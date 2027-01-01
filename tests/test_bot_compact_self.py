@@ -123,7 +123,7 @@ def test_carry_on_for_another_bot_is_refused_in_plain_words(worker, monkeypatch)
     _as(monkeypatch, worker, "manager")
     refused = worker.call("bot", "compact", "worker", "--carry-on", expected=4, use_root=False)
     assert "--carry-on" in refused["error"]["message"] and "own compaction" in refused["error"]["message"]
-    assert "svc_bot_control_exact" not in worker.native.calls
+    assert "pane_control" not in worker.native.calls
     assert _record(worker) is None and worker.rows == []
 
 
@@ -229,7 +229,7 @@ def test_a_worker_naming_another_bot_is_still_refused(worker):
     for extra in ((), ("--request-id", RID1)):
         refused = worker.call("bot", "compact", "manager", *extra, expected=4, use_root=False)
         assert refused["error"]["code"] == "conflict"
-    assert "svc_bot_control_exact" not in worker.native.calls
+    assert "pane_control" not in worker.native.calls
     assert _record(worker) is None and _record(worker, "manager") is None and worker.rows == []
 
 
@@ -237,16 +237,16 @@ def test_a_managers_call_on_its_worker_still_types_and_on_itself_records(worker,
     _as(monkeypatch, worker, "manager")
     submitted = worker.call("bot", "compact", "worker", use_root=False)["data"]
     assert (submitted["outcome"], submitted["native_outcome"]) == ("submitted", "submitted")
-    assert worker.native.calls.count("svc_bot_control_exact") == 1
+    assert worker.native.calls.count("pane_control") == 1
     assert _record(worker) is None and worker.rows == []
     refused = worker.call("bot", "compact", "worker", "--cancel", "--request-id", RID1, expected=4,
                           use_root=False)
     assert "own compaction" in refused["error"]["message"]
-    assert worker.native.calls.count("svc_bot_control_exact") == 1
+    assert worker.native.calls.count("pane_control") == 1
 
     own = worker.call("bot", "compact", "manager", "--request-id", RID2, use_root=False)["data"]
     assert own["outcome"] == "requested" and _record(worker, "manager")["by"] == "bot:example/manager"
-    assert worker.native.calls.count("svc_bot_control_exact") == 1
+    assert worker.native.calls.count("pane_control") == 1
 
 
 def test_the_request_file_is_created_only_where_none_is_pending(tmp_path):  # noqa: F811

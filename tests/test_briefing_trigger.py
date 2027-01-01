@@ -50,9 +50,7 @@ pane_capture() {
     if [ -e "${PANE_ONCE:-}" ]; then shown=$(cat "$PANE_ONCE"); rm "$PANE_ONCE"; fi
     case "$shown" in unreadable) return 1 ;; blank) ;; *) printf '%s' "$shown" ;; esac
 }
-pane_is_held() { [ "$1" = held ]; }
-pane_box_end_held() { return 1; }
-pane_is_menu() { [ "$1" = menu ]; }
+pane_input_state() { printf '%s' "$1"; }
 # $SLEEPS_CAPTURE: the retry loop's sleeps are written down instead of slept.
 if [ -n "${SLEEPS_CAPTURE:-}" ]; then sleep() { printf '%s\\n' "$1" >> "$SLEEPS_CAPTURE"; }; fi
 emit_fleet_event() { printf '%s\\n' "$1" >> "$EVENTS_CAPTURE"; }
@@ -83,8 +81,8 @@ def _run(
     # Extracting only the wrapper would turn every capability check into an
     # unbound-variable failure before the briefing control flow runs.
     source = LIB_COMMON.read_text()
-    real = []
-    for name in ("_session_plugin_paths", "_session_command_resolve", "session_command_status"):
+    real = [f'_LIB_COMMON_DIR="{LIB_COMMON.parent}"\n']
+    for name in ("_session_command_resolve", "session_command_status"):
         function = re.search(rf"^{name}\(\) \{{.*?^\}}\n", source, re.S | re.M)
         assert function is not None, f"missing shared capability helper: {name}"
         real.append(function.group(0))

@@ -4,7 +4,7 @@ import pytest
 
 from claudlobby.context import load_context, resolve_context, resolve_paths
 from claudlobby.paths import Paths
-from claudlobby.resources import PackageResources
+from claudlobby.standalone.resources import PackageResources
 
 
 @pytest.fixture

@@ -18,7 +18,7 @@ import stat
 import sys
 import tempfile
 
-from .installation import mount_destination
+from .standalone.installation import mount_destination
 from .runtime_versions import CONFIG_PLAN_VERSION
 
 # Pin each ancestor without requiring permission to list it.
@@ -34,11 +34,12 @@ class PlanError(ValueError):
 
 
 class ConfigInputChanged(PlanError):
-    """An observed input or publication destination differs from its frozen state; ``path`` names it."""
+    """An observed input or publication destination differs from its frozen state; ``path`` names it. ``needs_yes``: a
+    person can take it as it is, at a terminal."""
 
-    def __init__(self, message, path=None):
+    def __init__(self, message, path=None, needs_yes=False):
         super().__init__(message)
-        self.path = path
+        self.path, self.needs_yes = path, needs_yes
 
 
 class LevelUnopened(PlanError):
@@ -181,6 +182,12 @@ def same_input(one: dict | None, other: dict | None) -> bool:
     return told(one) == told(other)
 
 
+def authored(effects: dict) -> set[str]:
+    """The settings files that a publication writes: the one a person changed with a reviewed edit, and each that the
+    update itself rewrites (``connector_conversion``). They stay the person's, so no update owns or removes them."""
+    return {*filter(None, [effects.get("authored_edit")]), *effects.get("rewritten", ())}
+
+
 @dataclass(frozen=True)
 class ConfigChange:
     target: str
@@ -228,13 +235,15 @@ class _FrozenConfiguration:
             # The disk state is a freshness witness, never the source of these bytes.
             # Only the declarations of this verified publication may use retained blobs.
             sources = self.effects["fleet_sources"]
+            linked = recorded["state"]["node"]["kind"] == "symlink"
             if (self.effects["published_review"]["settings"]["declarations"] != _digest(_json(sources))
                     or not any(item in pair.values() for pair in sources.values())
-                    or recorded["state"]["resolved"] != str(path)
+                    or not linked and recorded["state"]["resolved"] != str(path)
+                    or linked and (node["kind"] not in {"absent", "file"} or node.get("sha256") != digest)
                     or "authored_edit" in self.effects or any(row.target == str(path) for row in self.changes)):
                 raise PlanError("unbound or writable published declaration")
             return path, None if digest is None and not required else self.blob(digest)
-        if isinstance(self, RenderedConfiguration) and self.effects.get("authored_edit") == str(path):
+        if isinstance(self, RenderedConfiguration) and str(path) in authored(self.effects):
             change = next((change for change in self.changes if change.target == str(path)), None)
             if (change is None or change.before != recorded["state"]
                     or node["kind"] != "file" or change.after.get("sha256") != digest):
@@ -347,6 +356,7 @@ class ConfigPlanBuilder:
         self.asset_links: dict[str, set[str]] = {}
         self.changes: dict[str, ConfigChange] = {}
         self.contents: dict[str, bytes] = {}
+        self.account_settings: str | None = None  # `config_evidence.account_digest`, once the teams are rendered
 
     def input(self, path: Path, *, follow_links: bool = True,
               capture: _AssetCapture | None = None) -> None:
@@ -401,6 +411,13 @@ class ConfigPlanBuilder:
     def published_input(self, path: Path, text: str | None) -> tuple[bytes | None, str | None]:
         """Keep a published source separate from the observation of any pending edit."""
         state = self.inputs[str(path)]["state"]
+        if state["node"]["kind"] == "symlink":
+            # Never substitute published bytes across a linked edit. The retained observation
+            # covers the link, resolution and content for every later freshness check.
+            data, digest = self.input_snapshot(path)
+            if data != (None if text is None else text.encode()):
+                raise ConfigInputChanged("linked declaration differs from its publication", str(path))
+            return data, digest
         if state["resolved"] != str(path) or state["node"]["kind"] not in {"file", "absent"}:
             raise PlanError("published declaration path changed")
         if text is None:

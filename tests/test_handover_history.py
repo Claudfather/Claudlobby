@@ -2,10 +2,7 @@
 
 from dataclasses import replace
 from datetime import timezone
-import os
-from pathlib import Path
 import re
-import subprocess
 import textwrap
 from uuid import uuid4
 
@@ -20,6 +17,7 @@ from claudlobby.message_payload import MessageBody
 from claudlobby.message_transport import TransportOutcome
 from claudlobby.plane.registries import cap_for
 from claudlobby.report_payload import ReportPayload
+from claudlobby.standalone.pane_state import held_delivery
 from claudlobby.task_match import words_in
 from claudlobby.task_queries import list_tasks, show_assignment
 from tests.test_delivery_when_idle import Handover
@@ -273,12 +271,7 @@ def _box(wire):
 
 
 def _held(wire, message_id):
-    library = Path(deliveries.__file__).parent / "_runtime_scripts/lib-common.sh"
-    asks = '. "$1"; set +e; trap - ERR; held_delivery_match "$2" "$3" empty'
-    return subprocess.run(
-        ["bash", "-c", asks, "_", str(library), _box(f"{wire}\n⟦plane:{message_id}⟧"), message_id],
-        env={"PATH": os.environ["PATH"], "HOME": os.environ["HOME"]}, capture_output=True, text=True,
-        encoding="utf-8", timeout=60).stdout
+    return held_delivery(_box(f"{wire}\n⟦plane:{message_id}⟧"), message_id, "empty")[0]
 
 
 @pytest.mark.parametrize("mark, as_it_was", [

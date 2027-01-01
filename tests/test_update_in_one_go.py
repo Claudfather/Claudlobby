@@ -1,6 +1,6 @@
 """An update stops and restores a computer's timers, and the services that they start, in one go on Linux.
 
-The real supervisor.sh runs here, against a stand-in for systemd's user manager. It keeps what decides the outcome: a
+The Python supervisor runs here against a stand-in for systemd's user manager. It keeps what decides the outcome: a
 file in the units folder hides a runtime mask, a definition counts once the manager has loaded it, every mask and
 unmask loads all definitions again, a waiting timer that is masked by then has failed, a masked unit doesn't start, and
 a held timer's one elapse runs its service's loaded ExecCondition=. A joint call can be cut off or fail before it did
@@ -8,12 +8,9 @@ anything, half way, or after all of it.
 """
 import base64
 from copy import deepcopy
-from dataclasses import replace
 import hashlib
 import json
 import os
-from pathlib import Path
-import shutil
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -22,11 +19,12 @@ import pytest
 
 from claudlobby import update_services as services
 from claudlobby.git_update import UpdateError, stops_begun
-from claudlobby.supervision_inventory import Adapter
-from claudlobby.supervision_runtime import RuntimeEvidenceError
+from claudlobby.standalone import supervisor, supervisor_caller
+from claudlobby.standalone.supervision_inventory import Adapter
+from claudlobby.standalone.supervision_runtime import RuntimeEvidenceError
+from claudlobby.standalone.supervisor import Quiet, SupervisorRefused
+from claudlobby.standalone.supervisor_systemd import Systemd
 from tests.package_fixtures import source_package
-
-NATIVE = Path(__file__).resolve().parents[1] / "claudlobby" / "_runtime_scripts"
 
 SYSTEMCTL = r"""#!{python} -IS
 import json, os, sys
@@ -124,15 +122,6 @@ else:
 sys.exit(code)
 """
 
-#: Nothing here runs in one of the units, except in those that $MANAGER/hosts names.
-CALLER = """import os, sys
-hosts = open(os.environ["MANAGER"] + "/hosts").read().split()
-if sys.argv[1] == "each":
-    print("\\n".join("1" if name.rsplit("/", 1)[-1] in hosts else "0" for name in sys.argv[4::2]))
-    sys.exit(0)
-sys.exit(1 if sys.argv[3].rsplit("/", 1)[-1] in hosts else 0)
-"""
-
 TIMERS = ("a.timer", "b.timer")
 JOBS = ("a.service", "b.service")
 NEW_TIMERS, NEW_JOBS = ("n.timer", "o.timer"), ("n.service", "o.service")
@@ -143,21 +132,30 @@ class CutOff(BaseException):
     """The update's own process ends here."""
 
 
-class Native(Adapter):
-    """The real adapter, which notes its calls, and ends the update before or after one of them."""
+def _tracked(method):
+    def call(self, *args, **options):
+        name = method.__name__
+        self.asked.append(name)
+        if self.cut == ("before", name):
+            raise CutOff
+        answer = method(self, *args, **options)
+        if self.cut == ("after", name):
+            raise CutOff
+        return answer
+    return call
 
-    def __init__(self, package):
-        super().__init__(package)
+
+class Native(Adapter):
+    """Interrupt the real adapter just before or after a named manager operation."""
+
+    def __init__(self):
+        super().__init__(source_package())
         self.asked, self.cut = [], None
 
-    def call(self, function, *args, **options):
-        self.asked.append(function)
-        if self.cut == ("before", function):
-            raise CutOff
-        result = super().call(function, *args, **options)
-        if self.cut == ("after", function):
-            raise CutOff
-        return result
+    activation_pause_each = _tracked(Adapter.activation_pause_each)
+    activation_resume_each = _tracked(Adapter.activation_resume_each)
+    activation_resume = _tracked(Adapter.activation_resume)
+    reload_manager = _tracked(Adapter.reload_manager)
 
 
 class Computer:
@@ -167,30 +165,32 @@ class Computer:
         for folder in (self.units, self.generated):
             folder.mkdir(parents=True)
         self.runtime.mkdir(mode=0o700)
-        native, tools = tmp_path / "native", tmp_path / "tools"
-        native.mkdir()
+        tools = tmp_path / "tools"
         tools.mkdir()
-        for name in ("supervisor.sh", "bot-unit-owner.py"):
-            shutil.copy2(NATIVE / name, native / name)
-        (native / "supervisor-caller.py").write_text(CALLER)
-        for name, text in (("systemctl", SYSTEMCTL.replace("{python}", os.path.realpath(sys.executable))),
-                           ("uname", "#!/bin/sh\necho Linux\n")):
-            (tools / name).write_text(text)
-            (tools / name).chmod(0o755)
+        systemctl = tools / "systemctl"
+        systemctl.write_text(SYSTEMCTL.replace("{python}", os.path.realpath(sys.executable)))
+        systemctl.chmod(0o755)
+        monkeypatch.setattr(supervisor, "select", Systemd)
+        self.hosts = set()
+
+        def each(caller, checks, *, run=None):
+            return [int(name.rsplit("/", 1)[-1] in self.hosts) for name in checks[1::2]]
+
+        monkeypatch.setattr(supervisor_caller, "each", each)
         monkeypatch.setenv("PATH", f"{tools}:{os.environ['PATH']}")
         monkeypatch.setenv("MANAGER", str(self.base))
         monkeypatch.setenv("XDG_RUNTIME_DIR", str(self.runtime))
-        (self.base / "hosts").write_text("")
         for name in (*TIMERS, *JOBS, *NEW_TIMERS, *NEW_JOBS):
             text = "[Timer]\nOnCalendar=hourly\n" if name.endswith(".timer") else "[Service]\nExecStart=/bin/true\n"
             if name in (*TIMERS, *JOBS):
                 (self.units / name).write_text(text)
             (self.generated / name).write_text(text + "# new\n")
+            (self.generated / name).chmod(0o644)  # the mode approved in new_row, even under umask 077
         # The second job is at work when the update begins.
         self.state(loaded={}, runs=[], due=list(due), trouble={}, fails_at_stop=[], does_not_start=[], late=[], disabled=[],
                    active={**dict.fromkeys(TIMERS, "active"), **dict.fromkeys(JOBS, "inactive"), "b.service": "active"})
-        self.adapter = Native(replace(source_package(), native=native))
-        subprocess.run([tools / "systemctl", "--user", "daemon-reload"], check=True)
+        self.adapter = Native()
+        subprocess.run([systemctl, "--user", "daemon-reload"], check=True)
         monkeypatch.setattr(services, "current_git_declarations", lambda *_: [
             SimpleNamespace(source=self.generated / name, working_directory=tmp_path, environment=(),
                             service=name.replace(".timer", ".service") if name.endswith(".timer") else None)
@@ -312,16 +312,33 @@ def test_many_units_go_down_and_come_back_with_one_call_for_all_of_them(computer
     assert computer.calls("unmask", "start", "daemon-reload") == [
         ["daemon-reload"], ["unmask", *JOBS],                             # the services run only when a timer starts them
         ["daemon-reload"], ["unmask", *TIMERS], ["start", *TIMERS], ["daemon-reload"]]  # held, started, released
-    assert "svc_activation_resume" not in computer.adapter.asked, "no unit needed a turn of its own"
+    assert "activation_resume" not in computer.adapter.asked, "no unit needed a turn of its own"
+
+
+def test_a_unit_whose_published_file_was_missing_has_a_turn_of_its_own(computer):
+    """`config apply` stops it, puts the file back and starts it again. No joint call names it, going down or coming back."""
+    rows = [item["intent"] for item in computer.record["consumers"].values()]
+    rows[0]["puts_back"] = True
+    computer.has(rows, TIMERS, JOBS)
+    published = computer.generated / "a.timer"
+    content = published.read_bytes()
+    published.unlink()
+    computer.stop()
+    computer.stands_still()
+    assert computer.calls("mask") == [["mask", "a.timer"], ["mask", "b.timer"], ["mask", *JOBS]]
+    published.write_bytes(content)
+    computer.restore()
+    computer.is_back()
+    assert computer.calls("unmask") == [["unmask", *JOBS], ["unmask", "a.timer"], ["unmask", "b.timer"]]
 
 
 @pytest.mark.parametrize("which", [0, 1], ids=["timers", "services"])
 @pytest.mark.parametrize("cut, trouble", [
-    (("before", "svc_activation_pause_each"), {}),
-    (("after", "svc_activation_pause_each"), {"mask": "half"}),
-    (("after", "svc_activation_pause_each"), {"stop": "before"}),
-    (("after", "svc_activation_pause_each"), {"stop": "half"}),
-    (("after", "svc_activation_pause_each"), {}),
+    (("before", "activation_pause_each"), {}),
+    (("after", "activation_pause_each"), {"mask": "half"}),
+    (("after", "activation_pause_each"), {"stop": "before"}),
+    (("after", "activation_pause_each"), {"stop": "half"}),
+    (("after", "activation_pause_each"), {}),
 ], ids=["before", "some-masked", "masked-only", "some-stopped", "after"])
 def test_a_stop_that_was_cut_off_is_made_once_more_for_each_unit(computer, which, cut, trouble):
     if which:
@@ -359,11 +376,11 @@ def test_a_stop_counts_as_begun_before_the_first_file_moves(computer, monkeypatc
 
 @pytest.mark.parametrize("which", [0, 1], ids=["services", "timers"])
 @pytest.mark.parametrize("cut, trouble", [
-    (("before", "svc_activation_resume_each"), {}),
-    (("after", "svc_activation_resume_each"), {"unmask": "half"}),
-    (("after", "svc_activation_resume_each"), {"start": "before"}),
-    (("after", "svc_activation_resume_each"), {"start": "half"}),
-    (("after", "svc_activation_resume_each"), {}),
+    (("before", "activation_resume_each"), {}),
+    (("after", "activation_resume_each"), {"unmask": "half"}),
+    (("after", "activation_resume_each"), {"start": "before"}),
+    (("after", "activation_resume_each"), {"start": "half"}),
+    (("after", "activation_resume_each"), {}),
 ], ids=["before", "some-unmasked", "unmasked-only", "some-started", "after"])
 def test_a_start_that_was_cut_off_is_made_once_more_for_each_unit(computer, which, cut, trouble):
     computer.stop()
@@ -394,15 +411,16 @@ def test_one_unit_whose_record_changed_does_not_hold_up_the_others(computer):
 def test_a_release_that_was_cut_off_leaves_no_hold(computer, cut):
     computer.stop()
     services.restore_together(computer, list(JOBS), computer.adapter, SNAPSHOT)
-    call, reloads = computer.adapter.call, []
+    reload = computer.adapter.reload_manager
+    computer.adapter.asked.clear()
 
-    def second_reload(function, *args, **options):
-        reloads.extend([function] if function == "svc_activation_reload" else [])
-        computer.adapter.cut = (cut, function) if len(reloads) == 2 else None
-        return call(function, *args, **options)
-    computer.adapter.call = second_reload
+    def second_reload():
+        if "reload_manager" in computer.adapter.asked:
+            computer.adapter.cut = (cut, "reload_manager")
+        return reload()
+    computer.adapter.reload_manager = second_reload
     computer.cut_off(computer.restore)
-    del computer.adapter.call
+    del computer.adapter.reload_manager
     assert "active" in computer.state()["active"].values()
     computer.restore()
     computer.is_back()
@@ -410,9 +428,9 @@ def test_a_release_that_was_cut_off_leaves_no_hold(computer, cut):
 
 @pytest.mark.parametrize("cut, trouble", [
     (None, {}), (None, {"start": "before"}), (None, {"start": "half"}),
-    (("before", "svc_activation_resume_each"), {}),
-    (("after", "svc_activation_resume_each"), {"start": "half"}),
-    (("after", "svc_activation_resume_each"), {}),
+    (("before", "activation_resume_each"), {}),
+    (("after", "activation_resume_each"), {"start": "half"}),
+    (("after", "activation_resume_each"), {}),
 ], ids=["whole", "none-started", "some-started", "cut-before", "cut-between", "cut-after"])
 def test_new_timers_and_their_services_go_up_together(computer, monkeypatch, cut, trouble):
     proved = []
@@ -448,7 +466,7 @@ def new_units(computer, monkeypatch):
 
 def test_new_timers_that_a_restart_of_the_computer_started_are_taken_as_they_run(new_units):
     services.restore_together(new_units, list(NEW_JOBS), new_units.adapter, SNAPSHOT)
-    new_units.adapter.cut = ("before", "svc_activation_reload")
+    new_units.adapter.cut = ("before", "reload_manager")
     new_units.cut_off(new_units.restore)
     assert {new_units.record["consumers"][key]["restore"] for key in NEW_TIMERS} == {"files"}
     new_units.state(active=dict.fromkeys(NEW_TIMERS, "active"))
@@ -463,7 +481,7 @@ def test_a_new_timer_that_went_down_again_forgets_the_run_of_its_joint_start(new
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "share"))
     stamps = tmp_path / "share/systemd/timers"
     stamps.mkdir(parents=True)
-    new_units.adapter.cut = ("after", "svc_activation_resume_each")
+    new_units.adapter.cut = ("after", "activation_resume_each")
     new_units.cut_off(new_units.restore)
     for name in NEW_TIMERS:
         (stamps / f"stamp-{name}").touch()
@@ -565,7 +583,7 @@ def test_a_unit_that_does_not_start_keeps_its_own_words_and_holds_back_no_other(
 
 def test_nothing_stops_together_while_one_of_the_units_runs_this_update(computer):
     services.quiesce_together(computer, list(TIMERS), computer.adapter)
-    (computer.base / "hosts").write_text("b.service")
+    computer.hosts.add("b.service")
     computer.calls()
     assert services.quiesce_together(computer, list(JOBS), computer.adapter) == list(JOBS)
     assert not computer.calls("mask", "stop")
@@ -588,22 +606,34 @@ def test_a_definition_changed_since_the_update_was_prepared_stops_nothing(comput
 
 
 def test_a_look_at_many_units_answers_as_the_look_at_each(computer):
-    asks = [(function, str(computer.units / name), name) for name in (*TIMERS, *JOBS)
-            for function in ("svc_inventory_state", "svc_activation_snapshot", "svc_activation_quiet")]
-    answer = computer.adapter.call("svc_activation_look_each", *(word for ask in asks for word in ask))
-    singly = [computer.adapter.call(*ask) for ask in asks]
-    assert answer.stdout.splitlines() == [f"{one.returncode}\t{one.stdout.strip()}" for one in singly]
-    assert {one.returncode for one in singly} == {0, 3}, "both a quiet unit and one at work were looked at"
+    adapter = computer.adapter
+    asks = [(kind, str(computer.units / name), name) for name in (*TIMERS, *JOBS)
+            for kind in ("state", "snapshot", "quiet")]
+    answers = adapter.observe_units(asks)
+    assert computer.calls("show") == [["show", *(name for _, _, name in asks)]]
+
+    def single(kind, file, name):
+        if kind == "state":
+            return adapter.unit_state(file, name)
+        if kind == "snapshot":
+            return adapter.activation_snapshot(file, name)
+        try:
+            return adapter.observe_quiet(file, name, "", 0)
+        except SupervisorRefused:
+            return None
+
+    assert answers == tuple(single(*ask) for ask in asks)
+    assert None in answers and Quiet.NO_GROUP in answers, "both a quiet unit and one at work were looked at"
 
 
-@pytest.mark.parametrize("words", [
-    ("svc_activation_look_each", "svc_activation_stop", "/units/a.timer", "a.timer"),
-    ("svc_activation_look_each", "svc_inventory_state", "/units/a.timer", "--all"),
-    ("svc_activation_pause_each", "1", "/units/a.timer", "b.timer"),
-    ("svc_activation_pause_each", "1", "/units/a.timer"),
-    ("svc_activation_resume_each", "/units/a.timer", "a.timer", "enabled loaded active"),  # not in its place
+@pytest.mark.parametrize("method, args", [
+    ("observe_units", ([("stop", "/units/a.timer", "a.timer")],)),
+    ("observe_units", ([("state", "/units/a.timer", "--all")],)),
+    ("activation_pause_each", ("1", [("/units/a.timer", "b.timer")])),
+    ("activation_pause_each", ("1", [("/units/a.timer",)])),
+    ("activation_resume_each", ([("/units/a.timer", "a.timer", "enabled loaded active")],)),  # not in its place
 ], ids=["another-call", "an-option", "another-file", "half-a-pair", "no-file"])
-def test_a_joint_call_refuses_what_it_does_not_take_before_it_asks_systemd(computer, words):
-    result = computer.adapter.call(*words)
-    assert (result.returncode, result.stdout) == (3, "")
+def test_a_joint_call_refuses_what_it_does_not_take_before_it_asks_systemd(computer, method, args):
+    with pytest.raises(SupervisorRefused):
+        getattr(computer.adapter, method)(*args)
     assert not (computer.base / "calls").read_text()

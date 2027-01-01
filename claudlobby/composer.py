@@ -39,8 +39,8 @@ from .boot import BootPolicy, bot_conf_lines, resolve_boot_policy
 from .bot_left import left_rules
 from .context import native_environment
 from .git_projects import commit_identity, commit_title
-from .installation import _SWAP_WAIT_S
-from .resources import selected_cli
+from .standalone.installation import _SWAP_WAIT_S
+from .standalone.resources import selected_cli
 from .config import (
     GITHUB_APP_ENV_VARS,
     _has_telegram_channel,
@@ -594,7 +594,7 @@ def _startup_prompt_line(prompt: str) -> str:
     """The bot.conf line that gives a bot its start prompt, word for word.
 
     The prompt is typed into the session as one line, so line breaks and other control characters become a space.
-    Escaped for double quotes; ``selfstart-snapshot.sh`` undoes that when it reads the line back.
+    Escaped for double quotes.
     """
     text = re.sub(r"\s*[\x00-\x1f\x7f-\x9f\u2028\u2029]\s*", " ", prompt).strip()
     return 'STARTUP_PROMPT="' + re.sub(r'([\\"$`])', r"\\\1", text) + '"'
@@ -1647,7 +1647,7 @@ def _scheduler_tool_path(paths: Paths | None = None) -> str:
     installation = paths.package.installation if paths is not None else None
     managed = None
     if installation is not None:
-        from .installation import managed_browser_environment
+        from .standalone.installation import managed_browser_environment
         managed = managed_browser_environment(installation)
     home = Path(managed["HOME"]) if managed is not None else Path.home()
     cli = selected_cli(installation=installation) if installation is not None else selected_cli()

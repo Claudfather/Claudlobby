@@ -5,7 +5,7 @@
 # load but does not explain it: we know the verify loop exits clean on the first
 # tick where pane_holds_unsubmitted returns false, and we do NOT know why the
 # predicate returned false. Three candidates, none eliminated: render lag at
-# tick 1, the _PANE_MIN_VISIBLE_MATCH floor, chrome the NBSP stripper misses.
+# tick 1, the visible match length floor, chrome the NBSP stripper misses.
 #
 # These tests pin two things. First, that the trace records enough per tick to
 # TELL THOSE THREE APART. Second, and load-bearing given the hazard that
@@ -50,12 +50,14 @@ bot_tmux() {
         display-message) case "${*: -1}" in '#{pane_in_mode}') echo 0 ;; *) echo "0 0" ;; esac ;;
         send-keys) shift 3; printf '%s\n' "$*" >> "$SENT_LOG" ;;
         capture-pane)
-            local remaining fixture caller="${FUNCNAME[1]:-}"
-            [ "$caller" = pane_capture ] && caller="${FUNCNAME[2]:-}"
+            local remaining fixture
+            # Readiness reads plain text. The final check before typing asks for
+            # attributes first and can then fall back to the same plain frame.
+            if [ "${*: -1}" = -e ] && [ ! -s "$SENT_LOG" ]; then : > "$TMPD/preflight"; fi
             # The pre-write look observes the last readiness frame. Future
             # frames describe the authored payload after send-keys, not input
             # that existed before it. Keep this snapshot across subshells.
-            if [ "$caller" = _pane_send_verified_locked ] &&
+            if [ -e "$TMPD/preflight" ] &&
                 [ ! -s "$SENT_LOG" ] && [ -s "$TMPD/last-ready" ]; then
                 fixture=$(cat "$TMPD/last-ready")
                 cat "$fixture"; return 0
@@ -71,8 +73,19 @@ bot_tmux() {
     esac
 }
 
+# The Python writer runs the same fake tmux in a child process.
+export SENT_LOG TMPD PANE_SCRIPT
+_TMUX_BIN="$TMPD/tmux"
+{
+    echo '#!/bin/bash'
+    declare -f bot_tmux
+    echo '[ "$1" = -L ] || exit 2'
+    echo 'shift; bot_tmux "$@"'
+} > "$_TMUX_BIN"
+chmod 700 "$_TMUX_BIN"
+
 echo "== trace is off by default =="
-rm -f "$TMPD/last-ready"; : > "$SENT_LOG"; printf '%s\n' "$FIXTURES/input-placeholder-hint.txt" "$TYPED" "$FIXTURES/input-clean-submit.txt" > "$PANE_SCRIPT"
+rm -f "$TMPD/last-ready" "$TMPD/preflight"; : > "$SENT_LOG"; printf '%s\n' "$FIXTURES/input-placeholder-hint.txt" "$TYPED" "$FIXTURES/input-clean-submit.txt" > "$PANE_SCRIPT"
 unset PANE_VERIFY_TRACE
 pane_send_verified sock sess "hello world payload" >/dev/null 2>&1 || true
 assert_eq "nothing is written when the knob is unset" "0" "$(find "$TMPD" -name 'tick-*.pane' | wc -l | tr -d ' ')"
@@ -82,10 +95,10 @@ echo "== decisions are identical with the trace on =="
 # retry: text, Enter and the retry Enter, the trace on or off. Two Enters in
 # all: the bound is not under test here, only that the trace changes nothing.
 export PANE_SEND_ENTER_TRIES=2
-rm -f "$TMPD/last-ready"; : > "$SENT_LOG"; printf '%s\n' "$FIXTURES/input-placeholder-hint.txt" "$FIXTURES/input-stuck-literal.txt" > "$PANE_SCRIPT"
+rm -f "$TMPD/last-ready" "$TMPD/preflight"; : > "$SENT_LOG"; printf '%s\n' "$FIXTURES/input-placeholder-hint.txt" "$FIXTURES/input-stuck-literal.txt" > "$PANE_SCRIPT"
 pane_send_verified sock sess "/claudna:session resume --auto" >/dev/null 2>&1 || true
 sends_off=$(wc -l < "$SENT_LOG" | tr -d ' ')
-rm -f "$TMPD/last-ready"; : > "$SENT_LOG"; printf '%s\n' "$FIXTURES/input-placeholder-hint.txt" "$FIXTURES/input-stuck-literal.txt" > "$PANE_SCRIPT"
+rm -f "$TMPD/last-ready" "$TMPD/preflight"; : > "$SENT_LOG"; printf '%s\n' "$FIXTURES/input-placeholder-hint.txt" "$FIXTURES/input-stuck-literal.txt" > "$PANE_SCRIPT"
 export PANE_VERIFY_TRACE="$TMPD/trace1.jsonl"
 pane_send_verified sock sess "/claudna:session resume --auto" >/dev/null 2>&1 || true
 sends_on=$(wc -l < "$SENT_LOG" | tr -d ' ')
@@ -94,7 +107,7 @@ assert_eq "the same keystrokes are sent with the trace on as off" "$sends_off" "
 unset PANE_VERIFY_TRACE PANE_SEND_ENTER_TRIES
 
 # Capture the raw tick under the same send conditions.
-rm -f "$TMPD/last-ready"; : > "$SENT_LOG"; printf '%s\n' "$FIXTURES/input-placeholder-hint.txt" "$TYPED" "$FIXTURES/input-clean-submit.txt" > "$PANE_SCRIPT"
+rm -f "$TMPD/last-ready" "$TMPD/preflight"; : > "$SENT_LOG"; printf '%s\n' "$FIXTURES/input-placeholder-hint.txt" "$TYPED" "$FIXTURES/input-clean-submit.txt" > "$PANE_SCRIPT"
 TRACE_DIR="$TMPD/trace2"; export PANE_VERIFY_TRACE="$TRACE_DIR"
 pane_send_verified sock sess "hello world payload" >/dev/null 2>&1 || true
 unset PANE_VERIFY_TRACE
@@ -121,7 +134,7 @@ echo "== each candidate classifies distinctly =="
 printf 'starting up\nno box yet\n' > "$TMPD/predraw.txt"
 assert_eq "a pane with no input box classifies no-region" "no-region" \
     "$(_pane_trace_candidate "$(cat "$TMPD/predraw.txt")" "hello world payload")"
-# below-floor: a box holding fewer than _PANE_MIN_VISIBLE_MATCH chars of payload
+# below-floor: a box holding fewer than 12 characters of payload
 printf '%s\n' "> hel" > "$TMPD/short.txt"
 assert_eq "a box below the 12-char floor classifies below-floor" "below-floor" \
     "$(_pane_trace_candidate "$(cat "$TMPD/short.txt")" "hello world payload")"
@@ -139,21 +152,27 @@ printf '%s\n' "> hello world payload" > "$TMPD/held.txt"
 assert_eq "a box holding the payload classifies held" "held" \
     "$(_pane_trace_candidate "$(cat "$TMPD/held.txt")" "hello world payload")"
 
-echo "== the trace never disagrees with the predicate it is explaining =="
-# The whole instrument is worthless if its reconstruction drifts from the real
-# decision. Assert agreement across every real pane fixture in the corpus.
+echo "== pending payloads across the captured panes =="
+# Both callers now share one reader. Use the original fixture outcomes as
+# the control. A collapsed paste hides the text, so any probe matches it.
 mismatch=0; checked=0
 for fx in "$FIXTURES"/*.txt; do
     pane=$(cat "$fx")
     for payload in "hello world payload" "/claudna:session resume --auto" "short"; do
         checked=$((checked + 1))
-        if pane_holds_unsubmitted "$pane" "$payload"; then real=held; else real=not-held; fi
-        cand=$(_pane_trace_candidate "$pane" "$payload")
-        [ "$cand" = "held" ] && derived=held || derived=not-held
-        [ "$derived" = "$real" ] || { mismatch=$((mismatch + 1)); echo "    drift on $(basename "$fx") / '$payload': real=$real derived=$cand"; }
+        case "${fx##*/}:$payload" in
+            input-stuck-collapsed-paste.txt:*|'input-stuck-literal.txt:/claudna:session resume --auto') want=0 ;;
+            *) want=1 ;;
+        esac
+        rc=0
+        pane_holds_unsubmitted "$pane" "$payload" || rc=$?
+        if [ "$rc" -ne "$want" ]; then
+            mismatch=$((mismatch + 1))
+            echo "    ${fx##*/} / $payload: expected rc=$want, got $rc"
+        fi
     done
 done
-assert_eq "trace verdict agrees with pane_holds_unsubmitted on all $checked pane/payload pairs" "0" "$mismatch"
+assert_eq "pending verdict matches the control on all $checked pane/payload pairs" "0" "$mismatch"
 # A box taller than the pane has no prompt line in view (#2669): its payload's
 # end right above the rule is held, as pane_holds_unsubmitted reads it.
 printf '%s\n' "  line two of a tall payload" "  TALL2669 END" "$(printf '\342\224\200%.0s' 1 2 3 4 5 6 7 8)" "  footer" > "$TMPD/tall.txt"

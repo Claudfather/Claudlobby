@@ -28,19 +28,16 @@ from tests.test_task_write_cli import active  # noqa: F401 — shared private ac
 
 REPO = Path(__file__).resolve().parents[1]
 SCREENS = REPO / "tests/fixtures/pane-states"
-CAPTURE = 'pane=$(pane_capture "$2" "=$3:" 2>/dev/null)'
-
 # A box whose first row is blank, and one that has outgrown the screen: neither its prompt line nor its rule is in view.
 BLANK_FIRST_ROW = _frame("", "a second row of text")
 OUTGROWN = "\n".join(f"  row {number} of a long text" for number in range(12)) + "\n"
 
 
 def _on_a_screen(frame, *, readable=True):
-    """The look's real script, with only the capture replaced by a made-up or recorded screen."""
-    def runner(command, *, env, **_):
-        script = command[4].replace(CAPTURE, "pane=$FRAME" if readable else "pane=$(false)")
-        assert script != command[4]
-        return subprocess.run([*command[:4], script, *command[5:]], env={**env, "FRAME": frame}, capture_output=True)
+    """Return a frame at the tmux boundary. Exercise the real reader."""
+    def runner(command, **_):
+        assert command[3] == "capture-pane"
+        return subprocess.CompletedProcess(command, 0 if readable else 1, frame.encode(), b"")
     return runner
 
 
@@ -118,6 +115,14 @@ def timer(active, monkeypatch, capsys):  # noqa: F811
     monkeypatch.setattr(task_recheck, "recheck", lambda *a, **k: recheck(*a, **{**k, "max_age_h": 0}))
     run = SimpleNamespace(root=root, sent=[], looks=[])
 
+    after = message_transport.box_after_a_send
+
+    def observe(package, destination, bot_dir, **options):
+        run.looks.append(bot_dir)
+        return after(package, destination, bot_dir, **options)
+
+    monkeypatch.setattr(message_transport, "box_after_a_send", observe)
+
     def receipt(digest=WIRE):
         emit_batch(root, [{"event_type": "transmission", "emitter": "t", "fleet": "example", "payload": {
             "msg_id": run.sent[-1], "attempt_no": 1, "carrier": "tmux", "destination": "manager",
@@ -136,11 +141,10 @@ def timer(active, monkeypatch, capsys):  # noqa: F811
         look = _on_a_screen(screen, readable=readable)
 
         def pane(command, **options):
-            if "box-v1" not in command[4]:
-                return subprocess.CompletedProcess(command, 0, b"repair-v1\tnot-held\t0\t-\n", b"")
-            if run.sent:
-                run.looks.append(command[6:])
-            return look(command, **options)
+            if command[3] == "capture-pane":
+                return look(command, **options)
+            assert "repair" in command
+            return subprocess.CompletedProcess(command, 0, b"repair-v1\tnot-held\t0\t-\n", b"")
 
         monkeypatch.setattr(message_operations, "send_committed_native_attempt", send)
         monkeypatch.setattr(message_transport, "_run", pane)
@@ -181,7 +185,7 @@ def test_a_submitted_digest_without_a_receipt_ends_the_run_well(timer, screen, b
     assert (status, said.splitlines()) == (0, [
         "recheck: 1 task(s) named in one manager digest; it was submitted and has no receipt yet, the manager's input"
         f" box {box}; request {_request(timer.root, message)}, message {message}"])
-    assert len(timer.looks) == 1 and Path(timer.looks[0][-1], "bot.conf").is_file()
+    assert len(timer.looks) == 1 and (timer.looks[0] / "bot.conf").is_file()
 
 
 def test_a_held_box_that_has_outgrown_the_screen_fails_the_run(timer):

@@ -57,6 +57,11 @@ def case(tmp_path, monkeypatch):
     case.later, _ = _recorded_source(case, tmp_path)
     assert updater._fetch_prepared_target(case.installation, case.later) == case.later
     case.tree = tree
+    _stages_end_as_processes(monkeypatch)
+    return case
+
+
+def _stages_end_as_processes(monkeypatch):
     stage = updater._application_stage
 
     def as_its_own_process(store, name, **options):
@@ -71,7 +76,6 @@ def case(tmp_path, monkeypatch):
             raise updater.UpdateError(f"application stage {name} refused; continue the retained operation") from (
                 subprocess.CalledProcessError(1, ["python3"], stderr=f"{exc}\n"))
     monkeypatch.setattr(updater, "_application_stage", as_its_own_process)
-    return case
 
 
 def _file(text):
@@ -220,6 +224,19 @@ def test_first_upgrade_requires_consent_to_the_command_even_without_a_cleanup_ti
         review(basis, args)
 
 
+def test_website_upgrade_keeps_the_existing_event_retention_policy(capsys):
+    script = runpy.run_path(str(Path(__file__).resolve().parents[1] / "bin/first-upgrade.py"))
+    basis = dict(revision=updater._WEBSITE_PREDECESSOR, resources={}, host_defaults={"disk-monitor": {"interval": 3600}})
+    args = SimpleNamespace(apply=True, accept_event_retention=False)
+    script["review_retention"](basis, args)
+    assert "event_retention_change" not in basis and capsys.readouterr().out == ""
+    assert updater._website_translation(basis)
+    basis["event_retention_change"] = script["EVENT_RETENTION_CHANGE"]
+    assert not updater._website_translation(basis)
+    with pytest.raises(ValueError, match="Unexpected retention"):
+        script["review_retention"](basis, args)
+
+
 def test_first_upgrade_refusal_does_not_recommend_the_old_apply(case, monkeypatch):
     previous, runs = read_update(case.installation), list(case.dispatches)
     monkeypatch.setattr(updater, "_FIRST_UPGRADE_PREDECESSOR", previous["target"])
@@ -308,13 +325,11 @@ def _different_coordinator(case):
 
 
 def test_old_website_apply_needs_the_original_render_even_on_a_clean_team(case, monkeypatch):
-    from claudlobby import update_entry
-
     later = _different_coordinator(case)
     previous, runs = read_update(case.installation), list(case.dispatches)
     current = read_current_config(case.root, installation=case.installation)
     assert updater._pending_files(current) == 0
-    monkeypatch.setattr(update_entry, "_WEBSITE_PREDECESSOR", current["revision"], raising=False)
+    monkeypatch.setattr(updater, "_WEBSITE_PREDECESSOR", current["revision"])
     with pytest.raises(updater.UpdateError, match="2502c6a6.*first upgrade.*Ignore.*retry.*snapshot"):
         updater.apply_or_continue(case.installation, target=later)
     assert case.dispatches == runs and read_update(case.installation)["request_id"] == previous["request_id"]

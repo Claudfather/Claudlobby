@@ -2,7 +2,7 @@
 
 Composes and supervises agent-CLI fleets. Each fleet runs on one Linux or macOS host. Claude Code execution ships today. Codex execution awaits its adapter (#2149).
 
-**North star.** Give a small organization a specialist team that can own a recurring business responsibility on cheap hardware it controls. The team keeps work moving through interruptions, brings people the decisions that need them, and explains what changed, how it was checked at the project's declared rigor, and whether it helped. **Long-running is the precondition for the rest:** a fleet that cannot survive a restart with its context intact cannot hold a goal (#974). See [the mission, approval gates and proposed roadmap](PROJECT_MISSION.md).
+**North star.** Give a small organization a specialist team that can own a recurring business responsibility on cheap hardware it controls. The team keeps work moving through interruptions, brings people the decisions that need them, and explains what changed, how it was checked at the project's declared rigor, and whether it helped. **Long-running is the precondition for the rest:** a fleet that cannot survive a restart with its context intact cannot hold a goal (#974). See [the mission, its approval gates and what success looks like](PROJECT_MISSION.md).
 
 **New here?** See [`documentation/getting-started.md`](documentation/getting-started.md) for the managed-installation and first-fleet walkthrough and [`documentation/fleet-yaml-schema.md`](documentation/fleet-yaml-schema.md) for every config field.
 
@@ -52,9 +52,7 @@ One line per script, for routing; operators use the public CLI. **Before changin
 **Bot lifecycle and supervision**
 - `start-bot.sh` — launch a bot's tmux session on its own socket and wait until ready
 - `bot-subreaper.py` — each bot session's child subreaper, which adopts its orphans
-- `spin-up-bot.sh` — enroll a bot as a supervised service, then start it (idempotent)
 - `spin-down-bot.sh` — full teardown for canary/throwaway bots; `--purge` also deletes the bot dir
-- `pre-stop-handoff.sh` — asks a running session to save its handoff, for `bot handoff`
 - `keepalive.sh` — per-bot watchdog: restarts a dead session and records heartbeat samples
 - `compaction-slot.py` — the host's compaction lease: one compaction at a time, none while load1 is 40 or more
 - `compact-guard.py` — the request side of keepalive's compaction: a request's guards, its take, and the proof
@@ -62,15 +60,11 @@ One line per script, for routing; operators use the public CLI. **Before changin
 - `usage-limit-hook.sh` — StopFailure/Stop hook: records a usage-limit stop
 - `keepalive-all.sh` — run keepalive for every bot
 - `reconcile-fleet.sh` — audit supervision state: healthy, orphan, missing, unsupervised-down, unbound
-- `supervisor.sh` — systemd/launchd adapter; the one door for new `systemctl`/`launchctl` calls
-- `supervisor-caller.py` — kernel ancestry check for the adapter, so a bot cannot stop its own coordinator
-- `bot-unit-owner.py` — reads a unit's working directory for the adapter without running it
+- `supervisor.sh` — watchdog, teardown and session helpers. New native service calls belong in the standalone Python platform adapters
 - `runtime-admission.sh` — startup and watchdog installation check, and the current update fence
 - `rolling-restart.sh` — restart bots one at a time, each gated on a fresh Telegram `BRIDGE_READY`
 - `weekly-worker-restart.sh` — weekly lossless restart of workers (not managers) onto the staged binary (opt-in)
 - `reload-fleet.sh` — daily plugin refresh for the selected fleet, then marks running bots for an idle `/reload` (no restart; never changes authored config)
-- `install-bot.sh` — bot service enrollment (launchd)
-- `install-bot-systemd.sh` — bot service enrollment (systemd)
 
 **Shared helpers and query doors**
 - `lib-common.sh` — one door each for pane sends (`pane_send_verified`), fleet events (`emit_fleet_event`), switches (`switch_is_on`); `declared_bots_strict` where empty would license a write
@@ -116,9 +110,9 @@ One line per script, for routing; operators use the public CLI. **Before changin
 - `memory-thrash.py` — the per-minute probe's swap thrash rule: one FLEET ALERT an episode, naming the largest bots
 - `host-health-check.sh` — alert on Pi under-voltage/throttling and SD/MMC storage stalls
 - `orphan-browser-reaper.sh` — Linux-only reap of browser processes orphaned by dead automation
+- `page-browser.py` — starts the browser that takes a page's picture for an approval card (Linux)
 - `browser-scan.py` — browsers outside a render scope, with the bot that started each; fleet-pulse reports them, never stops them
 - `notify-behind.sh` — daily report of framework checkouts behind their newest release
-- `selfstart-snapshot.sh` — after an unplanned reboot, counts which bots self-started; run it before any rescue
 - `boot-capture.sh` — records every declared bot at each host boot (opt-in)
 
 **Maintenance and updates**
@@ -168,7 +162,7 @@ The website owns every screen and the rules for it. What Claudlobby answers must
 ## Preinstall boundary
 
 `claudlobby/preinstall/linux-system-v1.sh` is the sole root-native exception to the
-bot `supervisor.sh` door: a pinned standalone stdlib bundle cannot execute an
+bot supervisor boundary: a pinned standalone stdlib bundle cannot execute an
 ordinary-user installation as root. Its fixed Ubuntu24 apt/system-manager/linger
 operations, its one fixed `/usr/sbin/useradd` call that creates the team account
 `claudlobby` (run once, before apt, with a uid the bundle computes itself), and native
@@ -298,9 +292,6 @@ Entries go in `changelog.d/<head branch, each / as ->.md`, never in `CHANGELOG.m
 The rest of the command list (composition, operations, a manager's acts on one open task, scaffolding and migrations) is in [`documentation/key-commands.md`](documentation/key-commands.md).
 
 ```bash
-# After an unplanned reboot — RUN THIS BEFORE RESCUING ANYTHING
-claudlobby/_runtime_scripts/selfstart-snapshot.sh  # how many bots self-started (#1002)
-
 # Testing (the venv is required — PEP 668 refuses a bare install on Homebrew/Debian)
 python3 -m venv .venv
 ./.venv/bin/python -m pip install -e '.[dev]'

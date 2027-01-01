@@ -11,14 +11,17 @@ from pathlib import Path
 import threading
 import time
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 
-from claudlobby import config_staging, directory, env_tiers, git_update as updater, installation as stable
+from claudlobby import config_staging, directory, env_tiers, git_update as updater
+from claudlobby.standalone import installation as stable
 from claudlobby import nothing_to_do, planned_restart, stays_up, update_operation as operation
 from claudlobby.config_install import bots_reached
 from claudlobby.git_update import UpdateError, UpdateStore, read_update
-from claudlobby.installation import InstallationError, RuntimeInUse
+from claudlobby.standalone.installation import InstallationError, RuntimeInUse
+from claudlobby.plane.ids import mint_msg_id, mint_uid
 from tests.test_add_team_or_bot import KILLS, _Killed, _second
 from tests.test_config_staging import staging_case  # noqa: F401
 from tests.test_team_projects import _project, running  # noqa: F401
@@ -135,7 +138,7 @@ def test_only_the_bots_that_a_change_reaches_restart(up, told, target, wanted, r
     assert told == ([("web-app", "team", words)] if restarts else [])
 
 
-def test_a_team_s_mission_leaves_the_other_teams_running(up, told, monkeypatch):
+def test_a_team_s_mission_leaves_the_other_teams_running(up, told):
     case = up.computer.case
     _start(case, _second(case))
     assert case.run_job()["phase"] == "done"
@@ -143,9 +146,11 @@ def test_a_team_s_mission_leaves_the_other_teams_running(up, told, monkeypatch):
         (up.root / "local/docs-site/runtime/bots" / bot / ".tmux-env").write_text("made up\n")
     case.native.calls.clear()
     told.clear()
-    # One that keeps running wrote to somebody who was away. Whether that arrived is all that its lead has to know.
-    monkeypatch.setattr(planned_restart, "deliver_held", lambda *_: {"docs-site": {"delivered": [], "undelivered": ["lead"]}})
     up(TEXT)
+    # The team that stays up sent a message. Without a request receipt its delivery cannot be confirmed.
+    planned_restart.hold(up.root, {"request_id": str(uuid4()), "message_id": mint_msg_id(),
+                                   "fleet_uid": mint_uid("fleet"), "selected_fleet": "docs-site",
+                                   "recipient": "bot:web-app/lead", "body": "test message"})
     assert {(row["fleet"], row["bot"]) for row in up.channel.scopes[0]["bots"]} == {("web-app", bot) for bot in BOTS}
     assert set(updater.left_running(read_update(up.installation))) == {f"docs-site/{bot}" for bot in BOTS}
     assert case.run_job()["phase"] == "done" and up.done(STOPS) == up.done(STARTS) == set(BOTS)
@@ -381,7 +386,8 @@ def swap(up):
             held.append(lambda: os.close(fd))
         if runs:
             store = UpdateStore(up.installation).__enter__()
-            held.append(lambda: store.__exit__(None, None, None))
+            # The worker saves the end of maintenance before releasing its process lock.
+            held.insert(0, lambda: store.__exit__(None, None, None))
 
     def end():
         while held:
@@ -397,6 +403,28 @@ def test_a_command_waits_while_a_change_puts_its_files_in_place(swap, maintenanc
     threading.Timer(0.3, swap.end).start()
     os.close(stable._command_lock(swap.installation))
     assert 0.2 < time.monotonic() - began < 20
+
+
+@pytest.mark.parametrize("maintenance", [False, True])
+def test_a_command_can_enter_if_the_update_finished_between_checks(swap, monkeypatch, maintenance):
+    swap.begin(maintenance=maintenance)
+    probe = stable._swap_under_way
+    finished = []
+
+    def finish(installation):
+        swap.end()
+        finished.append(True)
+        return probe(installation)
+
+    monkeypatch.setattr(stable, "_swap_under_way", finish)
+    os.close(stable._command_lock(swap.installation))
+    assert finished == [True]
+
+
+def test_a_command_still_refuses_maintenance_without_a_worker(swap):
+    swap.begin(runs=False, maintenance=True)
+    with pytest.raises(RuntimeInUse, match="maintenance is active"):
+        stable._command_lock(swap.installation)
 
 
 @pytest.mark.parametrize("why", ["it lasts", "the updater is gone", "every bot stops", "it has the lock of its caller"])

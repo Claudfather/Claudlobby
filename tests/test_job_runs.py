@@ -6,6 +6,7 @@ import argparse
 import inspect
 import os
 import plistlib
+import subprocess
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -14,6 +15,8 @@ import pytest
 
 from claudlobby import active_config, composer, context, doctor, host_boot_record, job_runs
 from claudlobby.commands import host_jobs
+from claudlobby.standalone.supervision_inventory import Adapter
+from claudlobby.standalone.supervisor_systemd import Systemd
 from claudlobby.commands._parsers import register_subparsers
 
 UTC = timezone.utc
@@ -208,7 +211,10 @@ class Computer:
         self.rows, self.answers, self.boots, self.asked = [], [], [], []
         monkeypatch.setattr(active_config, "read_current_config", self.snapshot)
         monkeypatch.setattr(host_boot_record, "read_boots", lambda root: list(self.boots))
-        monkeypatch.setattr(job_runs, "show_units", self.show)
+        if system == "Linux":
+            monkeypatch.setattr("claudlobby.standalone.supervisor.select", Systemd)
+        monkeypatch.setattr(Adapter, "_run", staticmethod(self.show))
+        self.returncode = 0
         monkeypatch.setattr(job_runs, "local_zone", lambda: UTC)
         self.package = SimpleNamespace(installation=object(), source_revision="0" * 40)
 
@@ -232,9 +238,12 @@ class Computer:
     def snapshot(self, root, **kwargs):
         return {"units": self.rows, "supervision": {"manager": self.system, "directory": str(self.native)}}
 
-    def show(self, units):
-        self.asked.append(units)
-        return "\n".join(self.answers)
+    def show(self, argv, *, env, **kwargs):
+        assert argv[:3] == ["systemctl", "--user", "show"]
+        assert argv[3] == "--property=Id,ActiveState,Result,ExecMainStartTimestamp,InactiveEnterTimestamp,ActiveEnterTimestamp"
+        assert env["TZ"] == "UTC" and env["LC_ALL"] == "C"
+        self.asked.append(argv[4:])
+        return subprocess.CompletedProcess(argv, self.returncode, "\n".join(self.answers), "")
 
     def survey(self, fleet="example"):
         return job_runs.survey(self.root, self.package, fleet, now=NOW)
@@ -292,10 +301,7 @@ def test_a_scheduler_that_cannot_be_read_is_said_and_every_row_is_not_known(tmp_
     computer = Computer(tmp_path, monkeypatch)
     computer.job("claudlobby-plane-prune", ("OnCalendar=*-*-* 05:00:00",))
 
-    def refuse(units):
-        raise job_runs.JobReadError("made up")
-
-    monkeypatch.setattr(job_runs, "show_units", refuse)
+    computer.returncode = 1
     survey = computer.survey()
     assert [job.verdict.state for job in survey.jobs] == ["not known"]
     assert any("scheduler" in issue for issue in survey.issues)

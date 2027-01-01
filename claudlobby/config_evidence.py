@@ -19,9 +19,9 @@ from typing import Literal
 from . import config, local_files
 from .active_config import _fingerprint, _validate_snapshot, snapshot_from_plan
 from .composer import LEAF_MANAGER_GATED_JOBS, _claude_flags, _resolve_timer_schedule
-from .config_plan import ConfigInputChanged, PlanError, RenderedConfiguration, _digest, _json
+from .config_plan import ConfigInputChanged, PlanError, RenderedConfiguration, _digest, _json, authored
 from .context import Context
-from .installation import Installation, InstallationError, checkout_revision
+from .standalone.installation import Installation, InstallationError, checkout_revision
 from .known_values import KNOWN_EFFORTS, VALID_PERMISSION_MODES, is_known_model
 from .stdio_json import unique_object
 
@@ -272,9 +272,9 @@ _CATEGORIES = ("declarations", "owners", "launch", "schedules", "switches", "con
 
 
 def version_advice(revision):
-    from .git_update import _FIRST_UPGRADE_PREDECESSOR
+    from .git_update import _first_upgrade_source
 
-    if revision == _FIRST_UPGRADE_PREDECESSOR:
+    if _first_upgrade_source(revision):
         return ("Keep the original publication and pending edits. Check host update status --full "
                 "and use only the reviewed first-upgrade installer.")
     return ("To take this version as it is, run claudlobby host update apply. Edits that are not published yet "
@@ -315,18 +315,21 @@ def refused_inputs(basis, effects, root, account):
     A file that only this version reads changes it too, and `config apply` there finds nothing to review, or can only
     decline. So this version asks about them itself, except on the way from a version that needs its own first upgrade.
     ``account`` is the `account_settings_digest` of this render."""
-    from .git_update import _FIRST_UPGRADE_PREDECESSOR
+    from .git_update import _first_upgrade_source
 
+    first = basis.get("revision")
     files = basis.get("local_files"), effects.get("local_files")
     if left_out := local_files.why_left_out(*files, root):
+        if _first_upgrade_source(first):
+            return f"{local_files.begins(account=False)} A team mount was left out. {version_advice(first)}", False
         return left_out, False
     found = local_files.changes(*files)
     if found is not None:
         return local_files.why_refused(found, root) if found else None, False
     if compare_settings(basis.get("settings"), effects.get("settings_proof"))["inputs"] != "changed":
         return None, False
-    account_too, first = basis.get("account_settings") not in (None, account), basis.get("revision")
-    if first == _FIRST_UPGRADE_PREDECESSOR:
+    account_too = basis.get("account_settings") not in (None, account)
+    if _first_upgrade_source(first):
         return f"{local_files.begins(account=account_too)} {version_advice(first)}", False
     return local_files.untold(account=account_too), True
 
@@ -602,11 +605,12 @@ def own_files(builder, contexts, package, accounts):
 def _output_digest(builder, contexts, package, content):
     """Compare every generated file, tree member, mode and link, including unclassified rows."""
     effects = builder.effects
+    settings_files = authored(effects)
     # The publication records a mount removal once. Later renders have no
     # row for that link, and _bot refuses any new cleanup in a software update.
     mounts = {Path(paths[0]) / "mounts" for paths in effects["bot_paths"].values()}
     outputs = {path: row.after for path, row in builder.changes.items()
-               if row.after["kind"] != "directory" and path != effects.get("authored_edit")
+               if row.after["kind"] != "directory" and path not in settings_files
                and not (row.after["kind"] == "absent" and Path(path).parent in mounts)}
     required = {builder.root / "runtime/_host/timers": "tree"}
     for context in contexts:

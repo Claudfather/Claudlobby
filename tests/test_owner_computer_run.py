@@ -22,13 +22,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from claudlobby import git_update as updater, resources
+from claudlobby import git_update as updater
+from claudlobby.standalone import resources
 from claudlobby.command_result import CommandFailure
 from claudlobby.commands import host_owner_setup as guide
 from claudlobby.commands.owner_setup_consent import FixedOwnerProfile, StdioGuideConsent, admitted_update
 from claudlobby.commands.owner_stdio import OwnerStdio, StdioRefused
 from claudlobby.git_update import UpdateStore, read_update
-from claudlobby.installation import _runtime_lock
+from claudlobby.standalone.installation import _runtime_lock
 from claudlobby.paths import Paths
 from claudlobby.plane.owner_access import OwnerAccess
 from claudlobby.plane.owner_source import start_state
@@ -868,7 +869,7 @@ def test_computer_run_without_link_unchanged(tmp_path, monkeypatch):
                                      "environment_unreadable"])
 def test_link_refusals_before_any_card(tmp_path, monkeypatch, refusal):
     """Each refusal is decided before any card and writes nothing; none answers a computer result."""
-    from claudlobby import installation
+    from claudlobby.standalone import installation
     from claudlobby.plane import owner_setup
     link = LinkComputer(tmp_path, monkeypatch, installed=False, started=refusal not in ("not_started", "use_full_guide"))
     computer = link.computer
@@ -1160,7 +1161,7 @@ def test_the_typed_channel_carries_the_link_runs_frames(tmp_path, monkeypatch):
 
 def _hold(link, monkeypatch, condition, stack):
     """Make one pre-card refusal hold on a LinkComputer (as test_link_refusals_before_any_card does)."""
-    from claudlobby import installation
+    from claudlobby.standalone import installation
     from claudlobby.plane import owner_setup
     computer = link.computer
     root = computer.case.root

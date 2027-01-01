@@ -228,7 +228,7 @@ class Computer:
         with (patch("claudlobby.status.platform.system", return_value="Linux"),
               patch("claudlobby.status.unit_installed", return_value=True),
               patch("claudlobby.status.subprocess.run", side_effect=self._run),
-              patch("claudlobby.status._check_systemd_service", return_value=(True, "exited"))):
+              patch("claudlobby.status._check_service", return_value=(True, "exited"))):
             return read()
 
     def brief(self, viewer="bob", bots=True):

@@ -20,7 +20,7 @@ def test_real_renderers_bind_every_native_carrier_and_refuse_bypass(monkeypatch,
     from claudlobby.paths import Paths
     from claudlobby.config_units import unit_family
     from claudlobby.context import native_environment
-    from claudlobby.installation import parse_git_unit_argv
+    from claudlobby.standalone.installation import parse_git_unit_argv
     from tests.package_fixtures import git_package
 
     root = tmp_path / 'data with spaces'

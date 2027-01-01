@@ -38,16 +38,16 @@ from .git_update import (MissionConflict, SourceChanged, UpdateError, _epoch, _g
                          can_end, changed_words, failed_words, record_progress_wait, assert_conversion_retired,
                          left_running, record_coverage, stops_begun, this_run, unconsented_candidate, undivided,
                          untouched_update, waited_words)
-from .installation import RuntimeInUse, _runtime_lock, install_launcher, install_updater
+from .standalone.installation import RuntimeInUse, _runtime_lock, install_launcher, install_updater
 from .plane.db import db_file, connect_ro
 from .runtime_versions import SQL_SCHEMA_VERSION
-from .supervision_inventory import _catalog
-from .supervision_runtime import RuntimeEvidenceError
+from .supervision_inventory import InventoryError, _catalog
+from .standalone.supervision_runtime import RuntimeEvidenceError
 from .update_services import (
     bots_that_went_down, past_finishing,
     freeze_service_intent, bind_native_parking, consumer_scope, validate_candidate_consumers,
     quiesce_consumer, quiesce_together, quiet_look, mark_session_gone, session_gone, observe_quiet, restore_consumer,
-    restore_together, native_state_matches,
+    restore_together, check_delivery_recipient, native_state_matches,
     NoTelegramToken, WaitsAtFirstUse, added_is_down, service_is_back, STARTED_SINCE, ask_again, asks_first, boot_delay,
     unload_again,
 )
@@ -338,7 +338,7 @@ def _settings_review(record, current, candidate, rendered, rows, package):
     from .active_config import snapshot_context
     from .composer import effective_permission_mode
     from .config_evidence import account_settings_digest, compare_settings, named_proof, open_settings
-    from .config_install import change_effect, missing_review_output
+    from .config_install import change_effect, outputs_put_right
     from .known_values import KNOWN_EFFORTS, is_known_model
     from .local_files import changes as changed_files, for_review, why_left_out
 
@@ -356,12 +356,11 @@ def _settings_review(record, current, candidate, rendered, rows, package):
     review = {"gaps": gaps} if gaps else {}
     if found.moved if found is not None else basis.get("account_settings") != account_settings_digest(rendered, package):
         review["hold"] = "account_review_required"
-    elif missing_review_output(rendered, current):
-        review["hold"] = "output_review_required"
-    if "hold" in review:
         categories.append(review["hold"])
     elif found:
         review["local_files"] = for_review(found)
+    if outputs := outputs_put_right(rendered, current):
+        review["outputs"] = outputs
     if rendered.effects["restart_notice"] != basis["restart_notice"]:
         categories.append("restart_notice")
         after = rendered.effects["restart_notice"]
@@ -417,7 +416,7 @@ def _check_connectors(store, record, rendered):
     """Read the selected release's launch rules without installing or warming its connectors."""
     from .config_evidence import verify_connector_selection
     from .git_update import _candidate_revision
-    from .resources import get_resources
+    from .standalone.resources import get_resources
 
     source = store.work / ("candidate-" + record["request_id"])
     if record.get("candidate_source") != str(source) or source.resolve() != source:
@@ -526,7 +525,7 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
         if existing is not None and existing.get("require_clean"):
             _require_published_declarations(rendered, current)
         identities = read_registry_identity_bindings(rendered, package=adapter.package)
-    manager, domain, directories, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
+    manager, domain, directories, _, _ = _catalog(adapter.catalog())
     if manager != platform.system():
         raise UpdateError("native manager differs from current host")
     placement = {'manager': manager, 'domain': baseline.domain if baseline is not None else domain,
@@ -845,7 +844,7 @@ def _verify_prepared_update(store, adapter):
     candidate, placement = record["candidate_config"], current["supervision"]
     _check_selection(record, rendered, current, candidate)
     if not stops_begun(record):
-        manager, domain, *_ = _catalog(adapter.read("svc_inventory_catalog"))
+        manager, domain, *_ = _catalog(adapter.catalog())
         if (manager, domain) != (placement["manager"], placement["domain"]):
             raise ConfigInputChanged("native manager differs from the reviewed placement")
         rows = freeze_service_intent(current, adapter, Path(placement["directory"]),
@@ -857,7 +856,7 @@ def _verify_prepared_update(store, adapter):
     _check_connectors(store, record, rendered)
     verify_publication(rendered, store, applied=False)
     if not stops_begun(record):
-        from .update_job import observe_restart_notice
+        from .standalone.update_job import observe_restart_notice
         enrolled = observe_restart_notice(store.installation, adapter, Path(placement["directory"]))
         if enrolled is not record["publication_basis"]["restart_notice"]:
             raise ConfigInputChanged("restart notice enrollment changed since review")
@@ -871,13 +870,17 @@ def _verify_prepared_update(store, adapter):
             _check_dispatch_decision(store, record)
 
 
+def _fleet_names(record):
+    return {(item["intent"].get("declaration") or {}).get("fleet")
+            for item in [*record["consumers"].values(), *record.get("stays", {}).values()]
+            if item["intent"]["bot_binding"]} - {None}
+
+
 def _fleets(root, record, package):
     """Each fleet with a bot in this update, one that it leaves running among them, as the active configuration reads it."""
     from .active_config import resolve_active_context
-    fleets = {(item["intent"].get("declaration") or {}).get("fleet")
-              for item in [*record["consumers"].values(), *record.get("stays", {}).values()] if item["intent"]["bot_binding"]}
     managers = {}
-    for fleet in fleets - {None}:
+    for fleet in _fleet_names(record):
         try:
             managers[fleet] = resolve_active_context(root=root, fleet=fleet, package=package)
         except Exception:  # An unreadable fleet keeps the plain order; nothing else changes.
@@ -922,33 +925,69 @@ def _mark_restarting(record):
                   file=sys.stderr, flush=True)
 
 
-def _resume_restarted(store, record, package):
-    """After every bot was tried: clear the markers (so nothing is held again), deliver what was
-    held once, in order, and tell each lead in one plain line, which names the team's bots that are not back."""
-    from contextlib import suppress
-    from .planned_restart import clear_marker, deliver_held, lead_notice, restart_reason
+def _delivery_pending(store, record):
+    """A plain restart has no held sends to protect, even when one unit is down."""
+    from .planned_restart import held
+    return not record.get("restarted_notified") and (
+        "restart_drain" in record or "restart_notices" in record or bool(held(store.root, strict=True)))
+
+
+def _clear_restart_markers(root, record):
+    from .planned_restart import active, clear_marker
     for bot_dir in _restarting(record):
-        with suppress(OSError):
-            clear_marker(bot_dir)
-    try:
-        report = deliver_held(store.root, package)
-    except Exception as exc:
-        print(f"held-messages: delivery did not run ({type(exc).__name__})", file=sys.stderr, flush=True)
-        report = {}
-    for fleet, context in sorted(_fleets(store.root, record, package).items()):
-        outcome = report.get(fleet, {"delivered": [], "undelivered": []})
-        bots, down = _restarts_of(record, fleet), " ".join(failed_words(record, team=fleet))
-        if bots == [] and not down and not outcome["undelivered"]:
-            continue  # nothing of this team restarted, and nothing that it sent meanwhile was lost
-        notice = lead_notice(len(outcome["delivered"]), len(outcome["undelivered"]), reason=restart_reason(record),
-                             down=down, bots=bots, lead=context.fleet.manager)
-        if (led := _led_from_now(record)) and led["fleet"] == fleet:
-            notice = f"{_new_lead(store, record, led, context.fleet)} {notice}"
         try:
-            _notify_lead(context, package, notice, record["request_id"])
+            clear_marker(bot_dir)
+        except OSError:
+            # Only a marker still accepting held sends can race the final queue read.
+            if active(bot_dir, root) is not None:
+                raise
+
+
+def _resume_restarted(store, record, package):
+    """Persist the counts from a held drain before removing the copies."""
+    from .planned_restart import deliver_held, lead_notice, remove_consumed, restart_reason
+    contexts = _fleets(store.root, record, package)
+    notices = record.get("restart_notices")
+    if notices is None:
+        notices, report, fleets = {}, {}, set(contexts)
+        if "restart_drain" in record:
+            report = deliver_held(store.root, package, record["restart_drain"], lambda: store.save(record))
+            # Include a sender that stayed up but cannot be resolved until continuation.
+            fleets.update(_fleet_names(record))
+            record["restart_notices"] = notices
+        for fleet in fleets:
+            outcome = report.get(fleet, {"delivered": [], "undelivered": []})
+            bots, down = _restarts_of(record, fleet), " ".join(failed_words(record, team=fleet))
+            if bots == [] and not down and not outcome["undelivered"]:
+                continue
+            notices[fleet] = {
+                "delivered": len(outcome["delivered"]), "undelivered": len(outcome["undelivered"]), "status": "pending"}
+        if "restart_drain" in record:
+            store.save(record)
+    if "restart_drain" in record:
+        if record["restart_drain"]:
+            remove_consumed(store.root, record["restart_drain"])
+        del record["restart_drain"]
+    for fleet, notice in sorted(notices.items()):
+        if notice["status"] != "pending":
+            continue
+        if fleet not in contexts:
+            raise UpdateError("pending restart notice requires its original fleet")
+        context = contexts[fleet]
+        message = lead_notice(notice["delivered"], notice["undelivered"], reason=restart_reason(record),
+                              down=" ".join(failed_words(record, team=fleet)), bots=_restarts_of(record, fleet),
+                              lead=context.fleet.manager)
+        if (led := _led_from_now(record)) and led["fleet"] == fleet:
+            message = f"{_new_lead(store, record, led, context.fleet)} {message}"
+        # Reserve before sending. A crash here cannot authorize another automatic send.
+        notice.update(message=message, status="unknown")
+        if "restart_notices" in record:
+            store.save(record)
+        try:
+            notice["status"] = _notify_lead(context, package, message, record["request_id"])
         except Exception as exc:
-            print(f"held-messages: the lead notice was not sent ({type(exc).__name__})", file=sys.stderr, flush=True)
-    _tell_the_one_that_led(store, record, package)
+            print(f"held-messages: lead notice outcome unknown ({type(exc).__name__})", file=sys.stderr, flush=True)
+    _tell_the_one_that_led(store, record, package, contexts)
 
 
 def _led_from_now(record):
@@ -978,7 +1017,7 @@ def _new_lead(store, record, led, fleet):
         return says(was, None)
 
 
-def _tell_the_one_that_led(store, record, package):
+def _tell_the_one_that_led(store, record, package, contexts):
     """One line to the bot that led a team until this update, if it restarted: its old conversation says that it leads."""
     from .planned_restart import called, led_until_now, worked_alone
     led = _led_from_now(record)
@@ -987,13 +1026,24 @@ def _tell_the_one_that_led(store, record, package):
     restarted = [record["consumers"][key]["intent"].get("declaration") or {} for key in _restarting_units(record)]
     if (led["fleet"], led["was"]) not in {(row.get("fleet"), row.get("bot")) for row in restarted}:
         return
+    # A lead change sends two separate notices. Reserve the former lead independently.
+    notice = record.get("restart_notices", {}).get(led["fleet"])
+    if notice is not None:
+        if "former_lead_status" in notice:
+            return
+        if led["fleet"] not in contexts:
+            raise UpdateError("pending former lead notice requires its original fleet")
+        notice["former_lead_status"] = "unknown"
+        store.save(record)
     try:
-        context = _fleets(store.root, record, package)[led["fleet"]]
+        context = contexts[led["fleet"]]
         team = copy(context.fleet)
         team.manager = led["was"]  # a line of this kind goes to the bot that the team's configuration names
         says = worked_alone if led["joined"] else led_until_now
         line = says(led["lead"], called(context.fleet, led["lead"]))
-        _notify_lead(replace(context, fleet=team), package, line, record["request_id"])
+        status = _notify_lead(replace(context, fleet=team), package, line, record["request_id"])
+        if notice is not None:
+            notice["former_lead_status"] = status
     except Exception as exc:
         print(f"held-messages: the notice to the earlier lead was not sent ({type(exc).__name__})", file=sys.stderr, flush=True)
 
@@ -1006,10 +1056,11 @@ def _notify_lead(context, package, notice, request_id, event="team_restarted"):
     from .recording_alerts import _TIER_KEYS, send_fleet_notification
     manager = context.fleet.manager
     tiers = resolve(context.paths, bot_name=manager, fleet_name=context.fleet.name)
-    send_fleet_notification(context, package, _transport(context, manager), message=notice,
-                            event=event, request_id=request_id, at=datetime.now(timezone.utc),
-                            trusted_tiers={key: tiers[key].value for key in _TIER_KEYS if key in tiers},
-                            channels=("manager",))
+    outcome = send_fleet_notification(context, package, _transport(context, manager), message=notice,
+                                      event=event, request_id=request_id, at=datetime.now(timezone.utc),
+                                      trusted_tiers={key: tiers[key].value for key in _TIER_KEYS if key in tiers},
+                                      channels=("manager",))
+    return outcome.manager.status
 
 
 def note_changed_input(store, adapter):
@@ -1111,13 +1162,14 @@ def _set_aside(store, record):
     """Move what the bot leaves to its place, before any file of the team is written anew: until then the others have the
     rules about its folder, and those about the place they all have. Every bot that restarts is down."""
     import yaml
-    from .bot_left import set_aside
+    from .bot_left import note_lead, set_aside
     edit = record["mission_edit"]
     home, keys = _what_it_leaves(record)
     before = yaml.safe_load(read_current_config(store.root, installation=store.installation)["fleets"][edit["fleet"]]["fleet"])
     record["leaves"]["folder"] = set_aside(store.root, record["request_id"], home, keys, {
         **{key: edit[key] for key in ("fleet", "bot", "bot_uid", "shown")}, "folder": str(home), "keys": str(keys),
         "at": _epoch(), "declared": before["fleet"]["bots"].get(edit["bot"])})
+    note_lead(store.root, edit["fleet"], record["request_id"], before["fleet"].get("manager"))
     store.save(record)
 
 
@@ -1125,7 +1177,7 @@ def _end_with_the_bot(store, record, package):
     """The last of a change that takes a bot off its team: its stop is no longer asked for, and what the owner approved for it
     is taken back. The change isn't done before that is written, and each part can run again."""
     from .plane.team_off import take_back
-    from .resources import get_resources
+    from .standalone.resources import get_resources
     from .stop_request import withdraw
     edit, left = record["mission_edit"], record["leaves"]
     if left.get("ended"):
@@ -1465,10 +1517,9 @@ def _is_masked(row, key, adapter):
     if row["manager"] != "Linux" or not row.get("installed"):
         return True
     try:
-        state = adapter.call("svc_inventory_state", row["installed"][0]["path"], key).stdout.split()
-    except (OSError, subprocess.SubprocessError):
+        return adapter.unit_state(row["installed"][0]["path"], key).load == "masked"
+    except (InventoryError, OSError, subprocess.SubprocessError):
         return False  # its stop ends in any case, and that counts too
-    return state[1:2] == ["masked"]
 
 
 def quiesce_operation(store, adapter):
@@ -1632,7 +1683,7 @@ def _initialize_identities(store, rendered, *, current=None):
 
     ``current`` is the committed configuration an addition builds on: only the new teams are
     registered, and every other team must keep exactly the identities it has."""
-    from .resources import get_resources
+    from .standalone.resources import get_resources
     from .plane.registry_emit import RegistryScanError
     from .plane.ids import ensure_host_uid
     record = store.load()
@@ -2033,7 +2084,7 @@ def _record_changed_teams(store, record, current):
     work. So every service was tried before this step, and a scan that fails doesn't fail the update: `registry_scans`
     on the record says why. (A new bot does need its row: `_initialize_identities` records it before it starts.)
     """
-    from .resources import get_resources
+    from .standalone.resources import get_resources
 
     def note(fleet, said):
         record.setdefault("registry_scans", {})[fleet] = said
@@ -2091,7 +2142,7 @@ def _finish(store, record, adapter):
         return
     record["restart_notice"] = {**wanted, "job": "failed: the update was cut off before that"}
     store.save(record)
-    from .update_job import set_restart_notice
+    from .standalone.update_job import set_restart_notice
     try:
         said = set_restart_notice(store.installation, adapter, Path(record["native_install_directory"]),
                                   on=wanted["on"], preserve=record.get("update_intent") == "software")
@@ -2136,6 +2187,17 @@ def _ask_bots(store, adapter, current, keys):
     return asked
 
 
+def _check_delivery_group(record, adapter):
+    """A session can disappear while another member of the team starts."""
+    for key in _restarting_units(record):
+        item = record["consumers"][key]
+        if "restore_error" not in item and not item.get("stop_asked"):
+            try:
+                check_delivery_recipient(item, adapter)
+            except (OSError, ValueError, RuntimeError) as exc:
+                item["restore_error"] = str(exc)
+
+
 def restore_operation(store, adapter):
     """Record per-consumer health without revoking the committed cutover."""
     record = _operation(store, "restore", "done")
@@ -2145,8 +2207,8 @@ def restore_operation(store, adapter):
     if record["phase"] == "done" and not record.get("health_errors"):
         return record
     if record["phase"] == "done":
-        if record.get("update_intent"):
-            # Re-enter native admission checks before retrying a failed start.
+        if record.get("update_intent") or _delivery_pending(store, record):
+            # A cut after the last successful restore must still allow the held drain to continue.
             record["phase"] = "restore"
             store.save(record)
         _not_asked_yet(store)
@@ -2172,12 +2234,26 @@ def restore_operation(store, adapter):
                 _restore_one(store, key, adapter, current, progress, asked=asked.get(key))
     _ask_first_services(store, adapter, current)
     record = store.load()
-    record["health_errors"] = _restore_errors(record)
     if not record.get("restarted_notified"):
-        # Once per update, before "done", so a crash here repeats only this step.
-        _resume_restarted(store, record, getattr(adapter, "package", None))
-        record["restarted_notified"] = True
-        store.save(record)  # the step below can be cut off as well, and they are told once
+        # Close admission before concluding the queue is empty. A racing send
+        # checks its marker again after writing its copy.
+        pending = _delivery_pending(store, record)
+        if not pending:
+            _clear_restart_markers(store.root, record)
+            pending = _delivery_pending(store, record)
+        if pending:
+            _check_delivery_group(record, adapter)
+        record["health_errors"] = _restore_errors(record)
+        if not pending or not record["health_errors"].keys() & set(_restarting_units(record)):
+            if pending:
+                _clear_restart_markers(store.root, record)
+                if "restart_notices" not in record:
+                    record.setdefault("restart_drain", {})
+            _resume_restarted(store, record, getattr(adapter, "package", None))
+            record["restarted_notified"] = True
+            store.save(record)
+    else:
+        record["health_errors"] = _restore_errors(record)
     if record.get("leaves") is not None:
         _end_with_the_bot(store, record, getattr(adapter, "package", None))
     _record_changed_teams(store, record, current)

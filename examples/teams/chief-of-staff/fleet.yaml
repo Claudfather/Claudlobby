@@ -19,7 +19,7 @@ fleet:
     model: sonnet
     channels: []
     # Nothing is connected: no email, no calendar. The rules tell the bot to say so.
-    mcp: []
+    connectors: []
     # The bot doesn't use the connections of the person's own Claude account.
     account_connectors: false
     remote_control: false

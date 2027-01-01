@@ -247,7 +247,7 @@ def fixed_profile(tmp_path, monkeypatch):
     # Emulate only the profile's platform predicate, after CPython has grounded
     # its own build metadata in the actual test interpreter's platform.
     sysconfig.get_config_vars()
-    from claudlobby.installation import Installation
+    from claudlobby.standalone.installation import Installation
     home = tmp_path / "account"
     home.mkdir(mode=0o700)
     family = home / ".local/share/claudlobby-browser"
@@ -712,8 +712,8 @@ def test_stdio_provider_status_only_observes_public_bytes(fixed_profile, monkeyp
 def test_fixed_profile_environment_resolves_actual_git_resources_and_managed_setup(fixed_profile, monkeypatch):
     import subprocess
     from claudlobby.commands.owner_setup_consent import FixedOwnerProfile
-    from claudlobby.installation import write_installation
-    from claudlobby.resources import get_resources
+    from claudlobby.standalone.installation import write_installation
+    from claudlobby.standalone.resources import get_resources
     from claudlobby.plane.owner_setup import managed_setup
     paths, request, _, receipt_path = fixed_profile
     installation = paths.package.installation
@@ -911,7 +911,7 @@ while True: time.sleep(.01)
 
 @pytest.fixture
 def darwin_fixed_profile(fixed_profile, monkeypatch):
-    from claudlobby import installation as locations
+    from claudlobby.standalone import installation as locations
     paths, request, home, receipt_path = fixed_profile
     runtime_root = home / ".local/share/claudlobby-browser/runtime/profile"
     python = runtime_root / "python/bin/python3.12"
@@ -962,7 +962,7 @@ def test_darwin_fixed_owner_preserves_canonical_runtime_environment_and_launchd_
 def test_darwin_owner_runtime_or_python_drift_refuses_without_effects(darwin_fixed_profile, monkeypatch, defect):
     from claudlobby.commands.owner_setup_consent import FixedOwnerProfile
     from claudlobby.commands.owner_stdio import StdioRefused
-    from claudlobby import installation as locations
+    from claudlobby.standalone import installation as locations
     paths, request, home, receipt_path, runtime, _env = darwin_fixed_profile
     if defect == "interpreter":
         receipt = json.loads(receipt_path.read_bytes())
@@ -1329,7 +1329,8 @@ def test_dispatch_runs_the_computer_run_for_its_flag(fixed_profile, monkeypatch,
 def test_a_run_that_meets_the_updater_at_work_reads_busy(fixed_profile, monkeypatch, record, lock, refusal, said):
     """The gate can't verify services that the updater is just stopping. Only while it works is that `busy`."""
     import fcntl
-    from claudlobby import git_update, resources
+    from claudlobby import git_update
+    from claudlobby.standalone import resources
     from claudlobby.command_result import CommandFailure
     paths, request, *_ = fixed_profile
 
@@ -1822,6 +1823,8 @@ def test_stdio_computer_start_takes_the_answer_intent(pipes, decision):
                                       {"permission_id": 1, "decision": "approve"},
                                       {"permission_id": PERMISSION, "decision": "approve", "reason": "ok"},
                                       {"permission_id": PERMISSION, "decision": "approve", "alias": "human:ada"})],
+    *[{"answer": {"permission_id": PERMISSION, "decision": decision, "pictures": pictures}}
+      for decision, pictures in (("approve", False), ("approve", 1), ("approve", None), ("decline", True))],
     {"answer": {"permission_id": PERMISSION, "decision": "approve"}, "link_claude": True},
     {"answer": {"permission_id": PERMISSION, "decision": "approve"}, "start_team": {}},
     {"answer": {"permission_id": PERMISSION, "decision": "approve"}, "start_team": {"goal": "Build a small page"}},
@@ -1849,6 +1852,8 @@ def test_stdio_todays_start_refuses_the_answer_key(pipes):
 @pytest.mark.parametrize("answer, expected", [
     ({"approve": True, "actor_alias": "human:ada-lovelace"}, "human:ada-lovelace"),
     ({"approve": False, "actor_alias": None}, "declined"),
+    ({"approve": False, "actor_alias": "human:ada-lovelace"}, "declined by human:ada-lovelace"),
+    ({"approve": False, "actor_alias": "ada-lovelace"}, "invalid_request"),
     ({"approve": True}, "invalid_request"),  # always marked: a yes without the name is no answer
     ({"approve": False}, "invalid_request"),
     ({"approve": True, "actor_alias": "ada-lovelace"}, "invalid_request"),  # the caller compares the start's own name
@@ -1875,7 +1880,111 @@ def test_stdio_the_answer_card_is_marked_like_the_finish_card(pipes, answer, exp
     if expected.startswith("human:"):
         assert outcome[0] == expected
     else:
-        assert isinstance(outcome[0], StdioRefused) and outcome[0].code == expected
+        code, _, by = expected.partition(" by ")
+        assert isinstance(outcome[0], StdioRefused) and outcome[0].code == code and outcome[0].data == {}
+        assert getattr(outcome[0], "alias", "") == by, "only a no that names the person is one to record"
+        assert answer["approve"] or console.approved is None
+
+
+def test_stdio_a_no_that_names_the_person_is_any_other_no_on_the_other_cards(pipes):
+    from claudlobby.commands.owner_stdio import Declined, StdioRefused
+    console, session, _raw = _computer_console(pipes)
+    console.start(computer=True)
+    outcome = []
+
+    def proposal():
+        try:
+            outcome.append(console.approve("finish_team", {"alias": "human:ada-lovelace"}))
+        except StdioRefused as error:
+            outcome.append(error)
+    thread = threading.Thread(target=proposal)
+    thread.start()
+    pending = read_frame(pipes[3])
+    os.write(pipes[2], wire({"version": 1, "type": "decide", "seq": 2, "session_id": session, "approve": False,
+        "proposal_id": pending["proposal_id"], "digest": pending["digest"], "actor_alias": "human:ada-lovelace"}))
+    thread.join(2)
+    assert not thread.is_alive() and outcome[0].code == "declined" and not isinstance(outcome[0], Declined)
+
+
+class _Beside:
+    """What ``approve`` takes as ``beside``: these bodies, each ready at once."""
+
+    def __init__(self, *bodies):
+        self.bodies = [*bodies, None]
+        self.heard, said = os.pipe()
+        os.write(said, b"." * len(self.bodies))
+        os.close(said)
+
+    def fileno(self):
+        return self.heard
+
+    def next(self):
+        os.read(self.heard, 1)
+        return self.bodies.pop(0) if self.bodies else None
+
+
+def _asked_beside(pipes, beside, approve=True):
+    from claudlobby.commands.owner_stdio import Declined
+    console, session, _raw = _computer_console(pipes, answer={"permission_id": PERMISSION, "decision": "approve"})
+    console.start(computer=True)
+    outcome = []
+
+    def asked():
+        try:
+            outcome.append(console.approve("answer_request", {"permission_id": PERMISSION}, beside=beside))
+        except Declined as no:
+            outcome.append(f"no from {no.alias}")
+    thread = threading.Thread(target=asked)
+    thread.start()
+    card = read_frame(pipes[3])
+    says = wire({"version": 1, "type": "decide", "seq": 2, "session_id": session, "proposal_id": card["proposal_id"],
+                 "digest": card["digest"], "approve": approve, "actor_alias": "human:ada-lovelace"})
+    return console, thread, outcome, card, says
+
+
+def test_stdio_pictures_go_out_behind_the_open_card_and_are_no_part_of_it(pipes):
+    bodies = [{"commit": "c" * 40, "none": "taking"}, {"commit": "c" * 40, "data": "A" * 28000}]
+    console, thread, outcome, card, yes = _asked_beside(pipes, _Beside(*bodies))
+    assert "picture" not in json.dumps(card)
+    assert card["digest"] == hashlib.sha256(wire(card["proposal"]).rstrip(b"\n")).hexdigest()
+    frames = [read_frame(pipes[3]) for _ in bodies]
+    assert [frame["type"] for frame in frames] == ["picture", "picture"]
+    assert [{key: frame[key] for key in frame.keys() - {"version", "type", "seq", "session_id"}} for frame in frames] == bodies
+    assert [frame["seq"] for frame in frames] == [card["seq"] + 1, card["seq"] + 2]
+    os.write(pipes[2], yes)
+    thread.join(2)
+    assert outcome == ["human:ada-lovelace"]
+
+
+@pytest.mark.parametrize("approve, came", [(True, "human:ada-lovelace"), (False, "no from human:ada-lovelace")])
+def test_stdio_an_answer_never_waits_for_a_picture_that_nobody_reads(pipes, approve, came):
+    console, thread, outcome, card, says = _asked_beside(pipes, _Beside(*[{"data": "A" * 28000}] * 8), approve)
+    time.sleep(0.3)  # the pipe is full by now: the line that has begun can't end
+    os.write(pipes[2], says)
+    thread.join(2)
+    assert not thread.is_alive() and outcome == [came]
+    said = []
+    reader = threading.Thread(target=lambda: said.extend(iter(lambda: read_frame(pipes[3]), None)), daemon=True)
+    reader.start()
+    console.emit("result", state="answered")  # the begun line ends whole, and the last word comes behind it
+    end = time.monotonic() + 5
+    while (not said or said[-1]["type"] != "result") and time.monotonic() < end:
+        time.sleep(0.01)
+    assert [frame["seq"] for frame in said] == list(range(card["seq"] + 1, card["seq"] + 1 + len(said)))
+    assert said[-1]["type"] == "result" and {frame["type"] for frame in said[:-1]} == {"picture"} and len(said) < 9
+
+
+@pytest.mark.parametrize("bodies, most", [([{"data": "A" * 40000}], 0), ([{"data": "A" * 30000}] * 40, 21), ([{}] * 200, 62)])
+def test_stdio_pictures_take_nothing_from_the_runs_own_limits(pipes, bodies, most):
+    console, thread, outcome, card, yes = _asked_beside(pipes, _Beside(*bodies))
+    said = []
+    reader = threading.Thread(target=lambda: said.extend(iter(lambda: read_frame(pipes[3]), None)), daemon=True)
+    reader.start()
+    time.sleep(1)
+    assert len(said) == most
+    os.write(pipes[2], yes)
+    thread.join(2)
+    assert outcome == ["human:ada-lovelace"] and console._output_bytes < 4096
 
 
 @pytest.mark.parametrize("sent", [{"permission_id": PERMISSION, "decision": "approve"},

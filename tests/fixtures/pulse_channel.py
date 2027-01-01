@@ -13,7 +13,7 @@ LOG = "canary-alerts.log"
 @contextmanager
 def offline_channel(env, fixture):
     from claudlobby.paths import Paths
-    from claudlobby.resources import get_resources
+    from claudlobby.standalone.resources import get_resources
 
     root = Path(fixture["root"])
     paths = Paths.detect(root, fleet=fixture["fleet"], package=get_resources())

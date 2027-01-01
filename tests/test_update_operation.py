@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from claudlobby.standalone.pane_process import SessionPane
 from claudlobby import update_operation as operation
 from claudlobby import bot_operations, env_tiers
 from claudlobby.git_update import UpdateError
@@ -117,13 +118,14 @@ class SessionAdapter:
     def __getattr__(self, name):
         return getattr(self.inner, name)
 
-    def call(self, function, *args, timeout=30):
-        if function == "svc_bot_session_observe":
-            self.calls.append((function, args))
-            return SimpleNamespace(returncode=0, stdout=self.answer, stderr="")
-        if function == "svc_bot_native_session" and self.inner is None:  # a ready session has no turn to end here
-            return SimpleNamespace(returncode=0 if self.answer == "ready" else 3, stdout="11\t22\tidle", stderr="")
-        return self.inner.call(function, *args, timeout=timeout)
+    def session_state(self, *args):
+        self.calls.append(("session_state", args))
+        return self.answer
+
+    def native_session(self, *args, **kwargs):
+        if self.inner is not None:
+            return self.inner.native_session(*args, **kwargs)
+        return SessionPane(11, 22, True) if self.answer == "ready" else None
 
 
 class FailingObserver:
@@ -132,9 +134,14 @@ class FailingObserver:
     def __init__(self):
         self.calls = []
 
-    def call(self, function, *args, timeout=30):
-        self.calls.append((function, args))
-        return SimpleNamespace(returncode=3, stdout="", stderr="observer refused")
+    def native_session(self, *args, **kwargs):
+        self.calls.append(("native_session", args))
+        return None
+
+    def session_state(self, *args):
+        from claudlobby.supervision_inventory import InventoryError
+        self.calls.append(("session_state", args))
+        raise InventoryError("observer refused")
 
 
 @pytest.fixture
@@ -285,7 +292,7 @@ def test_a_failing_session_observer_raises_and_marks_nothing(monkeypatch, privat
         run()
     assert "session_gone" not in store.load()["consumers"]["bot"]
     # The look at the bot, and then the one that decides whether the update may close itself.
-    assert [name for name, _ in adapter.calls] == ["svc_bot_native_session", *["svc_bot_session_observe"] * 2]
+    assert [name for name, _ in adapter.calls] == ["native_session", *["session_state"] * 2]
     assert events == []  # it is found before the first stop
 
 
@@ -406,13 +413,14 @@ def test_update_adopts_running_session_but_leaves_stopped_bot_and_optional_hando
     assert stopped == ["bot"] and result["request_id"] == "original"
     assert (optional.read_bytes(), optional.stat().st_ino) == retained
     assert bool(adapter.calls) == (disposition == "running")
-    assert all(name == "svc_bot_native_session" for name, _ in adapter.calls)
+    assert all(name == "native_session" for name, _ in adapter.calls)
 
 
 @pytest.mark.parametrize("interrupt_second_entry", [False, True])
 def test_publication_commits_config_before_restore(tmp_path, monkeypatch, interrupt_second_entry):
     import sys
-    from claudlobby import installation as locations
+    from claudlobby import git_update
+    from claudlobby.standalone import installation as locations
 
     data = record()
     interpreter = Path(sys.executable).resolve()
@@ -431,7 +439,7 @@ def test_publication_commits_config_before_restore(tmp_path, monkeypatch, interr
     expected_launcher = (f"#!{interpreter}\n".encode()
                          + Path(locations.__file__).read_bytes())
     expected_updater = (f"#!{interpreter}\n".encode()
-                        + Path(locations.__file__).with_name("git_update.py").read_bytes())
+                        + Path(git_update.__file__).read_bytes())
     monkeypatch.setattr(operation, "_schema", lambda *_: 14)
     monkeypatch.setattr(operation, "_head", lambda *_: "target")
     monkeypatch.setattr(operation, "read_rendered", lambda *_: "render")
@@ -470,7 +478,7 @@ def test_publication_takes_back_the_shared_access_an_older_job_gave_the_installe
     first code in the update, repairs it before the update is done: bits only go, none is
     added, and no symbolic link is followed."""
     import stat
-    from claudlobby import installation as locations
+    from claudlobby.standalone import installation as locations
 
     data = record()
     data.update(phase="environment", maintenance=True, git_complete=True,
@@ -492,7 +500,8 @@ def test_publication_takes_back_the_shared_access_an_older_job_gave_the_installe
         source / ".git/config": (0o664, 0o644),
         source / ".git/objects": (0o775, 0o755),
         source / "claudlobby": (0o775, 0o755),
-        source / "claudlobby/installation.py": (0o664, 0o644),
+        source / "claudlobby/standalone": (0o775, 0o755),
+        source / "claudlobby/standalone/installation.py": (0o664, 0o644),
         source / "claudlobby/unchanged.py": (0o600, 0o600),
         source / "claudlobby/group_read.py": (0o640, 0o640),
         source / "claudlobby/read_only.py": (0o444, 0o444),
@@ -618,7 +627,8 @@ def test_mission_resume_preserves_a_new_edit_after_publication(tmp_path, monkeyp
 def test_software_publication_keeps_later_edits_and_refuses_changed_access(initial_store, monkeypatch, intent, cut):
     """A lost commit reply skips before_replace. The saved journal must still match the live files."""
     import sys
-    from claudlobby import active_config, config_install, config_evidence, installation
+    from claudlobby import active_config, config_install, config_evidence
+    from claudlobby.standalone import installation
     from claudlobby.config_plan import ConfigPlanBuilder, _digest, _json
 
     store, root = initial_store, initial_store.root
@@ -904,7 +914,7 @@ def test_schema_change_refuses_without_opening_or_initializing_db(monkeypatch):
 
 @pytest.fixture
 def initial_store(tmp_path):
-    from claudlobby.installation import Installation
+    from claudlobby.standalone.installation import Installation
     data = record()
     data.update(initialize=True, previous_config=None, consumers={}, sql_schema=operation.SQL_SCHEMA_VERSION,
                 candidate_config={"fingerprint": "initial", "identities": None,
@@ -934,7 +944,7 @@ def test_initialize_prepares_null_previous_without_creating_schema_or_identities
                                check_inputs=lambda: events.append("inputs"))
     context = SimpleNamespace(paths="frozen", fleet="example")
     package = SimpleNamespace()
-    adapter = SimpleNamespace(package=package, read=lambda *_: "catalog")
+    adapter = SimpleNamespace(package=package, catalog=lambda: "catalog")
     monkeypatch.setattr(operation.platform, "system", lambda: "Linux")
     shell_config = home / "shell-config"
     monkeypatch.setenv("XDG_CONFIG_HOME", str(shell_config))
@@ -1173,7 +1183,7 @@ def test_existing_update_includes_added_native_consumer_in_original_scope(initia
     previous = {"fingerprint": "previous", "identities": {}, "units": [], "supervision": placement}
     candidate = {**previous, "fingerprint": "candidate", "units": [{"source": "new.service"}]}
     rendered = SimpleNamespace(revision="target", fingerprint="render", check_inputs=lambda: None)
-    adapter = SimpleNamespace(package=None, read=lambda *_: "catalog")
+    adapter = SimpleNamespace(package=None, catalog=lambda: "catalog")
     monkeypatch.setattr(operation.platform, "system", lambda: "Linux")
     monkeypatch.setattr(operation, "_catalog", lambda *_: ("Linux", "", (), set(), {}))
     monkeypatch.setattr(operation, "read_current_config", lambda *_a, **_k: previous)
@@ -1216,7 +1226,8 @@ def test_existing_update_includes_added_native_consumer_in_original_scope(initia
 
 @pytest.mark.parametrize("drift", ["switch", "sibling", "publication", "enrollment", "order", "intent"])
 def test_software_publication_checks_even_without_a_review_hold(initial_store, monkeypatch, drift):
-    from claudlobby import config, config_evidence, git_update, update_job
+    from claudlobby import config, config_evidence, git_update
+    from claudlobby.standalone import update_job
     from claudlobby.config_plan import ConfigPlanBuilder
 
     store = initial_store
@@ -1234,7 +1245,7 @@ def test_software_publication_checks_even_without_a_review_hold(initial_store, m
     previous = {"fingerprint": "previous", "revision": basis["revision"], "units": [], "identities": None,
                 "fleets": {}, "owned_outputs": [], "supervision": placement}
     candidate = dict(previous, revision=rendered.revision, fingerprint="candidate")
-    adapter = SimpleNamespace(package=None, read=lambda *_: "catalog")
+    adapter = SimpleNamespace(package=None, catalog=lambda: "catalog")
     monkeypatch.setattr(operation, "_schema", lambda *_: 14)
     monkeypatch.setattr(operation.platform, "system", lambda: "Linux")
     monkeypatch.setattr(operation, "_catalog", lambda *_: ("Linux", "", (), set(), {}))
@@ -1355,7 +1366,7 @@ def test_initialize_database_does_not_adopt_foreign_final_file(initial_store, mo
 
 def test_an_unfinished_registry_scan_is_sent_whole_again(initial_store, monkeypatch):
     """Even when the names read back: they alone don't prove that the scan finished."""
-    from claudlobby import resources
+    from claudlobby.standalone import resources
     from claudlobby.plane.registry_emit import RegistryScanError
     store = initial_store
     store.record["initialization"] = {}
@@ -1395,7 +1406,7 @@ def test_an_unfinished_registry_scan_is_sent_whole_again(initial_store, monkeypa
 
 def test_an_ended_first_registry_scan_is_finished_first(initial_store, monkeypatch, ended):
     """#3529: a run asked to end lets the scan finish, so the next one has nothing to send again."""
-    from claudlobby import resources
+    from claudlobby.standalone import resources
     store, sent = initial_store, []
     store.record["initialization"] = {}
     monkeypatch.setattr(resources, "get_resources", lambda **_: object())
@@ -1655,9 +1666,9 @@ def test_a_computer_starts_with_no_team(tmp_path, monkeypatch, owner):
     from claudlobby import git_update as updater
     from claudlobby.active_config import read_current_config
     from claudlobby.git_update import read_update
-    from claudlobby.installation import _runtime_lock
+    from claudlobby.standalone.installation import _runtime_lock
     from claudlobby.plane.owner_source import inspect_source
-    from claudlobby.update_job import RESTART_NOTICE, update_job_label
+    from claudlobby.standalone.update_job import RESTART_NOTICE, update_job_label
     from tests.no_team_start import Case, default_on_jobs, job_name
     case = Case(tmp_path, monkeypatch, owner=owner)
     lease = _runtime_lock(case.installation)  # the guide's reader lease
@@ -1948,7 +1959,7 @@ def test_a_bot_lost_after_render_is_frozen_stopped_and_the_legacy_update_dispatc
 
     def observe(name, *args, **kwargs):
         result = call(name, *args, **kwargs)
-        if name == "svc_bot_session_observe" and args[-1] == bot:
+        if name == "session_state" and args[-1] == bot:
             observations.append(result.stdout)
         return result
 
@@ -2138,7 +2149,8 @@ def _as_the_script_runs(case, monkeypatch, *argv, without=(), launched=False):
     import contextlib
     import io
     import json as _json
-    from claudlobby import git_update as updater, installation as launcher
+    from claudlobby import git_update as updater
+    from claudlobby.standalone import installation as launcher
     environment = _script().update_environment(case.home)
     for key in without:
         environment.pop(key)
@@ -2580,7 +2592,7 @@ def test_forecast_preserves_uncertainty_about_edits_stops_and_timer_holds(tmp_pa
 def test_plan_rechecks_catalog_and_never_retries_stable_denial(tmp_path, monkeypatch, case):
     from time import monotonic
     from claudlobby import active_config, config_units, supervision_inventory, update_plan
-    from claudlobby.installation import Installation
+    from claudlobby.standalone.installation import Installation
     from tests.settle_clock import settle_clock
 
     root = tmp_path / "data"
@@ -2602,18 +2614,17 @@ def test_plan_rechecks_catalog_and_never_retries_stable_denial(tmp_path, monkeyp
     catalog = f"manager\tLinux\ndirectory\t{tmp_path}\n"
 
     class Native:
-        def __init__(self, package, *, batch_launchd, remaining):
+        def __init__(self, package, *, runner, batch_launchd, remaining):
             assert batch_launchd and 0 < remaining() <= 5
             self.package = package
 
-        def read(self, function):
-            assert function == "svc_inventory_catalog"
-            reads.append(function)
+        def catalog(self):
+            reads.append(catalog)
             return catalog
 
-        def call(self, function, *_args, **_kwargs):
-            assert function == "svc_activation_assert_external_each"
-            return SimpleNamespace(returncode=0, stdout="1\n" if case == "denied" else "0\n")
+        def caller_statuses(self, caller, pairs, *, timeout):
+            assert len(pairs) == 1
+            return (1 if case == "denied" else 0,)
 
     def inventory(*_args, **_kwargs):
         if case == "moved" or case == "denied" and len(reads) == 1:
@@ -2660,7 +2671,7 @@ def test_plan_retry_counts_work_toward_backoff_without_extending_settle_window(
         tmp_path, monkeypatch, first, retry, expected):
     from claudlobby import git_update, supervision_inventory, update_plan
     from claudlobby.command_result import CommandFailure
-    from claudlobby.installation import Installation
+    from claudlobby.standalone.installation import Installation
 
     now, starts = [0.0], []
     clock = SimpleNamespace(monotonic=lambda: now[0])
@@ -2707,7 +2718,7 @@ def test_plan_retry_counts_work_toward_backoff_without_extending_settle_window(
 def test_plan_reports_running_out_of_time_as_a_time_out_never_a_change(tmp_path, monkeypatch, case):
     from claudlobby import git_update, supervision_inventory, update_plan
     from claudlobby.command_result import CommandFailure
-    from claudlobby.installation import Installation
+    from claudlobby.standalone.installation import Installation
 
     now, reads = [0.0], []
     clock = SimpleNamespace(monotonic=lambda: now[0])
@@ -2751,14 +2762,15 @@ def test_plan_reports_running_out_of_time_as_a_time_out_never_a_change(tmp_path,
 
 
 def test_the_launcher_copies_the_host_policy_variable_name():
-    from claudlobby import config, installation
+    from claudlobby import config
+    from claudlobby.standalone import installation
     assert installation._HOST_POLICY_ENV == config.HOST_OVERRIDE_ENV
 
 
 def test_the_launcher_says_where_the_accounts_service_manager_answers(tmp_path, monkeypatch):
     """`sudo -iu ACCOUNT` names no XDG_RUNTIME_DIR. What the caller names stays."""
     import os
-    from claudlobby import installation as launcher
+    from claudlobby.standalone import installation as launcher
     place = launcher.Installation(directory=tmp_path / "install", data_root=tmp_path / "data")
     with monkeypatch.context() as linux:
         linux.setattr(launcher.sys, "platform", "linux")
@@ -2790,7 +2802,7 @@ def test_the_launcher_names_its_browser_familys_host_policy(tmp_path, monkeypatc
     An explicit variable wins, and any other layout gets nothing. Through it, the
     update the shell asks for keeps the lasting service its policy arms.
     """
-    from claudlobby import installation as launcher
+    from claudlobby.standalone import installation as launcher
     from tests.no_team_start import Case
     home = tmp_path / "account"
     case = Case(tmp_path, monkeypatch, owner="on", home=home)
@@ -3076,6 +3088,7 @@ def _two_bots(tmp_path):
         (tmp_path / bot).mkdir()
         data["consumers"][key] = {"intent": {
             "manager": "Linux", "target": key, "scheduled": False, "phase": "bots",
+            "installed": [{"path": str(tmp_path / (bot + ".service"))}],
             "bot_binding": [str(tmp_path / bot), bot, "/tmp/private"], "disposition": "running",
             "declaration": {"scope": "bot", "fleet": "example", "bot": bot}}}
     data["scope"] = _scope(data["consumers"])
@@ -3110,15 +3123,25 @@ def test_quiesce_tells_every_running_bot_first_and_stops_the_lead_before_its_tea
     assert (marker["by"], marker["reason"], marker["request_id"]) == ("update", "projects change", "original")
 
 
-def test_restore_clears_markers_delivers_held_and_tells_the_lead_once(tmp_path, monkeypatch, capfd):
+@pytest.mark.parametrize("failed_bot", [None, "a-worker", "bot", "lost-during-restore", "stopped-after-loss"])
+def test_restore_clears_markers_delivers_held_and_tells_the_lead_once(tmp_path, monkeypatch, failed_bot):
     from claudlobby import planned_restart
     data = _two_bots(tmp_path)
     data.update(phase="restore", config_committed=True)
     for bot in ("lead", "worker"):
         planned_restart.write_marker(tmp_path / bot, request_id="original", reason="projects change")
     store = Store(data)
+    store.root = tmp_path
+    queue = tmp_path / planned_restart.HELD
+    queue.mkdir(parents=True, mode=0o700)
+    (queue / "held.json").write_text("{}")
     monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: data["candidate_config"])
+    stopped = failed_bot == "stopped-after-loss"
+    lost = stopped or failed_bot == "lost-during-restore"
+    blocked = {failed_bot, "timer"} if failed_bot and not lost else set()
     def restore(store, key, *_, **__):
+        if key in blocked:
+            raise UpdateError("restore pending")
         current = store.load()
         current["consumers"][key]["restore"] = "done"
         store.save(current)
@@ -3126,24 +3149,177 @@ def test_restore_clears_markers_delivers_held_and_tells_the_lead_once(tmp_path, 
     monkeypatch.setattr(operation, "_fleets", lambda *_args: {
         "example": SimpleNamespace(fleet=SimpleNamespace(name="example", manager="lead"))})
     seen, notices = [], []
-    def deliver(root, package):
+    def deliver(root, package, consumed=None, checkpoint=None):
         seen.append([planned_restart.marker_path(tmp_path / bot).exists() for bot in ("lead", "worker")])
-        return {"example": {"delivered": ["worker", "worker"], "undelivered": []}}
+        recipient = "lead" if stopped else "worker"
+        return {"example": {"delivered": [recipient, recipient], "undelivered": []}}
     monkeypatch.setattr(planned_restart, "deliver_held", deliver)
     monkeypatch.setattr(operation, "_notify_lead",
                         lambda context, package, notice, request_id: notices.append(
                             (context.fleet.name, context.fleet.manager, notice)))
-    result = operation.restore_operation(store, None)
+    class Sessions(SessionAdapter):
+        absent = None
+
+        def unit_state(self, file, target):
+            assert stopped and target == "a-worker"
+            return ("not-found", "not-found", "inactive")
+
+        def session_state(self, *args):
+            self.answer = "absent" if args[-1] == self.absent else "ready"
+            return super().session_state(*args)
+
+    sessions = Sessions()
+    if lost:
+        sessions.absent = "a-worker"
+    result = operation.restore_operation(store, sessions)
+    if lost:
+        assert set(result["health_errors"]) == {"a-worker"}
+        assert not seen and not notices and not result.get("restarted_notified")
+        if stopped:
+            from claudlobby.stop_record import write_stop
+            write_stop(tmp_path / "worker", by="operator", reason=None, request_id="stop")
+            # A written stop alone is not proof that the unit has gone.
+            unit = tmp_path / "worker.service"
+            unit.touch()
+            assert set(operation.restore_operation(store, sessions)["health_errors"]) == {"a-worker"}
+            assert not seen and not notices
+            unit.unlink()
+        else:
+            sessions.absent = None
+        result = operation.restore_operation(store, sessions)
+        if stopped:
+            assert result["consumers"]["a-worker"]["stop_asked"] and not result["health_errors"]
+    elif failed_bot:
+        assert result["phase"] == "done" and set(result["health_errors"]) == blocked
+        assert not result.get("restarted_notified") and not seen and not notices
+        assert all(planned_restart.marker_path(tmp_path / bot).exists() for bot in ("lead", "worker"))
+        # The other bot lost its session after its successful restore was saved.
+        blocked.remove(failed_bot)
+        sessions.absent = "bot" if failed_bot == "a-worker" else "a-worker"
+        result = operation.restore_operation(store, sessions)
+        assert set(result["health_errors"]) == {sessions.absent, "timer"}
+        assert not result.get("restarted_notified") and not seen and not notices
+        assert all(planned_restart.marker_path(tmp_path / bot).exists() for bot in ("lead", "worker"))
+        # The same update continues. A timer still pending must not keep the team waiting.
+        sessions.absent = None
+        sessions.calls.clear()
+        result = operation.restore_operation(store, sessions)
+        assert sorted(args[-1] for _, args in sessions.calls) == ["a-worker", "bot"]
+        assert set(result["health_errors"]) == {"timer"}
     assert result["phase"] == "done" and result["restarted_notified"]
     assert seen == [[False, False]], "markers are cleared before anything held is sent again"
     assert notices == [("example", "lead", "Your team restarted for the projects change and is back. "
                         "2 messages sent during the restart reached their teammates. Carry on with your work.")]
-    # A later pass (a health error read again) neither redelivers nor notifies again.
-    result["phase"] = "restore"
-    result["health_errors"] = {"bot": "pending"}
-    store.save(result)
-    operation.restore_operation(store, None)
+    # A later pass, including timer recovery, neither redelivers nor notifies again.
+    blocked.clear()
+    done = operation.restore_operation(store, None)
+    assert done["request_id"] == "original" and not done["health_errors"]
     assert len(seen) == 1 and len(notices) == 1
+
+
+@pytest.mark.parametrize("active", [False, True])
+def test_marker_cleanup_failure_holds_only_an_active_restart(tmp_path, monkeypatch, active):
+    from claudlobby import planned_restart
+    data = _two_bots(tmp_path)
+    data.update(phase="restore", config_committed=True)
+    for item in data["consumers"].values():
+        item["restore"] = "done"
+    data["consumers"]["a-worker"]["restore"] = "files"
+    store = Store(data)
+    store.root = tmp_path
+    notices = []
+    monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: data["candidate_config"])
+    monkeypatch.setattr(operation, "_fleets", lambda *_: {
+        "example": SimpleNamespace(fleet=SimpleNamespace(name="example", manager="lead"))})
+    monkeypatch.setattr(operation, "_notify_lead", lambda context, package, body, request: notices.append(body))
+    def fail(*args, **kwargs):
+        raise UpdateError("start failed")
+    def denied(*args):
+        raise PermissionError("marker could not be removed")
+    monkeypatch.setattr(operation, "restore_consumer", fail)
+    monkeypatch.setattr(planned_restart, "clear_marker", denied)
+    if active:
+        (tmp_path / "state").mkdir()
+        (tmp_path / "state/update.json").write_text(json.dumps(data))
+        planned_restart.write_marker(tmp_path / "worker", request_id="original", reason="projects change")
+        with pytest.raises(PermissionError):
+            operation.restore_operation(store, SessionAdapter())
+        assert not notices and store.record["phase"] == "restore"
+    else:
+        done = operation.restore_operation(store, SessionAdapter())
+        assert done["phase"] == "done" and set(done["health_errors"]) == {"a-worker"}
+        assert len(notices) == 1 and "worker" in notices[0]
+
+
+@pytest.mark.parametrize("missing", [False, True, "stays"])
+def test_interrupted_notice_keeps_original_counts_and_reserves_only_its_fleet(tmp_path, monkeypatch, missing):
+    from claudlobby import planned_restart
+    data = _two_bots(tmp_path)
+    data.update(phase="done", config_committed=True, health_errors={"bot": "not ready"})
+    data["consumers"]["a-worker"]["intent"]["declaration"]["fleet"] = "first"
+    data["consumers"]["bot"]["intent"]["declaration"]["fleet"] = "second"
+    if missing == "stays":
+        data["stays"] = {"sender": deepcopy(data["consumers"]["bot"])}
+        data["consumers"]["bot"]["intent"]["declaration"]["fleet"] = "first"
+    data["scope"] = _scope(data["consumers"])
+    for key, item in data["consumers"].items():
+        item["restore"] = "pending" if key == "bot" else "done"
+    data["consumers"]["bot"]["restore_error"] = data["health_errors"]["bot"]
+    store = Store(data)
+    store.root = tmp_path
+    queue = tmp_path / planned_restart.HELD
+    queue.mkdir(parents=True, mode=0o700)
+    (queue / "held.json").write_text("{}")
+    monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: data["candidate_config"])
+    def team(name):
+        return SimpleNamespace(fleet=SimpleNamespace(name=name, manager="lead"))
+
+    resolved = {"first": team("first")}
+    if not missing:
+        resolved["second"] = team("second")
+    monkeypatch.setattr(operation, "_fleets", lambda *_: resolved)
+    drains, notices = [], []
+
+    def restore(store, key, *_, **__):
+        assert key == "bot"
+        current = store.load()
+        current["consumers"][key]["restore"] = "done"
+        store.save(current)
+
+    def deliver(*_):
+        drains.append(True)
+        report = {fleet: {"delivered": ["worker"], "undelivered": []} for fleet in ("first", "second")}
+        if missing == "stays":
+            report["second"] = {"delivered": [], "undelivered": ["worker"]}
+        return report
+
+    class Cut(BaseException):
+        pass
+
+    def notify(fleet, package, body, request_id):
+        notices.append((fleet.fleet.name, body, request_id))
+        if fleet.fleet.name == "first":
+            raise Cut()
+        return "submitted"
+
+    monkeypatch.setattr(operation, "restore_consumer", restore)
+    monkeypatch.setattr(planned_restart, "deliver_held", deliver)
+    monkeypatch.setattr(operation, "_notify_lead", notify)
+    with pytest.raises(Cut):
+        operation.restore_operation(store, SessionAdapter())
+    interrupted = store.load()
+    assert interrupted["phase"] != "done" or interrupted["health_errors"]
+    resolved["second"] = team("second")
+    done = operation.restore_operation(store, SessionAdapter())
+    body = planned_restart.lead_notice(1, 0, reason="projects change")
+    second = planned_restart.lead_notice(0, 1, reason="projects change", bots=[]) if missing == "stays" else body
+    assert notices == [("first", body, "original"), ("second", second, "original")]
+    assert drains == [True]
+    assert done["restarted_notified"] and not done["health_errors"]
+    expected = {"message": body, "delivered": 1, "undelivered": 0}
+    sender = {"message": second, "delivered": 0, "undelivered": 1} if missing == "stays" else expected
+    assert done["restart_notices"] == {"first": dict(expected, status="unknown"),
+                                       "second": dict(sender, status="submitted")}
 
 
 # The `.env` levels during an update (#3401): their on/off switches are what a render was made with, and

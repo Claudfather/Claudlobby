@@ -20,9 +20,9 @@ PACKAGE = Path(__file__).resolve().parent.parent / "claudlobby"
 #: (module, function, name) sites that predate this test. A ratchet: the list
 #: may only shrink, and a fixed site must be removed from it.
 KNOWN = {
-    ("installation.py", "_committed_unit", "platform"):
+    ("standalone/installation.py", "_committed_unit", "platform"):
         "under the in-flight runtime port (#3070); left to that work",
-    ("installation.py", "_native_shell", "platform"):
+    ("standalone/installation.py", "_native_shell", "platform"):
         "under the in-flight runtime port (#3070); left to that work",
     ("commands/host_owner_setup.py", "_computer_ready", "socket"):
         "predates this test; the function makes no call to the socket module",

@@ -29,6 +29,9 @@ START_BYTES = OUTPUT_BYTES
 CHOICES_BYTES = 131072
 MAX_FRAMES = 128
 TOTAL_BYTES = 262144
+#: What stands beside an open card (``approve``'s ``beside``) has a total of its own, and leaves the run's own frames
+#: at least half of ``MAX_FRAMES``: it can use up nothing that an answer needs.
+BESIDE_BYTES = 655360
 IDLE_SECONDS = 300
 ADMISSION_SECONDS = 1800
 #: How long a guide run's admission reads a started computer's operator gate again while the unit catalog
@@ -68,6 +71,15 @@ class StdioRefused(Exception):
         super().__init__(code)
 
 
+class Declined(StdioRefused):
+    """A no to an ``answer_request`` card that names the person as a yes does (``alias``). The answer run records it;
+    to anybody else it is a declined card like any other, and nothing is recorded."""
+
+    def __init__(self, alias):
+        self.alias = alias
+        super().__init__("declined")
+
+
 @contextmanager
 def _deferred_stops(stopped):
     """Record stop signals across owned startup/drain without throwing through it."""
@@ -100,6 +112,8 @@ class OwnerStdio:
         self._named = False
         self._partial_since = None
         self._computer = False
+        #: What stands beside the open card, how much of it went out, and what is left of its line that has begun.
+        self._beside, self._beside_bytes, self._line = None, 0, b""
         #: The digest and expiry of the last proposal approved, for a caller that binds its yes to that exact card.
         self.approved = self.approved_expires_at = None
 
@@ -113,7 +127,8 @@ class OwnerStdio:
         if (len(raw) > limit or self._output_bytes > TOTAL_BYTES
                 or self._output_seq > MAX_FRAMES):
             raise StdioRefused("output_limit")
-        end = time.monotonic() + 5
+        end = time.monotonic() + (15 if self._line else 5)
+        raw, self._line = self._line + raw, b""  # a line that has begun ends first
         try:
             while raw:
                 remaining = end - time.monotonic()
@@ -125,6 +140,40 @@ class OwnerStdio:
                 raw = raw[count:]
         except OSError:
             raise StdioRefused("output_unavailable") from None
+
+    def _wait(self, remaining):
+        """Whether something arrived within ``remaining`` seconds. Meanwhile what stands beside the open card goes out, a
+        little at a time and only as fast as the other end takes it, so an answer never waits for it."""
+        end = None if remaining is None else time.monotonic() + remaining
+        while True:
+            left = None if end is None else max(0, end - time.monotonic())
+            beside = self._beside if not self._line else None
+            readable, writable, _ = select.select([self.incoming, *([beside] if beside else ())],
+                                                  [self.outgoing] if self._line else (), (), left)
+            if self.incoming in readable:
+                return True
+            if writable:
+                try:
+                    self._line = self._line[os.write(self.outgoing, self._line[:512]):]
+                except OSError:
+                    raise StdioRefused("output_unavailable") from None
+            elif readable:
+                self._line = self._next_beside()
+            else:
+                return False
+
+    def _next_beside(self):
+        """The next line of what stands beside the card, or nothing more of it: at its end, and once it is too much."""
+        body = self._beside.next()
+        if body is not None:
+            raw = wire({**body, "version": 1, "type": "picture", "seq": self._output_seq + 1, "session_id": self.session_id})
+            if (len(raw) <= OUTPUT_BYTES and self._beside_bytes + len(raw) <= BESIDE_BYTES
+                    and self._output_seq < MAX_FRAMES // 2):
+                self._output_seq += 1
+                self._beside_bytes += len(raw)
+                return raw
+        self._beside = None
+        return b""
 
     def hello(self):
         self.emit("hello", profile="owner-setup-v1")
@@ -143,7 +192,7 @@ class OwnerStdio:
                     remaining = expiry if remaining is None else min(remaining, expiry)
                 if remaining is not None and remaining <= 0:
                     raise StdioRefused("expired")
-                if not select.select([self.incoming], [], [], remaining)[0]:
+                if not self._wait(remaining):
                     raise StdioRefused("expired")
                 part = os.read(self.incoming, min(4096, limit - len(self._buffer)))
                 if not part:
@@ -196,7 +245,8 @@ class OwnerStdio:
         most one intent: the link intent, ``link_claude``, which is ``true``, or ``"replace"``
         when the person asked for a new sign-in in place of the saved one, or ``"signin"`` and
         ``"signin_replace"`` for the same two with the sign-in over this run (``link_signin.py``), or
-        the answer intent, ``answer``: ``{"permission_id", "decision"}``, one request's answer;
+        the answer intent, ``answer``: ``{"permission_id", "decision"}``, one request's answer, with
+        ``pictures`` from a page that can show them;
         or the team intent, ``start_team``: ``{"goal": ...}`` (1 to 2000 code points, well
         formed, no NUL) to start a team, ``{"choices", "team_id"}`` to start the team a person put together,
         or ``{}``, which starts a team with no goal or
@@ -222,7 +272,7 @@ class OwnerStdio:
                                   or re.fullmatch(r"[0-9a-f]{64}", value["binding_sha256"]) is None)):
             raise StdioRefused()
         if value["finish_setup"] is not None:
-            from ..installation import _setup_binding, InstallationError
+            from ..standalone.installation import _setup_binding, InstallationError
             try:
                 if type(value["finish_setup"]) is not list:
                     raise InstallationError("invalid completion")
@@ -254,8 +304,12 @@ class OwnerStdio:
                 raise StdioRefused()
         return value
 
-    def approve(self, action, scope, *, original=True, expires_at=None, long=False):
-        """``long``: a card that takes a while to read. It may be ``CHOICES_BYTES`` and stays open as long as the run may."""
+    def approve(self, action, scope, *, original=True, expires_at=None, long=False, beside=None):
+        """``long``: a card that takes a while to read. It may be ``CHOICES_BYTES`` and stays open as long as the run may.
+
+        ``beside``: what the page may show beside this card while it is open, as ``picture`` frames. It is no part of the
+        proposal and its digest, and ends with the answer. It has a ``fileno()`` that is readable when ``next()`` has the
+        body of a frame, or None once there is no more (``page_picture.Beside``)."""
         if action not in _ACTIONS or self._pending is not None:
             raise ValueError("unknown or overlapping guide proposal")
         idle = self._began + ADMISSION_SECONDS - time.monotonic() if long else IDLE_SECONDS
@@ -275,21 +329,21 @@ class OwnerStdio:
         try:
             self.emit("proposal", proposal_id=identifier, digest=digest, proposal=proposal,
                       limit=CHOICES_BYTES if long else OUTPUT_BYTES)
+            self._beside = beside
             value = self._read({"decide"}, expires_at=expiry, idle=idle)
             if (value["proposal_id"] != identifier or value["digest"] != digest
                     or type(value["approve"]) is not bool):
                 raise StdioRefused()
             if not value["approve"]:
-                raise StdioRefused("declined")
+                if action != "answer_request" or value["actor_alias"] is None:  # the card is closed, no more
+                    raise StdioRefused("declined")
+                raise Declined(self._start_name(value))
             # A yes to a stop says whether to cut the bots off, and always yes where the card offers only that.
             if action == "stop_team" and (type(value["now"]) is not bool or scope["now"] and not value["now"]):
                 raise StdioRefused()
             self.approved, self.approved_expires_at = digest, expiry
             if action in ("actor_alias", "finish_team", "answer_request"):  # these callers compare the start's name
-                from ..operation_context import _valid_human_alias
-                if not isinstance(value["actor_alias"], str) or not _valid_human_alias(value["actor_alias"]):
-                    raise StdioRefused()
-                return value["actor_alias"]
+                return self._start_name(value)
             if self._named:
                 from ..operation_context import sender_alias_refusal
                 if sender_alias_refusal(value["actor_alias"]) is not None:
@@ -297,8 +351,16 @@ class OwnerStdio:
                 return value["actor_alias"]
             return value["now"] if action == "stop_team" else original
         finally:
-            self._pending = None
+            self._beside = self._pending = None
             self._named = False
+
+    @staticmethod
+    def _start_name(value):
+        """The name in an answer whose caller compares it with the start's own."""
+        from ..operation_context import _valid_human_alias
+        if not isinstance(value["actor_alias"], str) or not _valid_human_alias(value["actor_alias"]):
+            raise StdioRefused()
+        return value["actor_alias"]
 
     def token(self, kind):
         if kind not in {"pairing", "workspace"}:
@@ -403,8 +465,10 @@ def _team_intent(value):
 
 def _answer_intent(value):
     """The start's answer intent: exactly ``{"permission_id", "decision"}``, a permission id and
-    ``approve`` or ``decline``. One request per run."""
-    return (type(value) is dict and set(value) == {"permission_id", "decision"}
+    ``approve`` or ``decline``. One request per run. ``pictures``, only ``true`` and only with ``approve``: the page
+    takes ``picture`` frames. One that says nothing of them ends the run at the first, so it gets none."""
+    return (type(value) is dict and set(value) - {"pictures"} == {"permission_id", "decision"}
+            and value.get("pictures", True) is True and ("pictures" not in value or value["decision"] == "approve")
             and isinstance(value["permission_id"], str)
             and re.fullmatch(r"perm_[0-9a-f]{32}", value["permission_id"]) is not None
             and value["decision"] in ("approve", "decline"))
@@ -541,7 +605,7 @@ def _updater_at_work(root):
     from pathlib import Path
     from ..git_update import _pending, read_update
     from ..plane.owner_setup import lease_held
-    from ..resources import _installation
+    from ..standalone.resources import _installation
     try:
         # Not by resolve_paths: that asks Git, and the updater may be moving the checkout just now.
         return lease_held(Path(root) / "state/update.lock") is True and _pending(read_update(_installation(None)))

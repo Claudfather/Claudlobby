@@ -34,7 +34,7 @@ from claudlobby.canary import Canary
 from claudlobby.canary_agent import HOOK_SHELL, hook_commands
 from claudlobby.context import native_environment
 from claudlobby.paths import Paths
-from claudlobby.resources import get_resources, selected_cli
+from claudlobby.standalone.resources import get_resources, selected_cli
 
 HOOK_SAMPLES = Path(__file__).with_name("cost_hook_samples.json")
 
