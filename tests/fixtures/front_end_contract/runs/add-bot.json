@@ -41,7 +41,7 @@
               "does": "looks"
             },
             "can": [
-              "Run commands on this computer under your account.",
+              "Run commands on this computer as example.",
               "Look things up on the web.",
               "Write to the others and hand work on."
             ],
@@ -90,6 +90,11 @@
                 "online-store/rhea": "Rhea",
                 "online-store/zoe": "Zoë"
               }
+            },
+            "runs_as": {
+              "account": "example",
+              "team_account": false,
+              "administrator": "not_seen"
             }
           }
         }
@@ -134,7 +139,7 @@
               "does": "looks"
             },
             "can": [
-              "Run commands on this computer under your account.",
+              "Run commands on this computer as example.",
               "Look things up on the web.",
               "Write to the others and hand work on."
             ],
@@ -183,6 +188,11 @@
                 "online-store/rhea": "Rhea",
                 "online-store/zoe": "Zoë"
               }
+            },
+            "runs_as": {
+              "account": "example",
+              "team_account": false,
+              "administrator": "not_seen"
             }
           }
         }
@@ -290,7 +300,7 @@
               "does": "looks"
             },
             "can": [
-              "Run commands on this computer under your account.",
+              "Run commands on this computer as example.",
               "Look things up on the web.",
               "Write to the others and hand work on."
             ],
@@ -345,6 +355,11 @@
                 "online-store/sol": "Sol",
                 "online-store/zoe": "Zoë"
               }
+            },
+            "runs_as": {
+              "account": "example",
+              "team_account": false,
+              "administrator": "not_seen"
             }
           }
         }
@@ -462,7 +477,7 @@
               "does": "changes"
             },
             "can": [
-              "Run commands on this computer under your account.",
+              "Run commands on this computer as example.",
               "Look things up on the web.",
               "Change files in its own copy of the project, on branches of its own.",
               "Install what the project needs, and run its tests and build.",
@@ -509,6 +524,11 @@
               "bots": {
                 "my-day/max": "Max"
               }
+            },
+            "runs_as": {
+              "account": "example",
+              "team_account": false,
+              "administrator": "not_seen"
             }
           }
         }
@@ -610,7 +630,7 @@
               "does": "changes"
             },
             "can": [
-              "Run commands on this computer under your account.",
+              "Run commands on this computer as example.",
               "Look things up on the web.",
               "Change files in its own copy of the project, on branches of its own.",
               "Install what the project needs, and run its tests and build.",
@@ -657,6 +677,11 @@
               "bots": {
                 "my-day/max": "Max"
               }
+            },
+            "runs_as": {
+              "account": "example",
+              "team_account": false,
+              "administrator": "not_seen"
             }
           }
         }
@@ -729,7 +754,7 @@
               "does": "looks"
             },
             "can": [
-              "Run commands on this computer under your account.",
+              "Run commands on this computer as example.",
               "Look things up on the web.",
               "Write to the others and hand work on."
             ],
@@ -780,6 +805,11 @@
                 "my-site/lee": "Lee",
                 "my-site/rae": "Rae"
               }
+            },
+            "runs_as": {
+              "account": "example",
+              "team_account": false,
+              "administrator": "not_seen"
             }
           }
         }
@@ -829,7 +859,7 @@
               "does": "looks"
             },
             "can": [
-              "Run commands on this computer under your account.",
+              "Run commands on this computer as example.",
               "Look things up on the web.",
               "Write to the others and hand work on.",
               "Use administrator rights, where this account has them."
@@ -873,6 +903,11 @@
               "bots": {
                 "tea-shop/ivo": "Ivo"
               }
+            },
+            "runs_as": {
+              "account": "example",
+              "team_account": false,
+              "administrator": "not_seen"
             }
           }
         }
@@ -964,7 +999,7 @@
               "does": "looks"
             },
             "can": [
-              "Run commands on this computer under your account.",
+              "Run commands on this computer as example.",
               "Look things up on the web.",
               "Write to the others and hand work on.",
               "Use administrator rights, where this account has them."
@@ -1009,6 +1044,11 @@
               "bots": {
                 "tea-shop/ivo": "Ivo"
               }
+            },
+            "runs_as": {
+              "account": "example",
+              "team_account": false,
+              "administrator": "not_seen"
             }
           }
         }

@@ -39,7 +39,8 @@ def test_the_root_steps_note_makes_an_account_the_bots_own(notes):
     assert runs_as._noted(1001, "claudlobby", HOME)
 
 
-@pytest.mark.parametrize("uid, name, home", [(1002, "claudlobby", HOME), (1001, "somebody", HOME), (1001, "claudlobby", "/home/other")])
+@pytest.mark.parametrize("uid, name, home", [(1002, "claudlobby", HOME), (1001, "somebody", HOME),
+                                             (1001, "claudlobby", "/home/other")])
 def test_a_note_counts_only_for_the_account_it_names(notes, uid, name, home):
     notes()
     assert not runs_as._noted(uid, name, home)
