@@ -160,10 +160,11 @@ def test_an_answer_is_recorded_once_as_the_person_this_computer_knows_and_reache
 
     shown, = site.read(f"tasks/{site.task.task_id}?fleet=example")["task"]["questions"]
     assert (shown["question"], shown["state"], shown["cannot_answer"]) == ("Open on Sundays?", "answered", None)
-    whole = {**other["answer"], "bot": "worker", "notified": True, "waits_for": None, "later": False}
-    assert shown["answer"] == whole
+    whole = {**other["answer"], "bot": "worker", "notified": True, "waits_for": None, "later": False, "chosen": None}
+    assert shown["answer"] == whole and shown["choices"] is None
     assert site.read("channel?fleet=example")["answers"] == [
-        {"question_id": site.id, "task_id": site.task.task_id, "question": "Open on Sundays?", "answer": whole}]
+        {"question_id": site.id, "task_id": site.task.task_id, "asked_at": shown["at"], "question": "Open on Sundays?",
+         "choices": None, "answer": whole}]
     assert "answers" not in site.read("channel") and site.read("waiting")["waiting"] == []
 
 
