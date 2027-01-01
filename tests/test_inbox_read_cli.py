@@ -87,7 +87,8 @@ def test_inbox_keeps_fleet_work_and_viewer_reports_separate(active, monkeypatch,
         "task_id": "wi_inbox", "assignment_id": None, "event_id": raise_id,
         "actor_uid": "actor_manager", "occurred_at": "2026-09-01T00:00:00Z",
         "by": "manager", "question": "Which\x1b[2J priority?",
-        "question_id": raise_id, "asker_uid": None, "asker_alias": None, "cannot_answer": "not_proven"}]
+        "question_id": raise_id, "asker_uid": None, "asker_alias": None, "choices": None,
+        "cannot_answer": "not_proven"}]
     assert first["attention"]["escalation_observation"] == (
         "currently_open_task_escalations_including_queued_work")
     assert first["attention"]["alert_window_hours"] == brief.ALERT_WINDOW_H
