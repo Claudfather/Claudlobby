@@ -50,6 +50,7 @@ RULES = [
     (("lead",), "then complete the task and reply to the original request with the result"),
     (("lead",), "Do not file issues or pre-scope unrequested work."),
     (("lead",), "A check-in never admits new work"),
+    (("lead",), "Give two to four choices where they choose between a few ways, and the number of the one you would take."),
     (("lead",), "in the original request thread, and send it only after they approve"),
     (WORKERS, "perform only the explicitly assigned task"),
     (WORKERS, "Any other bot gives the lead a draft and never sends it."),
