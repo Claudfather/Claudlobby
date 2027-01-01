@@ -1280,7 +1280,7 @@ def choices(owner_clock, tmp_path, monkeypatch):  # noqa: F811
     shop, bots = by_choice.asks(), by_choice.choices()["bots"]
     run(computer, "a-name-that-is-too-long", by_choice.asks(name="Online store " * 5))
     run(computer, "a-bot-with-a-persons-name", by_choice.asks(bots=[*bots[:2], {**bots[2], "name": "Owner"}]))
-    run(computer, "a-newer-form", by_choice.asks(form=3))
+    run(computer, "a-newer-form", by_choice.asks(form=4))
     computer.take("shop")
     run(computer, "a-project-name-that-is-taken", by_choice.asks(projects=["shop"]))
     run(computer, "a-card-that-also-lets-the-person-answer", by_choice.asks(**by_choice.ANSWERS), team_run.Channel(decline=True))
@@ -1296,6 +1296,14 @@ def choices(owner_clock, tmp_path, monkeypatch):  # noqa: F811
     run(computer, "finished-by-hand", {})
     run(computer, "asked-for-again-once-it-runs", shop)
     run(computer, "another-team-once-there-is-one", by_choice.asks(by_choice.OTHER))
+    computer.case.native.package = computer.case.package(computer.computer.revision)
+    beside = by_choice.asks(by_choice.OTHER, form=3, answers=False, name="Tea room")
+    with monkeypatch.context() as signed_out:
+        signed_out.setattr("claudlobby.team_add.signed_out_bots", lambda _snapshot: ["online-store/dee"])
+        run(computer, "another-team-while-a-bot-is-signed-out", beside)
+    with monkeypatch.context() as idle:
+        idle.setattr("claudlobby.plane.team_running.step", lambda *_looks: "none")
+        run(computer, "another-team-beside-the-first", beside)
     (tmp_path / "changed").mkdir()
     samples.say((tmp_path / "changed").resolve() / "home", "/home/claudlobby")
     changed = team_start.Started(tmp_path / "changed", monkeypatch)

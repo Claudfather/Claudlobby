@@ -94,26 +94,14 @@ def _aliases(access, installation):
     committed team: none where no configuration was committed yet, None where it cannot be read. Newest
     start wins. The name is the person's: it stays when they pair or link this computer again."""
     from ..active_config import config_absent
-    from .provider_signin import _names
-    from .team_start import _committed, _starts
+    from .team_start import _committed, allowed_starts
     fleets = _committed(access.root, installation, unread=None)
     if fleets is None:
         return {}, set() if config_absent(access.root) else None
-    if not os.path.lexists(access.path):
-        return {}, fleets
-    with access._connection() as conn:
-        own = access._own_revisions(conn)
-        starts = _starts(conn) if "team_starts" in _names(conn) else []
     aliases = {}
-    for start in starts:
-        revision = start["payload"].get("owner_revision")
-        if type(revision) is not int or revision not in own:
-            continue
-        messages = start["payload"].get("messages")
-        fleet = start["payload"].get("fleet")
-        if (fleet in fleets and fleet not in aliases and isinstance(messages, dict)
-                and messages.get("state") == "allowed" and isinstance(messages.get("alias"), str)):
-            aliases[fleet] = messages["alias"]
+    for start in allowed_starts(access):
+        if start.get("fleet") in fleets:
+            aliases.setdefault(start["fleet"], start["messages"]["alias"])
     return aliases, fleets
 
 

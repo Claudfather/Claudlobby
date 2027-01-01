@@ -1,4 +1,5 @@
-"""A first team on a computer the newer setup started with no team: its plan, its start and its finish.
+"""A team on a computer the newer setup started with no team: its plan, its start and its finish. It is the computer's first
+team or, for choices of form 3 (``team_choices.starts_beside``), one more beside the teams there.
 
 The run that adds the team (the computer run's team intent, ``host_owner_setup._team_run``) asks one
 card between the two entry points:
@@ -16,7 +17,8 @@ card between the two entry points:
 
 ``plan_choices`` is ``plan_team`` for a team a person put together (``team_choices.py``): the same admission, row and
 start, with the team, its file and its card from ``team_from_choices.make``. Its mission is in the team file, and
-it has no goal, so nothing is sent on the person's behalf and its lead greets them.
+it has no goal, so nothing is sent on the person's behalf and its lead greets them. Beside other teams it is looked at
+first as ``claudlobby fleet add`` does (``_ready_beside``), and its card names every bot that restarts for it.
 
 The finish (``host_owner_setup._card_messages``, through ``StartCard``) applies only what the card
 showed: messages on for this team under the card's name, with them answers to its bots' questions when
@@ -106,7 +108,7 @@ def _clear(access, installation):
     updater and its mark was lost, and ``_handed`` reads it as handed, even once a later update's
     record stands. Any other was never handed over. A start whose changed team file was kept is over
     too, whatever its mark (``team_state`` answers ``failed`` for it until then)."""
-    from ..git_update import UpdateBusyError, UpdateStore, clear_unfinalized_addition
+    from ..git_update import UpdateBusyError, UpdateError, UpdateStore, clear_unfinalized_addition
     try:
         with UpdateStore(installation) as store:
             starts = []
@@ -125,12 +127,17 @@ def _clear(access, installation):
             return record
     except UpdateBusyError:
         raise AccessDenied("busy") from None
+    except UpdateError:
+        if not _committed(access.root, installation):
+            raise
+        # As ``fleet add`` says it. Mostly an update that was cut off: it is closed now, and left bots of a team here down.
+        raise AccessDenied("busy") from None
 
 
-def _admitted(access, package, record):
+def _admitted(access, package, record, *, beside=False):
     """The facts both entry points require, refused in the team run's order: started (``not_started``),
-    Claude linked (``not_linked``), no team (``team_exists``), no update in the way (``busy``), and no
-    team approval of today's guide. Returns the owner's revision and the workspace binding's snapshot."""
+    Claude linked (``not_linked``), no team (``team_exists``) unless this one starts ``beside`` others, no update in the
+    way (``busy``), and no team approval of today's guide. Returns the owner's revision and the workspace binding's snapshot."""
     from .owner_source import STARTED, start_state
     from .provider_signin import SigninRefused, environment_linked, team_retained
     state = start_state(access.root, package.installation)
@@ -142,7 +149,7 @@ def _admitted(access, package, record):
         linked = False
     if not linked:
         raise AccessDenied("not_linked")
-    if state == "team_added":
+    if state == "team_added" and not beside:
         raise AccessDenied("team_exists")
     if record is not None and (record["phase"] != "done" or record.get("health_errors")):
         raise AccessDenied("busy")
@@ -272,16 +279,30 @@ def _taken_teams(access, package):
         raise AccessUnavailable("the records cannot be read") from exc
 
 
-def _taken_projects(access):
-    """Every project's name in the projects folder, but one that a start here which stopped left behind, still fresh.
-    Only such a one is looked into: no other repository of the person's can slow a start or stop it."""
+def _in_teams(access, package):
+    """The projects on this computer that its teams have, as paths."""
+    from ..active_config import read_current_config, snapshot_context
+    current = read_current_config(access.root, installation=package.installation)
+    teams = [snapshot_context(access.root, fleet, item, bot=None, package=package).fleet
+             for fleet, item in current["fleets"].items()]
+    return {Path(project.local) for team in teams for bot in team.bots.values() for project in bot.projects if project.local}
+
+
+def _taken_projects(access, package):
+    """Every project's name in the projects folder, but one that a start here which stopped left behind, still fresh, and
+    that no team here has by now. Only such a one is looked into: no other repository of the person's can slow a start or
+    stop it."""
     from ..git_projects import PROJECTS_FOLDER, ProjectGitError, is_fresh_project, git_timeout
     folder = Path.home().resolve() / PROJECTS_FOLDER
     with access._connection() as conn:
         left = {start["payload"]["project"]["name"] for start in _starts(conn)
                 if start["state"] == "cleared" and start["payload"].get("project")}
     taken = {path.stem for path in folder.glob("*.git")} if folder.is_dir() else set()
-    for name in left & taken:
+    left &= taken
+    used = _in_teams(access, package) if left else set()
+    for name in left:
+        if folder / f"{name}.git" in used:
+            continue
         try:
             with git_timeout(GIT_SECONDS):
                 if is_fresh_project(folder / f"{name}.git", name):
@@ -300,14 +321,47 @@ def _choice_inputs(access, package, asked):
     account = folders()[1]
     made = make(asked["choices"], package, account_directory=account,
                 projects_directory=Path.home().resolve() / PROJECTS_FOLDER,
-                taken_teams=_taken_teams(access, package), taken_projects=_taken_projects(access))
+                taken_teams=_taken_teams(access, package), taken_projects=_taken_projects(access, package))
     name = made.names.project
     project = None if name is None else {"name": name, "path": str(_project(name))}
-    # A first team has no bot beside it, so none restarts. ``answers`` is there only when the page asked for it.
+    # ``answers`` is there only when the page asked for it. Who restarts isn't bound here: ``_restarts``.
     return made.content, {"goal": None, **asked, "mission": made.choices.mission, "fleet": made.names.team,
                           "card": {**made.card, "restart": [], **({"answers": True} if made.choices.answers else {})},
                           "account": str(account), "project": project,
                           **_bound(access, package, made.names.team, made.content)}
+
+
+def _ready_beside(access, package, inputs, content, *, live=True):
+    """With other teams here: refuses what would stop this one's start, in ``team_add``'s words, while they all still run;
+    ``unreadable`` when it can't be told."""
+    from ..active_config import read_current_config
+    from ..team_add import TeamAddRefused, ready_beside
+    try:
+        current = read_current_config(access.root, installation=package.installation, revision=package.source_revision)
+        if current["fleets"]:
+            ready_beside(package, current, Path(inputs["path"]), content, live=live)
+    except TeamAddRefused as exc:  # ``team_file``: a team's file, here or the new one, that can't be read
+        raise AccessDenied("unreadable" if exc.code == "team_file" else exc.code) from None
+    except (OSError, ValueError, RuntimeError):
+        raise AccessDenied("unreadable") from None
+
+
+def _restarts(access, package, inputs):
+    """What the card says of the other teams: ``restart``, every bot that restarts for this start, with its team and its
+    step (``too_many_restarts`` when a card can't name them all), and ``names`` where a person gave some. A team that
+    goes by the new one's name is left to its short one."""
+    from ..team_choices import spoken
+    from .mission_read import with_names
+    from .team_projects import restarting
+    try:
+        rows = restarting(access, package, inputs["fleet"])
+    except AccessDenied as exc:
+        raise AccessDenied("too_many_restarts" if exc.code == "too_many_bots" else exc.code) from None
+    names = with_names({"fleet": inputs["fleet"]}, access.root, package.installation,
+                       [(row["fleet"], row["bot"]) for row in rows]).get("names", {"teams": {}, "bots": {}})
+    new = spoken(inputs["card"]["team"]["shown"])
+    names = {**names, "teams": {team: name for team, name in names["teams"].items() if spoken(name) != new}}
+    return {"restart": rows, **({"names": names} if any(names.values()) else {})}
 
 
 def _fingerprint(inputs):
@@ -364,7 +418,8 @@ def plan_team(access, goal=None, *, checked=None):
 
 def _keep_plan(access, content, inputs, card, owner_revision, binding, seconds):
     """The one kept plan, in place of any other, for ``seconds``, with its card. ``kept_file`` is on the card when the
-    last start left a team file the person had changed; it is no part of what the yes binds."""
+    last start left a team file the person had changed; it is no part of what the yes binds. The bots that the card
+    says restart are kept beside what it binds: the start looks for one that isn't among them (``all_named``)."""
     from .starter_team import _plain_home
     plan_id, fingerprint = str(uuid4()), _fingerprint(inputs)
     with access._connection(write=True) as conn:
@@ -375,23 +430,30 @@ def _keep_plan(access, content, inputs, card, owner_revision, binding, seconds):
         conn.execute("DELETE FROM team_plans")
         conn.execute("INSERT INTO team_plans VALUES(?,?,?,?)", (plan_id, now, now + seconds, json.dumps(
             {**inputs, "fingerprint": fingerprint, "content": content.decode("utf-8"),
-             "owner_revision": owner_revision, "binding_snapshot": binding})))
+             "owner_revision": owner_revision, "binding_snapshot": binding, "restart": card.get("restart", [])})))
     return {"plan_id": plan_id, "fingerprint": fingerprint, "expires_at": now + seconds, "card": card}
 
 
 def plan_choices(access, asked, *, checked=None):
     """``plan_team`` for a team a person put together (``asked``: ``{"choices", "team_id"}``): the same gate, clearing
     and refusals, then ``ChoicesRefused`` for what the computer can't take. The card is ``make``'s, and the plan
-    is kept as long as a run may last: such a card takes a while to read."""
+    is kept as long as a run may last: such a card takes a while to read. Beside other teams ``_ready_beside``'s refusals
+    follow, and the card has ``_restarts``."""
     from ..commands.operator_check import operator_checked
     from ..commands.owner_stdio import ADMISSION_SECONDS
+    from ..team_choices import starts_beside
     from .owner_setup import managed_setup
     operator_checked(access.root, checked)
     package = managed_setup(access.root)
+    beside = starts_beside(asked["choices"])
     with _planning(access.root):
-        under = _admitted(access, package, _clear(access, package.installation))
+        under = _admitted(access, package, _clear(access, package.installation), beside=beside)
         content, inputs = _choice_inputs(access, package, asked)
-        return {**_keep_plan(access, content, inputs, inputs["card"], *under, ADMISSION_SECONDS),
+        card = inputs["card"]
+        if beside:
+            _ready_beside(access, package, inputs, content)
+            card = {**card, **_restarts(access, package, inputs)}
+        return {**_keep_plan(access, content, inputs, card, *under, ADMISSION_SECONDS),
                 "team": inputs["fleet"], "project": (inputs["project"] or {}).get("name")}
 
 
@@ -429,7 +491,8 @@ def start_team(access, plan_id, plan_fingerprint, goal, name, project, asked=Non
     the addition, so nothing is left but the cleared start's row.
 
     ``asked`` is what ``plan_choices`` planned, with ``project`` None for a team without one. Its yes given a
-    second time answers with the ids of the start it already became.
+    second time answers with the ids of the start it already became. Beside other teams everything that would stop it is
+    looked at once more, and it is ``preview_lapsed`` when a bot restarts by now that the card didn't name.
     """
     from ..commands import operator_context
     from ..commands.host_owner_setup import start_finish
@@ -437,8 +500,10 @@ def start_team(access, plan_id, plan_fingerprint, goal, name, project, asked=Non
     from ..paths import Paths
     from .owner_setup import _uuid, managed_setup, messages_shape
     from ..config import PROJECT_NAME_RE
-    from ..team_choices import ChoicesRefused
+    from ..published_state import ChangesNotLive
+    from ..team_choices import ChoicesRefused, starts_beside
     from .starter_team import first_team_source
+    from .team_projects import all_named
     root = access.root
     operator_context.require_operator_context(root)
     if not (asked and project is None) and (not isinstance(project, str) or not PROJECT_NAME_RE.fullmatch(project)):
@@ -459,7 +524,8 @@ def start_team(access, plan_id, plan_fingerprint, goal, name, project, asked=Non
     planned = plan.get("project")  # read only after the fingerprint check: a plan from before has no name
     if (planned["name"] if isinstance(planned, dict) else None) != project:
         raise AccessDenied("preview_lapsed")
-    under = _admitted(access, package, _clear(access, package.installation))
+    beside = asked is not None and starts_beside(asked["choices"])
+    under = _admitted(access, package, _clear(access, package.installation), beside=beside)
     if under != (plan.get("owner_revision"), plan.get("binding_snapshot")):
         raise AccessDenied("preview_lapsed")
     try:
@@ -473,12 +539,15 @@ def start_team(access, plan_id, plan_fingerprint, goal, name, project, asked=Non
         raise AccessDenied("preview_lapsed" if exc.code == "project_exists" else exc.code) from None
     if _fingerprint(inputs) != plan["fingerprint"]:  # the inputs bind the team file's sha256 too
         raise AccessDenied("preview_lapsed")
+    if beside:
+        _ready_beside(access, package, inputs, content, live=False)  # the addition looks at what isn't live, under its lock
     start = {"plan_fingerprint": plan_fingerprint, "fleet": inputs.get("fleet", first_team_source()["fleet"]),
              "path": inputs["path"], "sha256": inputs["sha256"], "goal": goal, "alias": name,
              "project": None if project is None else {"name": project, "path": _shown_path(project)},
              "binding_snapshot": under[1], "owner_revision": under[0],
              **({"team_id": asked["team_id"], "mission": inputs["mission"]} if asked else {}),
-             **({"answers": True} if inputs.get("card", {}).get("answers") is True else {})}
+             **({"answers": True} if inputs.get("card", {}).get("answers") is True else {}),
+             **({"beside": True} if beside else {})}
     request = []
 
     def stands(conn):
@@ -497,6 +566,8 @@ def start_team(access, plan_id, plan_fingerprint, goal, name, project, asked=Non
                          (record["request_id"], plan_id, access._now(), "prepared", json.dumps(start)))
 
     def checked():
+        if beside:
+            all_named(access, package, start["fleet"], plan["restart"])
         if project is not None:
             _make_project(Path(inputs["project"]["path"]), project)
         with access._connection() as conn:
@@ -504,14 +575,15 @@ def start_team(access, plan_id, plan_fingerprint, goal, name, project, asked=Non
     try:
         dispatched = start_addition(package.installation, files={inputs["path"]: content},
                                     previous_config=inputs["config"], settings=inputs["settings"],
-                                    recorded=recorded, checked=checked)
+                                    package=package, recorded=recorded, checked=checked)
     except BaseException as exc:
         if request:
             _cleared(access, package.installation, request[0])
         # Any other refusal of the addition (a pending update lost to another device, a team file
         # already there) is an update in the way: ``busy``. Listed last, so the specific ones win.
         refusal = {ProjectTaken: "preview_lapsed", ProjectUnavailable: "project_unavailable",
-                   AdditionLapsed: "preview_lapsed", UpdateBusyError: "busy", UpdateError: "busy"}
+                   AdditionLapsed: "preview_lapsed", ChangesNotLive: "unpublished_changes", UpdateBusyError: "busy",
+                   UpdateError: "busy"}
         code = next((code for kind, code in refusal.items() if isinstance(exc, kind)), None)
         if code is not None:
             raise AccessDenied(code) from None
@@ -557,6 +629,8 @@ class StartCard:
         self.fleet, self.alias = start["fleet"], start["alias"]
         #: Whether this start's own card said that the person may answer the bots' questions.
         self.answers = start.get("answers") is True
+        #: Whether the page asked in the form that also starts a team beside others: then its person keeps their name.
+        self.beside = start.get("beside") is True
 
     @staticmethod
     def schema(conn):
@@ -669,6 +743,43 @@ def record_opening(access, request_id, opening):
             raise AccessDenied("already_opened")
         conn.execute("UPDATE team_starts SET payload=? WHERE request_id=?",
                      (json.dumps({**payload, "opening": opening}), request_id))
+
+
+def allowed_starts(access):
+    """What the rows keep of the team starts here that this computer's owner approved, under this pairing or an earlier one
+    of theirs, and whose finish let them and the team write to each other. The newest first."""
+    if not os.path.lexists(access.path):
+        return []
+    with access._connection() as conn:
+        own, starts = access._own_revisions(conn), [start["payload"] for start in _starts(conn)]
+    return [start for start in starts if type(start.get("owner_revision")) is int and start["owner_revision"] in own
+            and isinstance(start.get("messages"), dict) and start["messages"].get("state") == "allowed"
+            and isinstance(start["messages"].get("alias"), str)]
+
+
+def own_names(access):
+    """``{alias: actor uid}``: the names recorded here that are this owner's already. One counts when a start of theirs
+    finished under it (``allowed_starts``), the records still give it the very id that start's rights are for, and they
+    first heard of it in that start's own team. What can't be read or told leaves every name out."""
+    from contextlib import closing
+    from .db import connect_ro, db_file
+    from .identity import lookup
+    from .schema_state import require_current_schema
+    own = {}
+    try:
+        with closing(connect_ro(db_file(access.root))) as conn:
+            conn.execute("BEGIN")
+            require_current_schema(conn)
+            for start in allowed_starts(access):
+                given = start["messages"]
+                alias, uid = given["alias"], given.get("actor_uid")
+                if isinstance(uid, str) and lookup(conn, "actor", alias) == uid and conn.execute(
+                        "SELECT 1 FROM events WHERE kind='system' AND event='operator_first_seen' "
+                        "AND subject_uid=? AND fleet_uid=?", (uid, given.get("fleet_uid"))).fetchone():
+                    own[alias] = uid
+    except Exception:
+        return {}
+    return own
 
 
 def recorded_start(access, request_id):
@@ -806,8 +917,9 @@ def _bots_not_back(record, fleet):
     return sorted(bots, key=lambda bot: bot["name"])
 
 
-def team_state(access, installation, live=None):
-    """The parts read's ``team.start``: where a team start on this computer stands. Reads only.
+def team_state(access, installation, live=None, *, team_id=None):
+    """The parts read's ``team.start``: where a team start on this computer stands. Reads only. It is the newest one that
+    counts, or with ``team_id`` the newest of that very team.
 
     ``none``, with a ``line`` when the last start stopped before it was handed to the updater (the next
     plan clears it); ``planning`` while a plan is being made; ``planned`` while an unexpired plan is kept
@@ -842,7 +954,7 @@ def team_state(access, installation, live=None):
     except FileNotFoundError:
         record = None
     with access._connection() as conn:
-        starts = _starts(conn)
+        starts = [start for start in _starts(conn) if team_id is None or start["payload"].get("team_id") == team_id]
         plans = (conn.execute("SELECT expires_at FROM team_plans").fetchall()
                  if "team_plans" in _names(conn) else [])
         now = access._now()

@@ -190,7 +190,8 @@ def _team(state):
     def ready(run, monkeypatch):
         from claudlobby import git_update
         from claudlobby.plane import team_start
-        monkeypatch.setattr(team_start, "team_state", lambda *_a: {"state": state, "request_id": "r"})
+        here = {"state": state} if state == "none" else {"state": state, "request_id": "r"}
+        monkeypatch.setattr(team_start, "team_state", lambda *_a, **_k: here)
         monkeypatch.setattr(team_start, "recorded_start", lambda *_a: None if state == "none" else SimpleNamespace(
             fleet="example", start={"goal": None}, alias="human:ada", answers=False))
         monkeypatch.setattr(git_update, "read_update", lambda installation: {"request_id": "r"})

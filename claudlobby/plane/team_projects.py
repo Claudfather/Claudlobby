@@ -126,6 +126,17 @@ def restarting(access, package, fleet, only=None):
     return bots
 
 
+def all_named(access, package, fleet, bots, only=None):
+    """Under the update lock: ``preview_lapsed`` when a bot restarts that the card didn't name (``bots``, its rows)."""
+    named = {(bot["fleet"], bot["bot"]) for bot in bots}
+    try:
+        now = restarting(access, package, fleet, only)
+    except AccessDenied:
+        raise AccessDenied("preview_lapsed") from None
+    if any((bot["fleet"], bot["bot"]) not in named for bot in now):
+        raise AccessDenied("preview_lapsed")
+
+
 def _team_bots(access, package, fleet):
     """The team's bots and each one's folder, from the committed configuration."""
     from ..active_config import read_current_config, snapshot_context
@@ -283,12 +294,15 @@ class AddedProject:
 
     def __init__(self, access, package, fleet, name, *, new, deadline):
         from ..git_projects import ProjectGitError, git_timeout, root_commits, usable_local_project
-        from .team_start import _project
+        from .team_start import _in_teams, _project
         self.access, self.package, self.fleet, self.name, self.new = access, package, fleet, name, new
         self.path, self.roots = project_path(name), None
         if new:
             with git_timeout(_left(deadline)):
                 _project(name)  # project_exists, project_unavailable
+            # One that nobody has worked in yet counts as free there: not while a team here has it.
+            if os.path.lexists(self.path) and self.path in _in_teams(access, package):
+                raise AccessDenied("project_exists")
         else:
             try:
                 with git_timeout(_left(deadline)):
@@ -431,16 +445,6 @@ class CardChange:
         if current != self.owner:
             raise AccessDenied("preview_lapsed")
 
-    def names_all(self):
-        """Under the update lock: ``preview_lapsed`` when a bot restarts that the card didn't name."""
-        named = {(bot["fleet"], bot["bot"]) for bot in self.card["bots"]}
-        try:
-            now = restarting(self.access, self.package, self.fleet, self.only)
-        except AccessDenied:
-            raise AccessDenied("preview_lapsed") from None
-        if any((bot["fleet"], bot["bot"]) not in named for bot in now):
-            raise AccessDenied("preview_lapsed")
-
     def still_right(self):
         """Under the update lock, just before a change is reserved: no team's goal is waiting to be sent and no start is
         unfinished (``goal_unsent``), no bot restarts that the card didn't name (``preview_lapsed``), and the copies of an
@@ -449,7 +453,7 @@ class CardChange:
         installation = self.package.installation
         if finish_waits(self.access, installation, team_state(self.access, installation)):
             raise AccessDenied("goal_unsent")
-        self.names_all()
+        all_named(self.access, self.package, self.fleet, self.card["bots"], self.only)
         if self.added is not None:
             self.added.unmoved()
 

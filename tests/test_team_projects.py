@@ -315,6 +315,7 @@ class Plan:
                 raise AccessDenied("project_exists")
             return team_projects.project_path(name)
         monkeypatch.setattr(team_start, "_project", project)
+        monkeypatch.setattr(team_start, "_in_teams", lambda access, package: set())
         def copies(access, package, fleet, name, path, roots, *, deadline):
             self.calls.append(("copies", roots))
             if "copy_differs" in self.refuse:

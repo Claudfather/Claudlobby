@@ -231,6 +231,21 @@ def _recording_on(paths, team, what):
         raise TeamAddRefused("recording_off", f"{refusal}.")
 
 
+def _own_prefix(current, team):
+    for other, item in current["fleets"].items():
+        if _parsed(Path(item["manifest"]), item["fleet"].encode()).service_prefix == team.service_prefix:
+            raise TeamAddRefused("prefix_taken", f"The team {other} already uses this team's service prefix.", [other])
+
+
+def ready_beside(package, current, path, content, *, live=True):
+    """What would stop the start of the team in ``content``, beside those this computer has (``current``), looked at
+    while they all still run: ``prefix_taken``, ``recording_off`` and all that ``_ready`` refuses. Reads only."""
+    team = _parsed(path, content)
+    _own_prefix(current, team)
+    _recording_on(Paths(package.installation.data_root, package=package, fleet_dir=path.parent), team, "team")
+    _ready(package, current, live=live)
+
+
 def _review(package, content, *, live=True):
     """The plan and what its ``review`` binds. A start leaves ``live`` to ``start_addition``, which
     checks it under the update lock."""
@@ -249,9 +264,7 @@ def _review(package, content, *, live=True):
     except OSError as exc:
         raise TeamAddRefused("folder_taken", f"{exc.filename} can't be read.", [name]) from exc
     team = _parsed(path, content, projects)
-    for other, item in current["fleets"].items():
-        if _parsed(Path(item["manifest"]), item["fleet"].encode()).service_prefix == team.service_prefix:
-            raise TeamAddRefused("prefix_taken", f"The team {other} already uses this team's service prefix.", [other])
+    _own_prefix(current, team)
     paths = Paths(root, package=package, fleet_dir=path.parent)
     try:
         report = validate(team, paths, migration_reader=claudron_compat.vault_migration_reader())

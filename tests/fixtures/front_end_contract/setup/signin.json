@@ -35,7 +35,7 @@
           "start": {
             "state": "none"
           },
-          "choices": 2,
+          "choices": 3,
           "requests_waiting": 0,
           "projects_change": null
         },
@@ -115,7 +115,7 @@
           "start": {
             "state": "none"
           },
-          "choices": 2,
+          "choices": 3,
           "requests_waiting": 0,
           "projects_change": null
         },
@@ -207,7 +207,7 @@
           "start": {
             "state": "none"
           },
-          "choices": 2,
+          "choices": 3,
           "requests_waiting": 0,
           "projects_change": null
         },
@@ -297,7 +297,7 @@
           "start": {
             "state": "none"
           },
-          "choices": 2,
+          "choices": 3,
           "requests_waiting": 0,
           "projects_change": null
         },
