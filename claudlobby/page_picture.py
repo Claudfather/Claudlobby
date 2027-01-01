@@ -37,6 +37,7 @@ import time
 from urllib.parse import quote, unquote, urlsplit
 
 from .git_projects import _MAIN, _SETTINGS, _env
+from .standalone.supervisor_systemd import page_picture_command, stop_page_picture
 
 #: Why there is no picture, as the approval card is told it.
 NONE = ("no_page", "needs_build", "no_browser", "busy", "failed")
@@ -232,10 +233,9 @@ def command(browser: Path, unit: str) -> list[str]:
         "RuntimeMaxSec": str(SECONDS), "TimeoutStopSec": "2", "RuntimeDirectory": unit, "RuntimeDirectoryMode": "0700",
         "WorkingDirectory": "/", "StandardError": "null"}
     locked = Path(__file__).with_name("_runtime_scripts") / "page-browser.py"
-    return ["/usr/bin/systemd-run", "--user", "--quiet", "--collect", "--pipe", f"--unit={unit}",
-            *(f"--property={name}={value}" for name, value in rules.items()), "--",
-            "/usr/bin/python3", "-I", str(locked), str(browser), str(runtime / unit),
-            str(MEMORY_MIB * 1024 * 1024), *ARGUMENTS]
+    return page_picture_command(unit, rules, [
+        "/usr/bin/python3", "-I", str(locked), str(browser), str(runtime / unit),
+        str(MEMORY_MIB * 1024 * 1024), *ARGUMENTS])
 
 
 class Browser:
@@ -265,7 +265,7 @@ class Browser:
             self.process.wait(1)
         except subprocess.TimeoutExpired:
             try:
-                subprocess.run(["/usr/bin/systemctl", "--user", "stop", self.unit], stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+                stop_page_picture(self.unit)
             except (OSError, subprocess.SubprocessError):
                 pass
             self.process.kill()

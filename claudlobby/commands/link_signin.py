@@ -46,7 +46,7 @@ class _Said:
 
 def _refused(exc):
     """The word for an admission that refused: ``busy`` for an update, else the refusal's own."""
-    from ..installation import InstallationError
+    from ..standalone.installation import InstallationError
     from ..plane.owner_access import AccessDenied
     if isinstance(exc, InstallationError):
         return StdioRefused("busy")
@@ -177,7 +177,7 @@ class _SignIn:
 def sign_in(consent, links, approval):
     """Run the sign-in ``approval`` (``LinkApproval.over_run``) stands for; the run's result, or a refusal that says
     in ``code_sent`` whether Claude was given a code."""
-    from ..installation import InstallationError
+    from ..standalone.installation import InstallationError
     from ..plane.owner_access import AccessDenied, AccessUnavailable
     signs = _SignIn(consent, links, approval)
     with _deferred_stops(signs.stopped):

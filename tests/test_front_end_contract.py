@@ -57,7 +57,7 @@ from claudlobby.stop_record import write_stop
 from claudlobby.task_queries import list_task_escalations
 from claudlobby.task_state import TASK_EMITTER
 from claudlobby.team_from_choices import Differs, OneMore
-from claudlobby.update_job import update_job_label
+from claudlobby.standalone.update_job import update_job_label
 from claudlobby.update_services import WaitsAtFirstUse
 from tests import (test_host_install as host, test_host_start_again as again, test_linux_system_preinstall as root_steps, test_owner_computer_run as link_run,
                    test_plane_owner_connected_actions_http as actions_door,
@@ -1407,7 +1407,7 @@ def link_over_run(tmp_path, monkeypatch):  # noqa: F811
 @pytest.fixture
 def first_setup(owner_clock, tmp_path, monkeypatch):
     """The computer guide on a computer nobody has set up yet, from its first card to its last."""
-    from claudlobby.update_job import RESTART_NOTICE, RUN
+    from claudlobby.standalone.update_job import RESTART_NOTICE, RUN
     samples, website = Samples(), guide._WORKSPACE_ORIGINS
     computer = link_run.Computer(tmp_path, monkeypatch)
     case, home = computer.case, tmp_path / "home"

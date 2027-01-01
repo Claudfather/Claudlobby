@@ -23,7 +23,7 @@ from uuid import UUID
 from .config import AlertSender, manager_alert_target
 from .context import Context
 from .message_transport import TransportDestination, _StartedFailure, _run
-from .resources import PackageResources
+from .standalone.resources import PackageResources
 
 
 ChannelStatus = Literal["submitted", "carrier_accepted", "suppressed", "failed", "unconfigured"]

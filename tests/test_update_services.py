@@ -1,4 +1,5 @@
 """Focused filesystem recovery and no-repeat native effect contracts."""
+from tests.package_fixtures import RecordedQuiet
 import base64
 from copy import deepcopy
 import hashlib
@@ -9,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from claudlobby.standalone.supervisor import ActivationResult, SupervisorRefused, UnitState
 from claudlobby import leave_alone
 from claudlobby import update_services as services
 from claudlobby.git_update import UpdateError
@@ -32,13 +34,20 @@ class Store:
         self.history.append(deepcopy(value))
 
 
-class Native:
+class Native(RecordedQuiet):
     def __init__(self):
         self.calls = []
         self.state = "disabled loaded inactive"
         self.fail_pause = False
         self.fail_resume = False
         self.session = "absent"
+
+    def unit_state(self, file, target):
+        from claudlobby.supervision_inventory import InventoryError
+        result = self.call("svc_inventory_state", file, target)
+        if result.returncode or len(result.stdout.split()) != 3:
+            raise InventoryError("unit state unavailable")
+        return UnitState(*result.stdout.split())
 
     def call(self, function, *args, timeout=30):
         self.calls.append((function, args))
@@ -692,7 +701,7 @@ def test_the_refusal_of_a_conversion_is_the_one_of_its_own(tmp_path, monkeypatch
         manager="Linux", domain="", root=tmp_path, release=None, parked={}, install_directory=tmp_path,
         declarations=[SimpleNamespace(source=Path(source))], placements=[{"source": source, "target": "example.service"}])
     monkeypatch.setattr(services, "_catalog", lambda _: ("Linux", "", None, None, None))
-    monkeypatch.setattr(Native, "read", lambda *_: "", raising=False)
+    monkeypatch.setattr(Native, "catalog", lambda self: "", raising=False)
     monkeypatch.setattr(services, "freeze_service_intent",
                         lambda *a, **k: freeze(None, *a[1:], **k, baseline=baseline))
     with pytest.raises(UpdateError, match="^This older installation can't be converted .* example.service"):
@@ -805,10 +814,10 @@ def test_on_a_mac_the_stop_would_refuse_what_the_update_refuses_at_its_beginning
             services.quiesce_consumer(store, row["target"], native)
         return
     # A timed job passes the comparison, and then the pause itself takes no such state.
-    script = Path(services.__file__).parent / "_runtime_scripts/supervisor.sh"
-    asked = subprocess.run(["bash", "-c", '. "$0"; _OS=Darwin; _svc_activation_saved "$1"', str(script),
-                            row["restore_native"]], capture_output=True, text=True)
-    assert asked.returncode == 3, asked.stderr
+    monkeypatch.setattr(sys, "platform", "darwin")
+    with pytest.raises(SupervisorRefused, match="invalid saved state"):
+        NativeAdapter(tmp_path, runner=lambda *a, **kw: pytest.fail("asked launchd")).activation_pause(
+            tmp_path / "example.plist", row["target"], row["restore_native"], "88")
 
 
 @pytest.mark.parametrize("frozen,observed,remedy", [
@@ -848,7 +857,8 @@ def test_adopted_clear_after_checkpoint_refuses_before_native_stop(tmp_path, mon
     native.state, native.session = row["saved_native"], "ready"
     def call(function, *args, **kwargs):
         return (observation if function == "svc_bot_native_session" else native).call(function, *args, **kwargs)
-    adapter = SimpleNamespace(package=observation.package, call=call)
+    adapter = SimpleNamespace(package=observation.package, call=call, caller_status=native.caller_status,
+                              activation_snapshot=native.activation_snapshot)
     # The existing native ownership boundary is independent of session metadata.
     monkeypatch.setattr(services, "_darwin", lambda *_: None)
     provider_record(bot, account, observation, OTHER)
@@ -963,13 +973,10 @@ class AddedNative(Native):
         self.state = "not-found not-found inactive"
         self.fail_start = False
 
-    def read(self, function, *args):
-        assert function == "svc_inventory_catalog"
+    def catalog(self):
         return "".join(["manager\tLinux\n", *(f"directory\t{item}\n" for item in (self.directory, *self.others))])
 
     def call(self, function, *args, timeout=30):
-        if function == "svc_inventory_catalog":
-            return SimpleNamespace(returncode=0, stdout=self.read(function), stderr="")
         if function == "svc_activation_start":
             self.calls.append((function, args))
             if self.fail_start:
@@ -1310,7 +1317,7 @@ def test_a_retry_takes_a_bot_that_somebody_started_as_it_runs(tmp_path, monkeypa
 def test_a_start_that_is_cut_off_leaves_nothing_of_what_the_try_before_it_read(tmp_path, monkeypatch):
     """#2737: the unit is loaded and starting by then, so it is no longer true that its service is not back."""
     from claudlobby import git_update, update_operation
-    from claudlobby.installation import bots_not_put_back
+    from claudlobby.standalone.installation import bots_not_put_back
 
     class Cut(BaseException):
         pass
@@ -1485,14 +1492,14 @@ def test_a_new_service_whose_name_is_taken_is_named_in_the_refusal(tmp_path, mon
     row = {"declaration": {"source": f"/generated/{name}"}, "destination": str(tmp_path / name), "manager": manager,
            "domain": domain, "target": target, "search_directories": [str(tmp_path)], "bot_binding": None}
     with pytest.raises(UpdateError) as refused:
-        services.observe_added_absence(row, SimpleNamespace(read=lambda _: "catalog"))
+        services.observe_added_absence(row, SimpleNamespace(catalog=lambda: "catalog"))
     assert str(refused.value) == (f"the service {target.rsplit('/', 1)[-1]} is already there on this account: another "
                                   "installation has it, or left it behind")
 
 
 @pytest.mark.parametrize("drift", ["domain", "directory", "template"])
 def test_independent_absence_rejects_changed_native_witnesses(tmp_path, drift):
-    from claudlobby.supervision_runtime import assert_native_absent, RuntimeEvidenceError
+    from claudlobby.standalone.supervision_runtime import assert_native_absent, RuntimeEvidenceError
     directory = tmp_path / "native"
     directory.mkdir()
     target = "example@.service" if drift == "template" else "example.service"
@@ -1501,7 +1508,7 @@ def test_independent_absence_rejects_changed_native_witnesses(tmp_path, drift):
         lines += f"directory\t{tmp_path / 'other'}\n"
     if drift == "template":
         lines += "loaded\texample@worker.service\n"
-    native = SimpleNamespace(call=lambda *_args, **_kwargs: SimpleNamespace(returncode=0, stdout=lines, stderr=""))
+    native = SimpleNamespace(catalog=lambda: lines)
     with pytest.raises(RuntimeEvidenceError):
         assert_native_absent(native, manager="Linux", domain="user/123" if drift == "domain" else "",
                              target=target, installed_file=directory / target, search_directories=[directory])
@@ -1521,10 +1528,7 @@ def _absence_witnesses(directories, state, *, manager="Linux", domain=""):
     catalog = "".join([f"manager\t{manager}\n", f"domain\t{domain}\n" if domain else "",
                        *(f"directory\t{item}\n" for item in directories)])
 
-    def call(function, *_args, **_kwargs):
-        stdout = catalog if function == "svc_inventory_catalog" else state
-        return SimpleNamespace(returncode=0, stdout=stdout, stderr="")
-    return SimpleNamespace(call=call)
+    return SimpleNamespace(catalog=lambda: catalog, unit_state=lambda *_: UnitState(*state.split()))
 
 
 @pytest.mark.parametrize("manager,domain,target,name,state", [
@@ -1532,7 +1536,7 @@ def _absence_witnesses(directories, state, *, manager="Linux", domain=""):
     ("Darwin", "gui/501", "gui/501/example", "example.plist", "unchanged unloaded inactive"),
 ])
 def test_independent_absence_accepts_a_link_on_the_search_list(tmp_path, manager, domain, target, name, state):
-    from claudlobby.supervision_runtime import assert_native_absent
+    from claudlobby.standalone.supervision_runtime import assert_native_absent
     directory, shared, link = _linked_search_list(tmp_path)
     directories = [directory, link, shared]
     evidence = assert_native_absent(_absence_witnesses(directories, state, manager=manager, domain=domain),
@@ -1547,7 +1551,7 @@ def test_independent_absence_accepts_a_link_on_the_search_list(tmp_path, manager
     ("only the manager sees it", "disabled loaded inactive", "absence is unproved"),
 ])
 def test_independent_absence_sees_a_unit_behind_a_linked_directory(tmp_path, unit, state, refusal):
-    from claudlobby.supervision_runtime import assert_native_absent, RuntimeEvidenceError
+    from claudlobby.standalone.supervision_runtime import assert_native_absent, RuntimeEvidenceError
     directory, shared, link = _linked_search_list(tmp_path)
     if unit == "file":
         (shared / "example.service").write_text("[Service]\nExecStart=/bin/true\n")
@@ -1562,7 +1566,7 @@ def test_independent_absence_sees_a_unit_behind_a_linked_directory(tmp_path, uni
 
 @pytest.mark.parametrize("placement", ["link", "under a link", "relative entry"])
 def test_independent_absence_refuses_a_bad_placement(tmp_path, placement):
-    from claudlobby.supervision_runtime import assert_native_absent, RuntimeEvidenceError
+    from claudlobby.standalone.supervision_runtime import assert_native_absent, RuntimeEvidenceError
     directory, shared, link = _linked_search_list(tmp_path)
     (shared / "user").mkdir()
     directories = {"link": [link], "under a link": [link / "user"],
@@ -1577,7 +1581,9 @@ def test_independent_absence_refuses_a_bad_placement(tmp_path, placement):
 import signal
 import socket
 import subprocess
-from claudlobby import supervision_runtime as runtime
+import sys
+from tests.test_supervisor_same_result import GUI, JOB, SERVICE, SHOWN, setup_manager, trace
+from claudlobby.standalone import supervision_runtime as runtime
 from claudlobby.supervision_inventory import Adapter as NativeAdapter
 
 NATIVE = Path(__file__).resolve().parents[1] / "claudlobby/_runtime_scripts"
@@ -1614,59 +1620,24 @@ def _runtime_bash(script, *args, env=None):
 
 
 @pytest.mark.parametrize("manager", ["Linux", "Darwin"])
-def test_native_exact_start_refuses_active_or_foreign_before_effect(tmp_path, manager):
+def test_native_exact_start_refuses_active_or_foreign_before_effect(tmp_path, monkeypatch, manager):
     file = tmp_path / ("worker.service" if manager == "Linux" else "worker.plist")
     file.write_text("candidate bytes\n")
-    target = "worker.service" if manager == "Linux" else "gui/501/worker"
-    script = r'''
-. "$1/supervisor.sh"
-_OS="$2"; file="$3"; target="$4"; mode="$5"; trace="$6"; native_state="$7"
-printf '%s' initial > "$native_state"
-systemctl() {
-    printf '%s\n' "$*" >> "$trace"
-    case "$2" in
-        show)
-            phase=$(cat "$native_state"); load=loaded; active=inactive; enabled=disabled; fragment="$file"
-            if [ "$mode" = refuse ]; then fragment=/foreign.service
-            elif [ "$phase" = initial ]; then load=masked; enabled=masked-runtime; fragment=/dev/null
-            elif [ "$phase" = started ]; then active=active; fi
-            printf 'Id=%s\nLoadState=%s\nActiveState=%s\nSubState=dead\nUnitFileState=%s\nFragmentPath=%s\nControlGroup=\nMainPID=0\nControlPID=0\n' \
-                "$target" "$load" "$active" "$enabled" "$fragment" ;;
-        unmask) printf '%s' unmasked > "$native_state" ;;
-        start) printf '%s' started > "$native_state" ;;
-    esac
-}
-launchctl() {
-    printf '%s\n' "$*" >> "$trace"
-    case "$1" in
-        manageruid) echo 501 ;; managername) echo Aqua ;;
-        list)
-            printf 'PID Status Label\n'
-            if [ "$mode" = refuse ] || [ "$(cat "$native_state")" = started ]; then
-                printf '123 0 worker\n'
-            fi ;;
-        bootstrap) printf '%s' started > "$native_state" ;;
-    esac
-}
-svc_activation_start "$file" "$target"
-'''
-    trace, native_state = tmp_path / "calls", tmp_path / "state"
-    refused = _runtime_bash(script, NATIVE, manager, file, target, "refuse", trace, native_state)
-    assert refused.returncode == 3
-    assert "start " not in trace.read_text() and "bootstrap " not in trace.read_text()
-    trace.write_text("")
-    started = _runtime_bash(script, NATIVE, manager, file, target, "allow", trace, native_state)
-    assert started.returncode == 0, started.stderr
-    assert started.stdout.strip() == "start-requested"
-    calls = trace.read_text()
+    target = SERVICE[1] if manager == "Linux" else JOB[1]
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", manager.lower())
+    adapter = NativeAdapter(tmp_path)
     if manager == "Linux":
-        assert "--user unmask --runtime worker.service" in calls
-        assert calls.index("unmask") < calls.index("--user start worker.service")
+        inactive = SHOWN.replace("=active", "=inactive").replace("MainPID=42", "MainPID=0")
+        setup_manager(tmp_path, {"show": inactive, "daemon-reload": ""})  # foreign fragment
+        assert adapter.activation_start(file, target).returncode == 3
     else:
-        assert f"bootstrap gui/501 {file}" in calls
-    assert "enable" not in calls and "restart" not in calls and "install" not in calls
+        setup_manager(tmp_path, GUI)
+        with pytest.raises(SupervisorRefused):
+            adapter.activation_start(file, target)
+    assert not any(word in {"start", "bootstrap", "kickstart"} for call in trace(tmp_path) for word in call)
     assert file.read_text() == "candidate bytes\n"
-
+    # The successful unmask/start and bootstrap traces are pinned by test_activation.
 
 
 def _native_confirm_cli(bot, tmpdir, *, observations=None):
@@ -1844,32 +1815,34 @@ def test_adapter_timeout_reaps_its_poll_group_without_delayed_effect(tmp_path, m
 
 
 
-def test_quiet_settle_is_the_native_wait_and_widens_the_call_budget(tmp_path):
-    """#2227: settle_s reaches svc_activation_quiet as its wait, inside a call
-    budget that covers it; without it the native argv and budget are unchanged."""
+def test_quiet_settle_is_the_native_wait_and_widens_the_call_budget(tmp_path, monkeypatch):
+    """#2227: the manager read shares the time allowed for the cgroup to drain."""
+    from claudlobby.standalone.supervision_inventory import Adapter
+    from claudlobby.standalone.supervisor_systemd import Systemd
+    monkeypatch.setattr("claudlobby.standalone.supervisor.select", Systemd)
     calls = []
 
-    class Adapter:
-        def call(self, function, *args, timeout=30):
-            calls.append((function, args, timeout))
-            return subprocess.CompletedProcess(args, 0, "inactive\tcgroup-empty\n", "")
+    def run(command, **kwargs):
+        calls.append(kwargs["timeout"])
+        assert command[-1] == "worker.service"
+        return subprocess.CompletedProcess(command, 0, "Id=worker.service\nLoadState=not-found\nActiveState=inactive\n"
+            "SubState=dead\nUnitFileState=\nFragmentPath=\nControlGroup=\nMainPID=0\nControlPID=0\n", "")
 
-    installed_file = tmp_path / "worker.service"
-    args = dict(installed_file=installed_file, target="worker.service")
-    runtime.assert_quiescent(Adapter(), **args)
-    runtime.assert_quiescent(Adapter(), **args, settle_s=30)
-    assert calls == [("svc_activation_quiet", (installed_file, "worker.service", ""), 30),
-                     ("svc_activation_quiet", (installed_file, "worker.service", "", "30"), 60)]
+    args = dict(installed_file=tmp_path / "worker.service", target="worker.service")
+    adapter = Adapter(tmp_path, runner=run)
+    runtime.assert_quiescent(adapter, **args)
+    runtime.assert_quiescent(adapter, **args, settle_s=30)
+    assert 29 < calls[0] <= 30 and 59 < calls[1] <= 60
     for bad in (-1, True, 2.5, "30"):
         with pytest.raises(runtime.RuntimeEvidenceError, match="settle"):
-            runtime.assert_quiescent(Adapter(), **args, settle_s=bad)
+            runtime.assert_quiescent(adapter, **args, settle_s=bad)
     assert len(calls) == 2  # a refused settle reaches no native call
 
 
 
 def test_quiet_known_socket_and_pid_are_required_not_inferred_from_inactive(tmp_path_factory):
     tmp_path = tmp_path_factory.mktemp("qr")
-    class Adapter:
+    class Adapter(RecordedQuiet):
         def call(self, *args, **kwargs):
             return subprocess.CompletedProcess(args, 0, "inactive\tno-cgroup-witness\n", "")
 
@@ -1907,7 +1880,7 @@ def test_conversion_refuses_cross_domain_or_retargeted_inventory_before_freezing
                                placements=({"source": "/generated/example.plist", "target": "gui/123/example"},))
     monkeypatch.setattr(services.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(services, "_catalog", lambda _: ("Darwin", "user/123" if defect == "domain" else "gui/123", [], [], []))
-    adapter = SimpleNamespace(read=lambda _: "catalog")
+    adapter = SimpleNamespace(catalog=lambda: "catalog")
     calls = []
     def collect(*args, **kwargs):
         calls.append("inventory")
@@ -1946,7 +1919,7 @@ def test_darwin_bot_pause_binds_private_server_and_pending_retry_never_resends(t
             raise UpdateError("private socket still accepts")
     monkeypatch.setattr(services, "observe_quiet", quiet)
     if interrupted:
-        from claudlobby.supervision_runtime import RuntimeEvidenceError
+        from claudlobby.standalone.supervision_runtime import RuntimeEvidenceError
         with pytest.raises(RuntimeEvidenceError, match="native observation failed or timed out"):
             services.quiesce_consumer(store, row["target"], native)
         with pytest.raises(UpdateError, match="private socket"):
@@ -1958,50 +1931,39 @@ def test_darwin_bot_pause_binds_private_server_and_pending_retry_never_resends(t
 
 
 @pytest.mark.parametrize("defect", [None, "label", "file", "private-stop-failure"])
-def test_darwin_pause_shell_unloads_before_exact_private_stop(tmp_path, defect):
-    import subprocess
-    script = Path(__file__).resolve().parents[1] / "claudlobby/_runtime_scripts/supervisor.sh"
-    trace = tmp_path / "trace"
-    body = r'''
-set -euo pipefail
-. "$1"
-_OS=Darwin
-loaded=loaded
-_svc_activation_saved() { :; }
-svc_activation_assert_external() {
-    printf 'external\n' >> "$TRACE"
-    SVC_ACT_LOAD="$loaded"
-    SVC_ACT_ACTIVE=inactive
-    SVC_ACT_GROUP=""
-}
-_svc_activation_read() { SVC_ACT_LOAD="$loaded"; SVC_ACT_ACTIVE=inactive; }
-launchctl() {
-    [ "$1" = bootout ] && [ "$2" = gui/123/example ] || return 99
-    printf 'bootout\n' >> "$TRACE"
-    loaded=unloaded
-}
-svc_activation_stop_private_server() {
-    [ "$loaded" = unloaded ] || return 98
-    [ "$1" = /owned/bot ] && [ "$2" = example ] && [ "$3" = /owned/tmp ] && [ "$4" = retired ] || return 97
-    printf 'private-stop\n' >> "$TRACE"
-    [ "$DEFECT" != private-stop-failure ] || return 3
-}
-file=/owned/example.plist
-label=example
-[ "$DEFECT" != file ] || file=/owned/foreign.plist
-[ "$DEFECT" != label ] || label=foreign
-svc_activation_pause "$file" gui/123/example 'unchanged loaded inactive' 123 bot-owned /owned/bot "$label" /owned/tmp
-'''
-    outcome = subprocess.run(["/bin/bash", "-c", body, "pause-contract", str(script)],
-                             env={"PATH": "/usr/bin:/bin", "TRACE": str(trace), "DEFECT": defect or ""},
-                             capture_output=True, text=True, timeout=10)
-    observed = trace.read_text().splitlines() if trace.exists() else []
-    if defect in {"label", "file"}:
-        assert outcome.returncode == 3 and observed == []
-    else:
-        assert observed == ["external", "bootout", "private-stop"], outcome.stderr
-        assert outcome.returncode == (3 if defect else 0), outcome.stderr
+def test_darwin_pause_unloads_before_exact_private_stop(tmp_path, monkeypatch, defect):
+    from claudlobby.standalone.supervisor_lifecycle import PrivateServer
 
+    file = tmp_path / ("foreign.plist" if defect == "file" else "worker.plist")
+    label = "foreign" if defect == "label" else "worker"
+    setup_manager(tmp_path, {**GUI, "print": "", "bootout": "", "after_bootout": "PID Status Label\n"})
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", "darwin")
+    calls = []
+
+    def external(*args, **kwargs):
+        calls.append("external")
+        return [0]
+
+    def stop(server, read, *, retired):
+        assert retired and server == PrivateServer(tmp_path / "bot", "worker", str(tmp_path))
+        actions = [command[1] for command in trace(tmp_path)]
+        assert actions.count("bootout") == 1 and actions[-1] == "list"
+        calls.append("private-stop")
+        return ActivationResult(True, 3 if defect else 0)
+
+    monkeypatch.setattr("claudlobby.standalone.supervisor_caller.each", external)
+    monkeypatch.setattr(PrivateServer, "stop", stop)
+    pause = NativeAdapter(tmp_path).activation_pause
+    args = (file, JOB[1], "unchanged loaded active", "88", "bot-owned", tmp_path / "bot", label, tmp_path)
+    if defect in {"label", "file"}:
+        with pytest.raises(SupervisorRefused):
+            pause(*args)
+        assert calls == [] and trace(tmp_path) == []
+    else:
+        result = pause(*args)
+        assert result.attempted and result.returncode == (3 if defect else 0)
+        assert calls == ["external", "private-stop"]
 
 
 @pytest.mark.parametrize("manager", ["Linux", "Darwin"])
@@ -2031,7 +1993,7 @@ def test_deenrolled_bot_freeze_requires_positive_private_endpoint_quiet(tmp_path
     monkeypatch.setattr(services, "current_git_declarations", lambda *_: ())
     inventory = SimpleNamespace(payload=lambda: {"units": [deepcopy(row)]})
     monkeypatch.setattr(services, "collect_enrollment", lambda *args, **kwargs: SimpleNamespace(require_complete=lambda: inventory))
-    class Adapter:
+    class Adapter(RecordedQuiet):
         def call(self, function, *args, **kwargs):
             pytest.fail("inventory already proves native absence; generated files are not installed native targets")
     server = None
@@ -2071,26 +2033,18 @@ def test_deenrolled_bot_freeze_requires_positive_private_endpoint_quiet(tmp_path
 
 
 @pytest.mark.parametrize("state", ["masked-runtime", "masked"])
-def test_conversion_resume_preserves_observed_mask_without_start_or_unmask(tmp_path, state):
-    """Pi's parked quiet bots stay down; the old restart intent grants no start."""
-    unit = tmp_path / "worker.service"
+def test_conversion_resume_preserves_observed_mask_without_start_or_unmask(tmp_path, monkeypatch, state):
+    """A saved mask gives no permission to start even if the old restart intent remains."""
+    unit = tmp_path / SERVICE[1]
     unit.write_text("[Service]\nExecStart=/bin/true\n")
-    trace = tmp_path / "calls"
-    script = r'''
-. "$1/supervisor.sh"
-_OS=Linux; file="$2"; target=worker.service; saved="$3 masked inactive"; trace="$4"
-mask="$3"
-systemctl() {
-    printf '%s\n' "$*" >> "$trace"
-    [ "$2" = show ] || return 3
-    printf 'Id=worker.service\nLoadState=masked\nActiveState=inactive\nSubState=dead\nUnitFileState=%s\nFragmentPath=/dev/null\nControlGroup=\nMainPID=0\nControlPID=0\n' "$mask"
-}
-svc_activation_resume "$file" "$target" "$saved"
-'''
-    result = _runtime_bash(script, NATIVE, unit, state, trace)
-    assert result.returncode == 0, result.stderr
-    calls = trace.read_text().splitlines()
-    assert calls and all(call.startswith("--user show ") for call in calls)
+    shown = SHOWN.replace("loaded", "masked").replace("enabled", state).replace(SERVICE[0], "/dev/null")
+    setup_manager(tmp_path, {"show": shown.replace("=active", "=inactive").replace("MainPID=42", "MainPID=0")})
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", "linux")
+    result = NativeAdapter(tmp_path).activation_resume(unit, unit.name, f"{state} masked inactive")
+    assert not result.attempted and result.returncode == 0
+    calls = trace(tmp_path)
+    assert calls and all(call[:3] == ["systemctl", "--user", "show"] for call in calls)
     assert unit.read_text() == "[Service]\nExecStart=/bin/true\n"
 
 
@@ -2134,7 +2088,7 @@ def _paused_bot(tmp_path, monkeypatch, active="inactive"):
                 return SimpleNamespace(returncode=0, stdout="inactive\tno-cgroup-witness", stderr="")
             return super().call(function, *args, timeout=timeout)
     adapter = QuietMask()
-    adapter.read = lambda *_: "catalog"
+    adapter.catalog = lambda: "catalog"
     adapter.state = "masked-runtime masked " + active
     frozen, = services.freeze_service_intent(None, adapter, tmp_path, baseline=baseline)
     return SimpleNamespace(frozen=frozen, adapter=adapter, calls=calls, parked=parked, installed=installed,
@@ -2255,7 +2209,7 @@ def test_a_bot_left_paused_keeps_the_update_pending_until_it_runs_or_its_stop_is
     assert done["phase"] == "done" and done["health_errors"] == {}
     assert done["consumers"][bot["target"]]["outcome"] == services._PAUSED + (
         "; the bot's stop is recorded" if decision == "stop" else "; the bot runs again")
-    effects = {"svc_activation_pause", "svc_activation_resume", "svc_activation_start", "svc_activation_clear_runtime_mask"}
+    effects = {"svc_activation_pause", "svc_activation_resume", "svc_activation_start"}
     assert not [name for name, args in adapter.calls if name in effects and args[1] == bot["target"]]
 
 
@@ -2340,7 +2294,7 @@ def test_completed_old_producer_pause_restores_original_intent(tmp_path, monkeyp
                 self.calls.append((function, args))
                 return SimpleNamespace(returncode=0, stdout="inactive\tno-cgroup-witness", stderr="")
             return super().call(function, *args, timeout=timeout)
-    adapter = Paused(); adapter.read = lambda *_: "catalog"; adapter.state = "masked-runtime masked inactive"
+    adapter = Paused(); adapter.catalog = lambda: "catalog"; adapter.state = "masked-runtime masked inactive"
     frozen = next(item for item in services.freeze_service_intent(None, adapter, tmp_path, baseline=baseline)
                   if item["target"] == row["target"])
     if kind == "preexisting_mask":
@@ -2515,7 +2469,7 @@ def test_an_update_reads_again_while_another_programs_job_cannot_be_asked(tmp_pa
     monkeypatch.setattr(services, "collect_enrollment", lambda *_a, **_k: SimpleNamespace(require_complete=complete))
     baseline = SimpleNamespace(root=tmp_path, declarations=(), release=None, placements=(), manager="Darwin",
                                domain="gui/501", install_directory=tmp_path)
-    adapter = SimpleNamespace(read=lambda *_: "")
+    adapter = SimpleNamespace(catalog=lambda: "catalog")
 
     def freeze():
         return (services.freeze_service_intent(None, adapter, tmp_path, baseline=baseline) if before_conversion

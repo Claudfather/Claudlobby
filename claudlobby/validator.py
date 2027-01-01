@@ -3119,7 +3119,7 @@ def _validate_mounts(fleet: FleetConfig, paths: Paths, report: ValidationReport)
     """Name every mount that a render leaves out or that nobody can follow. Its bot starts without the folder, and nothing
     else says so."""
     from .composer import resolve_mount_sources
-    from .installation import mount_destination
+    from .standalone.installation import mount_destination
 
     shared = _Fold()
     for bot in fleet.bots.values():

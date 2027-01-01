@@ -9,7 +9,8 @@ from uuid import uuid4
 
 import pytest
 
-from claudlobby import installation as installations, update_history
+from claudlobby import update_history
+from claudlobby.standalone import installation as installations
 from claudlobby.__main__ import main
 from claudlobby.git_update import UpdateStore
 from claudlobby.task_queries import PastMomentError, past_moment

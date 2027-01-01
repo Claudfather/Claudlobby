@@ -346,7 +346,7 @@ def test_pulse_completion_requires_managed_members_and_readers(host, refused):
 def _publish_pulses(host, *teams):
     """Give the observation fixture real committed pulse commands without installing services."""
     from claudlobby import active_config, composer, config_staging, config_units
-    from claudlobby.installation import read_installation
+    from claudlobby.standalone.installation import read_installation
 
     installation = read_installation(Path(host.published).parent.parent)
     snapshot, contexts = active_config.read_current_snapshot(host.root, installation=installation)

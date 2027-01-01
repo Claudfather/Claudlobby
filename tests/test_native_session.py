@@ -192,7 +192,8 @@ def test_session_working_below_the_bot_directory_is_captured_and_resumed(bound, 
     # into a checkout. The composed hook command drives this entry with the payload.
     import io
     import sys
-    from claudlobby import resources, supervision_inventory
+    from claudlobby import supervision_inventory
+    from claudlobby.standalone import resources
     b = bound
     monkeypatch.setattr(resources, "get_resources", lambda: b.adapter.package)
     monkeypatch.setattr(supervision_inventory, "Adapter", lambda _package: b.adapter)
@@ -245,7 +246,8 @@ def _capture_entry(b, monkeypatch, payload, *, context):
     """The composed SessionStart hook's `_native-session capture`, through the private CLI entry."""
     import io
     import sys
-    from claudlobby import resources, supervision_inventory
+    from claudlobby import supervision_inventory
+    from claudlobby.standalone import resources
     monkeypatch.setattr(resources, "get_resources", lambda: b.adapter.package)
     monkeypatch.setattr(supervision_inventory, "Adapter", lambda _package: b.adapter)
     monkeypatch.setattr(native, "_context", context)
@@ -311,7 +313,8 @@ def test_a_refusal_the_plane_cannot_take_says_so_on_the_pane(bound, monkeypatch,
 
 
 def test_only_the_capture_records_a_refusal(bound, monkeypatch):
-    from claudlobby import resources, supervision_inventory
+    from claudlobby import supervision_inventory
+    from claudlobby.standalone import resources
     from claudlobby.plane import emit_api
     b = bound
     monkeypatch.setattr(resources, "get_resources", lambda: b.adapter.package)
@@ -725,7 +728,8 @@ def test_clear_capture_keeps_new_identity_when_checkpoint_is_published_first(bou
     ("wrong-account", 6), ("wrong-process", 6),
 ])
 def test_confirm_entry_distinguishes_pending_hook_from_fatal_identity_errors(bound, monkeypatch, state, expected_rc):
-    from claudlobby import resources, supervision_inventory
+    from claudlobby import supervision_inventory
+    from claudlobby.standalone import resources
     b = bound
     monkeypatch.setattr(resources, "get_resources", lambda: b.adapter.package)
     monkeypatch.setattr(supervision_inventory, "Adapter", lambda _package: b.adapter)
@@ -854,7 +858,7 @@ def test_a_start_cut_off_after_something_went_in_continues_its_session(bound, ca
 
 def test_the_launch_door_looks_at_the_mark_of_its_own_bot(bound, monkeypatch, capsys):
     b = bound
-    monkeypatch.setattr("claudlobby.resources.get_resources", lambda: None)
+    monkeypatch.setattr("claudlobby.standalone.resources.get_resources", lambda: None)
     cut, starting = _start_cut_off(b)
     other = starting.rename(starting.with_name(f"{b.label}--other.starting"))
     args = SimpleNamespace(action="launch", root=str(b.bot.parent), directory=str(b.bot), label=b.label,
@@ -964,7 +968,8 @@ def test_a_busy_pending_launch_waits_for_idle_then_is_adopted(bound, monkeypatch
 
 def _confirm_entry(b, monkeypatch):
     """The readiness wait's `_native-session confirm`, through the private CLI entry."""
-    from claudlobby import resources, supervision_inventory
+    from claudlobby import supervision_inventory
+    from claudlobby.standalone import resources
     monkeypatch.setattr(resources, "get_resources", lambda: b.adapter.package)
     monkeypatch.setattr(supervision_inventory, "Adapter", lambda _package: b.adapter)
     args = SimpleNamespace(root=b.bot.parent, directory=b.bot, label=b.label, tmpdir=b.tmpdir, action="confirm")

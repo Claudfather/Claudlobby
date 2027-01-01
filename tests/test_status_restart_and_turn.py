@@ -81,8 +81,8 @@ class Team:
               patch("claudlobby.status._check_tmux_sessions", **look),
               patch("claudlobby.status.subprocess.run", side_effect=lambda command, **kwargs: (
                   tmux(command) if tmux and command[0] == "tmux" else real(command, **kwargs))),
-              patch("claudlobby.status._check_systemd_service",
-                    side_effect=lambda bot, label: (up or bot == "bob", "exited" if up else "dead"))):
+              patch("claudlobby.status._check_service",
+                    side_effect=lambda adapter, label: (up or label == "bob", "exited" if up else "dead"))):
             found = collect_fleet_status(self.fleet, self.paths, only=only)
         rows = json.loads(format_json(found, "test-fleet"))["bots"]
         one = next(bs for bs in found if bs.name == "alice")

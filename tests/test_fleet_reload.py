@@ -152,7 +152,7 @@ def test_sweep_requires_repeated_manager_settings_to_agree(git_native, configure
     from claudlobby import active_config
     from claudlobby.composer import compose_bot_conf
     from claudlobby.config_plan import path_state
-    from claudlobby.installation import InstallationError, sweep_roster
+    from claudlobby.standalone.installation import InstallationError, sweep_roster
 
     root, package, snapshot = git_native
     context = resolve_active_context(root=root, fleet="example", package=package)

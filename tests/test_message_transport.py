@@ -601,7 +601,8 @@ import sys
 sys.path.insert(0, {repo!r})
 from pathlib import Path
 from types import SimpleNamespace
-from claudlobby import native_session as native, resources
+from claudlobby import native_session as native
+from claudlobby.standalone import resources
 if sys.argv[3:5] == ["_native-session", "launch"]:
     resources.get_resources = lambda: None
     native._context = lambda *_: (None, Path({account!r}))

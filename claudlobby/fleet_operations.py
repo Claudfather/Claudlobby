@@ -12,7 +12,7 @@ from pathlib import Path
 import sys
 import time
 
-from .supervision_runtime import assert_private_endpoint_quiet, assert_quiescent
+from .standalone.supervision_runtime import assert_private_endpoint_quiet, assert_quiescent
 from .activation_state import ActivationError
 from .bot_operations import (AskedStart, BotLifecycleError, BotLifecycleResult, LeftAlone,
                              _current_bot_binding, _is_stopping, _start_ahead_of_stop, _stop_recorded,
@@ -21,7 +21,8 @@ from .operation_context import resolve_operation_scope
 from .runtime_admission import GitCurrentRuntime, runtime_provenance
 from . import planned_restart
 from .stop_record import read_stop
-from .supervision_inventory import Adapter, InventoryError, collect_enrollment, private_socket_path
+from .standalone.supervision_inventory import Adapter, InventoryError, private_socket_path
+from .supervision_inventory import collect_enrollment
 
 
 #: systemd takes a start without waiting for it; launchd has nothing like that.

@@ -39,7 +39,7 @@ from .request_facts import expected_fact, reconcile_facts
 from .request_receipts import (ReceiptConflict, RequestIntent, RequestReceipt, RequestStore, StagePlan,
                                TransportObservation, locked_request, same_native_route, semantic_digest)
 from .report_payload import ReportPayload, encode_report_facts, refuse_bot_folder_artifacts
-from .resources import PackageResources
+from .standalone.resources import PackageResources
 
 
 class MessageConflict(ValueError):

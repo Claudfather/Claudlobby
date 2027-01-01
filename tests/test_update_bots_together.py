@@ -45,7 +45,7 @@ def computer(tmp_path, monkeypatch):
                 did.append(("timer", args[1]))
             elif cause:
                 assert cause[1] == "update"
-                note({(): "start", ("ask",): "ask"}[cause[2:]], cause[0])
+                note({(): "start", (True,): "ask"}[cause[2:]], cause[0])
                 units[cause[0]] = args[1]
                 result = call(function, *args, **options)
                 if cause[2:]:

@@ -13,7 +13,8 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from claudlobby import git_update as updater, resources, team_add
+from claudlobby import git_update as updater, team_add
+from claudlobby.standalone import resources
 from claudlobby.command_result import CommandFailure
 from claudlobby.commands import operator_context
 from claudlobby.commands.fleet_add import fleet_add

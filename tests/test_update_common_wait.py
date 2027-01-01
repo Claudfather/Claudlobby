@@ -19,8 +19,10 @@ from claudlobby import (
     bot_operations, git_update as updater, mission_edit, projects_edit, update_operation as operation, update_services,
 )
 from claudlobby.git_update import UpdateError, UpdateStore, read_update
-from claudlobby.installation import FencedError, _check_maintenance
 from claudlobby.planned_restart import marker_path
+from claudlobby.standalone.installation import FencedError, _check_maintenance
+from claudlobby.standalone.supervision_inventory import Adapter
+from claudlobby.standalone.supervisor import SupervisorRefused, UnitState
 from tests.prepared_computer import saved_copies_unchanged  # noqa: F401
 from tests.test_add_team_or_bot import BOTS, _add, _bots, _in_use
 from tests.test_git_update import _frame, _progress_record
@@ -54,7 +56,7 @@ class Clock:
                 self.then.pop(at)()
 
 
-UP = "enabled loaded active"
+UP = UnitState("enabled", "loaded", "active")
 
 
 class Sessions:
@@ -63,12 +65,13 @@ class Sessions:
     def __init__(self):
         self.busy, self.gone, self.unreadable, self.looks = set(), set(), set(), []
 
+    def activation_snapshot(self, file, target):
+        return UP  # every unit is as the update found it
+
     def call(self, function, *args, timeout=30):
         label = args[1]
         if function == "svc_bot_session_observe":
             return SimpleNamespace(returncode=0, stdout="absent" if label in self.gone else "ready", stderr="")
-        if function == "svc_activation_snapshot":  # every unit is as the update found it
-            return SimpleNamespace(returncode=0, stdout=UP, stderr="")
         assert function == "svc_bot_native_session", function
         self.looks.append(label)
         if label in self.gone | self.unreadable:
@@ -101,7 +104,7 @@ def scene(tmp_path, monkeypatch, clock, leads):
     data.update(maintenance=False, git_complete=False, job_dispatch={"state": "entered", "attempt": 1},
                 runner_progress={"entered": {}})
     for key in ("a-worker", "bot"):
-        data["consumers"][key]["intent"].update(installed=[{"path": f"/units/{key}"}], saved_native=UP)
+        data["consumers"][key]["intent"].update(installed=[{"path": f"/units/{key}"}], saved_native=str(UP))
     data["scope"] = _scope(data["consumers"])
     store, sessions, stops = Store(data), Sessions(), []
     store.state = tmp_path / "state"
@@ -397,7 +400,11 @@ def _answering(case, monkeypatch, clock, leads, fleet="web-app", lead="lead"):
     # alongside the predecessor's monotonic time, then separate consecutive events.
     seconds = count()
 
+    # Use the real snapshot reader over the test unit table. The shell door no longer takes snapshots.
+    monkeypatch.setattr(type(case.native), "activation_snapshot", Adapter.activation_snapshot)
+
     def call(function, *args, timeout=30):
+        assert function != "svc_activation_snapshot"
         if function == "svc_bot_native_session":
             unit = args[1] + ".service"
             up = (case.native.states[unit].endswith(" active") and args[1] not in case.unreadable
@@ -861,18 +868,19 @@ def test_a_change_stays_open_for_a_bot_that_only_it_can_start_again(change):
 @pytest.mark.parametrize("ended", ["wait", "run"])
 def test_a_change_stays_open_while_the_service_manager_cannot_tell_of_a_bot(change, monkeypatch, ended):
     """The record says that nobody was stopped. The service manager has to say so too, of every bot."""
-    case, lock, answer, states = change, _index_lock(change), change.native.call, dict(change.native.states)
+    case, lock, answer, states = change, _index_lock(change), change.native.activation_snapshot, dict(change.native.states)
     unit = next(unit for unit in states if unit.endswith(("reviewer.service", "sample-manager.service")))
     asked = case.ask()["request_id"]
 
-    def silent(function, *args, timeout=30):
-        if function == "svc_activation_snapshot" and args[1] == unit:
-            return SimpleNamespace(returncode=3, stdout="", stderr="unknown")
-        return answer(function, *args, timeout=timeout)
+    def silent(file, target):
+        if target == unit:
+            raise SupervisorRefused("unknown")
+        return answer(file, target)
+
     if ended == "run":
         lock.touch()
     with monkeypatch.context() as patch:
-        patch.setattr(case.native, "call", silent)
+        patch.setattr(case.native, "activation_snapshot", silent)
         said = _run(case)
         lock.unlink(missing_ok=True)
     assert ended == "run" or said.endswith(GO_ON)

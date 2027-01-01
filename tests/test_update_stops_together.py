@@ -16,6 +16,7 @@ import pytest
 
 from claudlobby import bot_operations, update_operation as operation, update_services
 from claudlobby.git_update import UpdateError
+from claudlobby.standalone.supervisor import UnitState
 from tests.test_update_operation import Store, _scope, record
 
 SOON = 10  # seconds that a stand-in waits for what must come. It ends a test that would hang, and decides nothing.
@@ -36,10 +37,13 @@ class Units:
             return SimpleNamespace(returncode=0, stdout=f"11\t22\t{turn}", stderr="")
         if function == "svc_bot_session_observe":
             return SimpleNamespace(returncode=0, stdout="ready", stderr="")
-        assert function == "svc_inventory_state", function
-        self.asked.append(args[-1])
-        state = "masked-runtime masked" if args[-1] in self.masked - self.slow else "enabled loaded"
-        return SimpleNamespace(returncode=0, stdout=f"{state} active", stderr="")
+        raise AssertionError(function)
+
+    def unit_state(self, file, target):
+        self.asked.append(target)
+        if target in self.masked - self.slow:
+            return UnitState("masked-runtime", "masked", "active")
+        return UnitState("enabled", "loaded", "active")
 
 
 @pytest.fixture

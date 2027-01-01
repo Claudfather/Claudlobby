@@ -9,19 +9,24 @@ The [website boundary](website-boundary.md) says what the website owns (every sc
 
 ```
 claudlobby/
-  installation.py    — Explicit Git installation/data-root binding and stable stdlib launcher outside src/env; current native/CLI admission observes maintenance before importing application code.
+  standalone/ — Standard-library support copied and verified as a package before the checkout changes.
+  standalone/resources.py — Installed resource paths and selected CLI.
+  standalone/supervisor_caller.py — Kernel ancestry checks for the native adapter.
+  standalone/supervision_inventory.py — Native adapter and parsing shared with the independent updater.
+  supervision_inventory.py — Enrollment and reconciliation against the application configuration.
+  standalone/installation.py    — Explicit Git installation/data-root binding and stable stdlib launcher outside src/env; current native/CLI admission observes maintenance before importing application code.
   darwin_runtime.py — Pure-stdlib managed Apple Silicon macOS 15+ runtime for the fixed Python/Git/tmux/jq tool profile; account-derived paths, exact-artifact readmission, sealed components and original-request staging/discard, reused through exact embeds. No provider, service or fleet authority.
   git_update.py      — One locked current-update record, frozen Git/dependency preparation, supervised dispatch and resumable fast-forward/environment cutover; installed status inspection survives unavailable application code.
   update_history.py   — `host update history` (#2811, words in commands/host_update_history.py): which version was on this computer when, from Git's log of the installation, the updater's record, the times it keeps of earlier updates and the closed updates. It writes nothing and needs no Plane.
   sample_gaps.py     — The stretches without a keepalive sample, and the updates on record that ran in them (#2810), for `fleet uptime` and `fleet utilization`. It only reads.
   update_operation.py — Application half of the shared Git updater: rendered scope, context-preserving lifecycle, configuration publication and post-start health. First-team setup uses this same operation.
   update_services.py — Exact native inventory, parking, quiet observation and restoration; timers retain their schedules rather than firing every job on update.
-  update_job.py — The short-lived native updater job, independent of the owner server process group, with its original request binding, and the notice of a restart beside it.
+  standalone/update_job.py — The short-lived native updater job, independent of the owner server process group, with its original request binding, and the notice of a restart beside it.
   nothing_to_do.py    — What `host update apply` without a commit asks before it prepares anything: whether a file would change, or a running bot started before something it reads only at its start last changed. Anything unseen counts as a change.
   activation_state.py — Shared lifecycle errors and strict read-only historical activation/selection evidence; no legacy execution or journal mutation.
   migration_apply.py — Read-only historical migration receipts and shared SQLite backup/digest primitives; no sealed migration coordinator.
   record_copy.py      — The copy of the record that is saved, checked and noted before old `tool_call` and `wip_uncommitted` events go for the first time: the nightly clean-up deletes only while that copy is there, until it has been through the backlog once; `plane doctor` names every copy that lies beside the record
-  supervision_runtime.py — Shared native quiet evidence and start-budget primitives, independent of release/activation journals. Callers own scope, lifecycle ordering and readiness.
+  standalone/supervision_runtime.py — Shared native quiet evidence and start-budget primitives, independent of release/activation journals. Callers own scope, lifecycle ordering and readiness.
   native_session.py — Exact process-bound Claude SessionStart metadata, account/cwd/session binding and bounded transcript continuation proof; no model requests or newest-transcript discovery.
   active_config.py   — Exact committed Git fleet inputs, native placement, canonical identities and generated-output ownership. Current reads use this snapshot; a failed consumer does not invalidate other configuration reads.
   local_files.py     — What a publication keeps of the computer's own files: a fingerprint for each file and for each setting of a Claude account, never what is in them. By it an update names what changed, and says the one way on. Pure functions; `config_evidence.py` has the files read, `update_entry.py` asks where an earlier version kept no such record.

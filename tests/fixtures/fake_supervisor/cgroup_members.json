@@ -1,0 +1,64 @@
+{
+  "inactive": {
+    "status": 0,
+    "stdout": "0\n",
+    "argv": [
+      [
+        "systemctl",
+        "--user",
+        "show",
+        "--property=Id,LoadState,ActiveState,SubState,UnitFileState,FragmentPath,ControlGroup,MainPID,ControlPID",
+        "worker.service"
+      ]
+    ]
+  },
+  "active": {
+    "status": 3,
+    "stdout": "",
+    "argv": [
+      [
+        "systemctl",
+        "--user",
+        "show",
+        "--property=Id,LoadState,ActiveState,SubState,UnitFileState,FragmentPath,ControlGroup,MainPID,ControlPID",
+        "worker.service"
+      ]
+    ]
+  },
+  "failed": {
+    "status": 3,
+    "stdout": "",
+    "argv": [
+      [
+        "systemctl",
+        "--user",
+        "show",
+        "--property=Id,LoadState,ActiveState,SubState,UnitFileState,FragmentPath,ControlGroup,MainPID,ControlPID",
+        "worker.service"
+      ]
+    ]
+  },
+  "witness": {
+    "status": 3,
+    "stdout": "",
+    "argv": [
+      [
+        "systemctl",
+        "--user",
+        "show",
+        "--property=Id,LoadState,ActiveState,SubState,UnitFileState,FragmentPath,ControlGroup,MainPID,ControlPID",
+        "worker.service"
+      ]
+    ]
+  },
+  "darwin": {
+    "status": 3,
+    "stdout": "",
+    "argv": []
+  },
+  "running": {
+    "status": 3,
+    "stdout": "",
+    "argv": []
+  }
+}

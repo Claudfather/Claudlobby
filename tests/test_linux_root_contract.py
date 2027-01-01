@@ -451,6 +451,8 @@ def test_every_system_proposal_section_is_classified():
 # Calls whose first argument is a command, found through their imports.
 EXEC_SUFFIXES = ("v", "ve", "vp", "vpe", "l", "le", "lp", "lpe")
 COMMAND_CALLS = {("subprocess", name) for name in ("run", "Popen", "call", "check_call", "check_output")} | {
+    # Each adapter's injected Read takes the complete native command as argv.
+    ("claudlobby.standalone.supervisor_systemd", "read"), ("claudlobby.standalone.supervisor_launchd", "read"),
     ("asyncio", "create_subprocess_exec"), ("shutil", "which"), ("pty", "spawn"), ("os", "posix_spawn"),
     ("os", "posix_spawnp")} | {("os", "exec" + suffix) for suffix in EXEC_SUFFIXES}
 SHELL_CALLS = {("subprocess", "getoutput"), ("subprocess", "getstatusoutput"), ("os", "system"), ("os", "popen"),
@@ -866,7 +868,7 @@ def shell_tools():
 # command says what to do by hand without it.
 TOOLS = {
     **{name: "base" for name in (
-        "/bin/bash", "/bin/ps", "awk", "basename", "bash", "busctl", "cat", "chmod", "cksum", "cmp", "comm",
+        "/bin/bash", "/bin/ps", "awk", "basename", "bash", "busctl", "cat", "chmod", "cksum", "comm",
         "cp", "curl", "cut", "date", "df", "dirname", "du", "find", "grep", "head", "hostname", "id", "journalctl",
         "ln", "locale", "md5sum", "mkdir", "mktemp", "mv", "od", "openssl", "pgrep", "ps", "python3",
         "readlink", "rm", "rmdir", "sed", "seq", "sha256sum", "sleep", "sort", "stat", "sysctl", "systemctl",
@@ -921,13 +923,15 @@ UNRESOLVED = {
     "claudlobby/conformance.py": 1, "claudlobby/doctor.py": 1,
     "claudlobby/fleet_pulse.py": 1, "claudlobby/fleet_reload.py": 1,
     # plan runs the installed environment's Python for inspection, and _something_to_do for its look; _head runs the
-    # Git command that installation.py's checkout check hands it, and _changed_switches the candidate's Python, twice
+    # Git command that installation.py's checkout check hands it, and _changed_switches the candidate's Python, twice.
+    # The retained quiet reader now passes the adapter's systemctl or launchctl command to _run_local.
     # _installed_notice uses the installed environment's Python for a read-only enrollment check.
-    "claudlobby/git_update.py": 9,
+    "claudlobby/git_update.py": 10,
     # gh, as the bot's wrapper found it, and the installed plane-emit.sh and public-write-guard.sh
     "claudlobby/github_signature.py": 4,
     "claudlobby/host_update_operations.py": 1, "claudlobby/infra/spec.py": 2,
-    "claudlobby/installation.py": 8,  # inspection reads through the same Git supplied by the card
+    "claudlobby/standalone/supervisor_launchd.py": 1,  # sysctl for the boot ID, selected by SYSCTL_BIN or which
+    "claudlobby/standalone/installation.py": 8,  # inspection reads through the same Git supplied by the card
     # openssl, found on a fixed search path, and gh, as check_fleet is handed it
     "claudlobby/key_checks.py": 2,
     "claudlobby/mcp_packages.py": 1,

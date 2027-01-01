@@ -14,11 +14,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from claudlobby import config_staging, directory, env_tiers, git_update as updater, installation as stable
+from claudlobby import config_staging, directory, env_tiers, git_update as updater
+from claudlobby.standalone import installation as stable
 from claudlobby import nothing_to_do, planned_restart, stays_up, update_operation as operation
 from claudlobby.config_install import bots_reached
 from claudlobby.git_update import UpdateError, UpdateStore, read_update
-from claudlobby.installation import InstallationError, RuntimeInUse
+from claudlobby.standalone.installation import InstallationError, RuntimeInUse
 from tests.test_add_team_or_bot import KILLS, _Killed, _second
 from tests.test_config_staging import staging_case  # noqa: F401
 from tests.test_team_projects import _project, running  # noqa: F401

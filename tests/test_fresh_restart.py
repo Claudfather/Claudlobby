@@ -152,7 +152,8 @@ def _provider_starts(monkeypatch, worker):
     """Report each pane's process start, as the Linux observer does (the shared fake
     reports pids only), and run the readiness wait's confirm door while the receipt is
     pending: the real wait polls it until the ceiling, then returns 3 (#2748)."""
-    from claudlobby import resources, supervision_inventory
+    from claudlobby import supervision_inventory
+    from claudlobby.standalone import resources
     native, call = worker.native, worker.native.call
     bot_dir = worker.root / "runtime/bots/worker"
     door = SimpleNamespace(root=worker.root, directory=bot_dir, label="com.example.worker",

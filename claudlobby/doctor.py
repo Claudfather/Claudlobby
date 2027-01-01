@@ -559,17 +559,13 @@ def _never_added_remedy(fleet: FleetConfig, added: list[str]) -> str:
 
 
 def _start_verdict(paths: Paths, label: str) -> str | None:
-    """What the watchdogs' own predicates (lib-common.sh ``service_is_crash_looping`` and
-    ``service_is_starting``) say of one unit: "looping", "starting", "overdue" (a start past its time),
-    "over" or "none"; None when it cannot be asked."""
+    """Read the current start phase and automatic restart streak from the user manager."""
     from .supervision_inventory import Adapter, InventoryError
 
     try:
-        result = Adapter(paths.package).call("svc_bot_start_loop", f"{label}.service", timeout=10)
+        return Adapter(paths.package).start_verdict(label)
     except (OSError, subprocess.SubprocessError, InventoryError):
         return None
-    word = result.stdout.strip()
-    return word if result.returncode == 0 and word in {"looping", "starting", "overdue", "over", "none"} else None
 
 
 # What the service check finds, in the order it says it: each finding's level and first words.
@@ -708,8 +704,9 @@ def check_services(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> No
         _check_installed_services(fleet, paths, report)
         return
 
-    is_linux = platform.system() == "Linux"
-    is_mac = platform.system() == "Darwin"
+    from .standalone.supervision_inventory import Adapter
+    adapter = Adapter(paths.package)
+    supported = platform.system() in ("Linux", "Darwin")
     down = []
     not_enrolled = []
     misconfigured = []
@@ -743,22 +740,10 @@ def check_services(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> No
         except (subprocess.TimeoutExpired, FileNotFoundError):
             pass
 
-        # Check service enrollment
-        enrolled = False
-        if is_linux:
-            try:
-                result = subprocess.run(
-                    ["systemctl", "--user", "is-enabled", service_name],
-                    capture_output=True,
-                    text=True,
-                    timeout=5,
-                )
-                enrolled = result.returncode == 0
-            except (subprocess.TimeoutExpired, FileNotFoundError):
-                pass
-        elif is_mac:
-            plist = Path.home() / "Library" / "LaunchAgents" / f"{service_name}.plist"
-            enrolled = plist.is_file()
+        try:
+            enrolled = supported and adapter.service_enrolled(service_name)
+        except (subprocess.TimeoutExpired, FileNotFoundError):
+            enrolled = False
 
         if not enrolled:
             not_enrolled.append(bot_id)
@@ -1019,7 +1004,7 @@ def check_jobs(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> None:
             adapter = supervision_inventory.Adapter(paths.package)
             inventory = supervision_inventory.collect_enrollment(
                 paths.root, declarations, package=paths.package, only_names=names,
-                adapter=adapter.one_pass(adapter.read("svc_inventory_catalog")))  # the same reads, fewer processes
+                adapter=adapter.one_pass(adapter.catalog()))  # the same reads, fewer processes
             if inventory.manager != manager:
                 raise supervision_inventory.InventoryError("another service manager answered")
             units, issues = inventory.units, tuple(str(issue) for issue in inventory.issues)

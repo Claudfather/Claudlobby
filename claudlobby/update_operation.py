@@ -38,11 +38,11 @@ from .git_update import (MissionConflict, SourceChanged, UpdateError, _epoch, _g
                          can_end, changed_words, failed_words, record_progress_wait, assert_conversion_retired,
                          left_running, record_coverage, stops_begun, this_run, unconsented_candidate, undivided,
                          untouched_update, waited_words)
-from .installation import RuntimeInUse, _runtime_lock, install_launcher, install_updater
+from .standalone.installation import RuntimeInUse, _runtime_lock, install_launcher, install_updater
 from .plane.db import db_file, connect_ro
 from .runtime_versions import SQL_SCHEMA_VERSION
-from .supervision_inventory import _catalog
-from .supervision_runtime import RuntimeEvidenceError
+from .supervision_inventory import InventoryError, _catalog
+from .standalone.supervision_runtime import RuntimeEvidenceError
 from .update_services import (
     bots_that_went_down, past_finishing,
     freeze_service_intent, bind_native_parking, consumer_scope, validate_candidate_consumers,
@@ -416,7 +416,7 @@ def _check_connectors(store, record, rendered):
     """Read the selected release's launch rules without installing or warming its connectors."""
     from .config_evidence import verify_connector_selection
     from .git_update import _candidate_revision
-    from .resources import get_resources
+    from .standalone.resources import get_resources
 
     source = store.work / ("candidate-" + record["request_id"])
     if record.get("candidate_source") != str(source) or source.resolve() != source:
@@ -525,7 +525,7 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
         if existing is not None and existing.get("require_clean"):
             _require_published_declarations(rendered, current)
         identities = read_registry_identity_bindings(rendered, package=adapter.package)
-    manager, domain, directories, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
+    manager, domain, directories, _, _ = _catalog(adapter.catalog())
     if manager != platform.system():
         raise UpdateError("native manager differs from current host")
     placement = {'manager': manager, 'domain': baseline.domain if baseline is not None else domain,
@@ -844,7 +844,7 @@ def _verify_prepared_update(store, adapter):
     candidate, placement = record["candidate_config"], current["supervision"]
     _check_selection(record, rendered, current, candidate)
     if not stops_begun(record):
-        manager, domain, *_ = _catalog(adapter.read("svc_inventory_catalog"))
+        manager, domain, *_ = _catalog(adapter.catalog())
         if (manager, domain) != (placement["manager"], placement["domain"]):
             raise ConfigInputChanged("native manager differs from the reviewed placement")
         rows = freeze_service_intent(current, adapter, Path(placement["directory"]),
@@ -856,7 +856,7 @@ def _verify_prepared_update(store, adapter):
     _check_connectors(store, record, rendered)
     verify_publication(rendered, store, applied=False)
     if not stops_begun(record):
-        from .update_job import observe_restart_notice
+        from .standalone.update_job import observe_restart_notice
         enrolled = observe_restart_notice(store.installation, adapter, Path(placement["directory"]))
         if enrolled is not record["publication_basis"]["restart_notice"]:
             raise ConfigInputChanged("restart notice enrollment changed since review")
@@ -1125,7 +1125,7 @@ def _end_with_the_bot(store, record, package):
     """The last of a change that takes a bot off its team: its stop is no longer asked for, and what the owner approved for it
     is taken back. The change isn't done before that is written, and each part can run again."""
     from .plane.team_off import take_back
-    from .resources import get_resources
+    from .standalone.resources import get_resources
     from .stop_request import withdraw
     edit, left = record["mission_edit"], record["leaves"]
     if left.get("ended"):
@@ -1465,10 +1465,9 @@ def _is_masked(row, key, adapter):
     if row["manager"] != "Linux" or not row.get("installed"):
         return True
     try:
-        state = adapter.call("svc_inventory_state", row["installed"][0]["path"], key).stdout.split()
-    except (OSError, subprocess.SubprocessError):
+        return adapter.unit_state(row["installed"][0]["path"], key).load == "masked"
+    except (InventoryError, OSError, subprocess.SubprocessError):
         return False  # its stop ends in any case, and that counts too
-    return state[1:2] == ["masked"]
 
 
 def quiesce_operation(store, adapter):
@@ -1632,7 +1631,7 @@ def _initialize_identities(store, rendered, *, current=None):
 
     ``current`` is the committed configuration an addition builds on: only the new teams are
     registered, and every other team must keep exactly the identities it has."""
-    from .resources import get_resources
+    from .standalone.resources import get_resources
     from .plane.registry_emit import RegistryScanError
     from .plane.ids import ensure_host_uid
     record = store.load()
@@ -2033,7 +2032,7 @@ def _record_changed_teams(store, record, current):
     work. So every service was tried before this step, and a scan that fails doesn't fail the update: `registry_scans`
     on the record says why. (A new bot does need its row: `_initialize_identities` records it before it starts.)
     """
-    from .resources import get_resources
+    from .standalone.resources import get_resources
 
     def note(fleet, said):
         record.setdefault("registry_scans", {})[fleet] = said
@@ -2091,7 +2090,7 @@ def _finish(store, record, adapter):
         return
     record["restart_notice"] = {**wanted, "job": "failed: the update was cut off before that"}
     store.save(record)
-    from .update_job import set_restart_notice
+    from .standalone.update_job import set_restart_notice
     try:
         said = set_restart_notice(store.installation, adapter, Path(record["native_install_directory"]),
                                   on=wanted["on"], preserve=record.get("update_intent") == "software")

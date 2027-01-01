@@ -238,7 +238,7 @@ def test_a_status_reads_a_week_only_for_a_bot_whose_state_is_older_than_a_day(
 
     monkeypatch.setattr(plane_utilization, "register_instant_key", register)
     monkeypatch.setattr(status, "_check_tmux_sessions", lambda *args: {"alice", "bob"})
-    monkeypatch.setattr(status, "_check_systemd_service", lambda *args: (True, "exited"))
+    monkeypatch.setattr(status, "_check_service", lambda *args: (True, "exited"))
     alice, bob = status.collect_fleet_status(mock_fleet, mock_paths)
 
     first = {bot: max(ago for ago, _ in story if (now - ago).isoformat() in looked) for bot, story in stories.items()}

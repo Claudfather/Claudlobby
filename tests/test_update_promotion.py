@@ -838,7 +838,7 @@ def test_first_upgrade_closes_a_decline_during_native_wait(
             with pytest.raises(ValueError):
                 verify(store, restored, held["request_id"], target, case.native)
             case.job_state = "failed"
-            from claudlobby import update_job
+            from claudlobby.standalone import update_job
             with monkeypatch.context() as patch:
                 patch.setattr(update_job, "observe_restart_notice", lambda *_: not notice_on)
                 with pytest.raises(ValueError, match="Cannot verify"):
@@ -862,7 +862,8 @@ def test_first_upgrade_closes_a_decline_during_native_wait(
 
 
 def test_software_preparation_refusal_then_notice_only_recovery(tmp_path, monkeypatch):
-    from claudlobby import update_entry, update_job
+    from claudlobby import update_entry
+    from claudlobby.standalone import update_job
     from claudlobby.active_config import read_current_config
     from tests.test_update_addition import _boots_again, _computer
 
@@ -931,7 +932,7 @@ def test_software_preparation_refusal_then_notice_only_recovery(tmp_path, monkey
 
 
 def _settings_command(case, monkeypatch, capsys, *argv):
-    from claudlobby import installation
+    from claudlobby.standalone import installation
     args = ["--root", str(case.root), *argv, "--json"]
     capsys.readouterr()
     with monkeypatch.context() as patch:
@@ -1510,7 +1511,8 @@ def test_late_canary_enrollment_sticks_to_confirmed_settings(tmp_path, monkeypat
 
 @pytest.mark.parametrize("when", ["decision", "input", "enrollment", "decline"])
 def test_a_withdrawn_choice_cannot_return_before_dispatch(tmp_path, monkeypatch, when):
-    from claudlobby import update_job, update_operation
+    from claudlobby import update_operation
+    from claudlobby.standalone import update_job
 
     case, directory = _enrolled_team(tmp_path, monkeypatch)
     _recorded_source(case, tmp_path)
@@ -1785,7 +1787,8 @@ def test_update_after_a_settled_owner_refusal_uses_the_published_settings(tmp_pa
 
 
 def test_worker_predating_restart_notices_checks_the_published_job_without_replay(tmp_path, monkeypatch, capsys):
-    from claudlobby import update_entry, update_job
+    from claudlobby import update_entry
+    from claudlobby.standalone import update_job
     from tests.test_update_addition import _boots_again, _computer
 
     case = _computer(tmp_path, monkeypatch, owner="on")
@@ -1953,7 +1956,7 @@ def test_one_command_updates_only_tested_software_and_never_replays(tmp_path, mo
     _run(["git", "checkout", "-qb", "tested"], remote)
     pointer(before["revision"])
     with monkeypatch.context() as patch:
-        from claudlobby import update_job
+        from claudlobby.standalone import update_job
         patch.setattr(update_job, "observe_restart_notice", lambda *a: None)
         assert run()[1]["reason"] == "notice_unverified"
     code, current = run()

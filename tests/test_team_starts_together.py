@@ -1,7 +1,7 @@
 """On Linux `fleet start` asks for every bot's start first and then waits for them (fleet_operations.py).
 
 The first half is the sweep over stand-ins for a bot's two halves. The second is one real bot of the fake
-computer of tests/test_bot_operations.py. tests/test_activation_supervisor.sh has the systemd calls, and
+computer of tests/test_bot_operations.py. tests/test_supervisor_same_result.py has the systemd calls, and
 harness/job-switch-canary.py a stop that meets real units on their way up.
 """
 import json
@@ -172,7 +172,7 @@ def worker(cold, monkeypatch, capsys):  # noqa: F811
 def test_a_start_is_asked_for_and_then_watched_for_its_own_delay_too(worker):
     row = worker.start()["data"]["completed"][0]
     assert (row["bot"], row["state"], row["changed"], row["readiness"]) == ("worker", "running", True, "bridge_ready")
-    assert [args[5:] for args in worker.native.enroll_args] == [("ask",)]
+    assert [args[5:] for args in worker.native.enroll_args] == [(True,)]
     # The stop record is gone before anyone waits, and the time runs from the asking.
     (ceiling, *rest), = worker.ready
     assert 40 < ceiling <= 70 and rest == ["private-fence", 30, None] and read_stop(worker.dir) is None
