@@ -33,7 +33,7 @@ import jinja2
 import yaml
 from jinja2.sandbox import SandboxedEnvironment
 
-from . import connectors, defaults, dotenv, github_login, mcp_direct, tool_resolve
+from . import connectors, defaults, dotenv, github_computer, github_login, mcp_direct, tool_resolve
 from . import switches as _switches
 from .boot import BootPolicy, bot_conf_lines, resolve_boot_policy
 from .bot_left import left_rules
@@ -3284,6 +3284,7 @@ def compose_settings_local(
         "Bash(claudlobby host repos pull *)", "Bash(claudlobby * host repos pull *)",
         "Bash(claudlobby host channels approve*)", "Bash(claudlobby * host channels approve*)",
         "Bash(claudlobby host owner *)", "Bash(claudlobby * host owner *)",
+        "Bash(claudlobby host github *)", "Bash(claudlobby * host github *)",
         "Bash(claudlobby task permission approve*)", "Bash(claudlobby * task permission approve*)",
         "Bash(claudlobby task permission decline*)", "Bash(claudlobby * task permission decline*)",
         "Bash(claudlobby task permission revoke*)", "Bash(claudlobby * task permission revoke*)",
@@ -3331,8 +3332,8 @@ def compose_settings_local(
                 f"Edit(/{sibling_dir}/**)",
             )
         )
-    # What bots left behind when they were taken off a team, on every team's bots.
-    deny_patterns.extend(left_rules(paths.root))
+    # What bots left behind when they were taken off a team, and this computer's own link to GitHub, on every team's bots.
+    deny_patterns.extend((*left_rules(paths.root), *github_computer.deny_rules(paths.root)))
 
     # Layer 0b: shared-config isolation (#1665), OPT-IN per bot. The bot dir
     # Layer 0 names is not where most cross-bot content lives: transcripts,

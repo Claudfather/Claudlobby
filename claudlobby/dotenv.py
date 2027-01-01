@@ -12,6 +12,7 @@ files, not the full POSIX env-var grammar. Helpers:
   - edit(path, change)       → what these and a render's empty lines go
                                through: one lock, one private atomic write
   - set_key_file(...)        → save a key that is a file, under state/keys/
+  - private_folder(...)      → a folder there, this account's own and closed to others
   - _write_config(...)       → the one private writer: 0600 temp file, fsync,
                                read back, atomic replace (shared with fleet
                                setup); the file keeps an existing one's owner
@@ -586,6 +587,21 @@ def key_file_copy(name: str) -> str:
     return f".tmp-{name}-"
 
 
+def private_folder(root: Path, *names: str) -> Path:
+    """The folder of these ``names`` under ``KEY_FILES``. Each one on the way is made when it isn't there, and is this account's own
+    and closed to others. A fleet's begins with a letter or a digit, so one that begins with a dot is no fleet's."""
+    folder = root / KEY_FILES
+    folder.parent.mkdir(exist_ok=True)
+    for private in (folder, *(folder.joinpath(*names[:depth]) for depth in range(1, len(names) + 1))):
+        if not os.path.lexists(private):
+            private.mkdir(mode=0o700, exist_ok=True)
+        info = private.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+            raise CommandFailure("conflict", f"conflict: {private} is not a folder this account owns; nothing was saved")
+        private.chmod(0o700)
+    return folder.joinpath(*names)
+
+
 def set_key_file(root: Path, fleet: str, name: str, content: bytes, *, bot: str | None = None) -> Path:
     """Save a key that is a file, for the fleet or for one ``bot``, and return its path.
 
@@ -598,18 +614,10 @@ def set_key_file(root: Path, fleet: str, name: str, content: bytes, *, bot: str 
     owners = [fleet] if bot is None else [fleet, bot]
     if not all(_FOLDER.fullmatch(owner) for owner in owners):
         raise CommandFailure("invalid_argument", "a key file belongs to a fleet or a bot, by its plain name")
-    folder = root / KEY_FILES
-    folder.parent.mkdir(exist_ok=True)
-    for private in (folder, *(folder.joinpath(*owners[:depth]) for depth in range(1, len(owners) + 1))):
-        if not os.path.lexists(private):
-            private.mkdir(mode=0o700, exist_ok=True)
-        info = private.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
-            raise CommandFailure("conflict", f"conflict: {private} is not a folder this account owns; nothing was saved")
-        private.chmod(0o700)
+    folder = private_folder(root, *owners)
     now = datetime.now().strftime("%Y-%m-%d-%H%M%S")
     for at in count(1):
-        path = folder.joinpath(*owners, f"{name}.{now}" + f"-{at}" * (at > 1))
+        path = folder / (f"{name}.{now}" + f"-{at}" * (at > 1))
         with suppress(CommandFailure):  # something has that name, by a save in the same second or a clock set back
             _write_config(path, content, replace=False, prefix=key_file_copy(name))
             return path

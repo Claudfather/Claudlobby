@@ -1082,6 +1082,7 @@ def test_only_these_functions_write_a_env_file():
     }
     assert private == {
         "dotenv.py:edit", "dotenv.py:set_key_file",
+        "github_computer.py:save",                     # the computer's own link to GitHub, beside the key files
         "commands/scaffolding.py:cmd_new_bot", "commands/setup.py:_copy_config", "commands/setup.py:_restore_config",  # fleet.yaml
     }
     assert others == {

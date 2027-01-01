@@ -39,7 +39,8 @@ def _require_operator(root: Path) -> None:
     require_operator_context()
 
 
-def dispatch(args) -> CommandOutput:
+def operators_paths(args):
+    """This computer's paths, for an operator's own shell alone. Also before the first team was started."""
     from ..context import resolve_paths
     from ..paths import InvalidPathSelector
 
@@ -51,6 +52,11 @@ def dispatch(args) -> CommandOutput:
     except InvalidPathSelector as exc:
         raise CommandFailure("invalid_argument", "invalid host root selector") from exc
     _require_operator(paths.root)
+    return paths
+
+
+def dispatch(args) -> CommandOutput:
+    paths = operators_paths(args)
     if args.public_command == "host.github-app.setup":
         return _setup(args, paths.root, paths.lib)
     if args.public_command == "host.github-app.token":

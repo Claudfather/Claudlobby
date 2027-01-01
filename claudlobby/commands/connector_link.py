@@ -138,8 +138,13 @@ def _installation(terminal, app, before: str | None):
     can = [one for one in app.installations if not one.suspended]
     if len(can) < 2 or (here := next((one for one in can if one.number == before), None)):
         return can[0] if len(can) == 1 else here if can else None
+    return which(terminal, app, can, "this team works on")
+
+
+def which(terminal, app, can: list, what: str):
+    """The one of these installations that a person picks."""
     terminal.say(f"  {app.name} is on several accounts:", *(f"  {at:>3}  {one.account}" for at, one in enumerate(can, 1)))
-    while answer := terminal.ask("  Type the number of the one that this team works on, or press Enter to stop: ", ends=True):
+    while answer := terminal.ask(f"  Type the number of the one that {what}, or press Enter to stop: ", ends=True):
         if _is_a_number(answer) and 0 < int(answer) <= len(can):
             return can[int(answer) - 1]
         terminal.say(f"  That is no number from 1 to {len(can)}.")

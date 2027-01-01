@@ -109,3 +109,6 @@ It saves the path in the line for `NAME`, in the same step as any other key. Eac
 own, and no older file is changed or deleted, so the path that a running bot has says which file it
 started with. A line that names a file of your own keeps working. A bot with
 [shared-config isolation](fleet-yaml-schema.md) on cannot read this folder with Claude's own tools.
+
+`state/keys/.github/` is not a fleet's. It has [GitHub for this computer](key-commands.md#github-for-this-computer), which no
+`.env` is given.
