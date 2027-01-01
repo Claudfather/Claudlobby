@@ -44,6 +44,7 @@
             "operational_origin": "https://plane.example.test",
             "effects": [
               "answer the questions of this team's bots from the website, as paired-owner, for owner 1001 (tailscale:controlplane.tailscale.com), workspace 00000000-0000-4000-8000-000000000008 and website user 00000000-0000-4000-8000-000000000009; an answer approves nothing: a merge, a deployment, spending and a deletion keep their own approval",
+              "A bot takes an answer as your own words, and as a yes to what it asked.",
               "It lasts until it is taken back in this computer's terminal, with `claudlobby host owner revoke-answers`."
             ]
           }
@@ -94,6 +95,7 @@
             "operational_origin": "https://plane.example.test",
             "effects": [
               "answer the questions of this team's bots from the website, as paired-owner, for owner 1001 (tailscale:controlplane.tailscale.com), workspace 00000000-0000-4000-8000-000000000008 and website user 00000000-0000-4000-8000-000000000009; an answer approves nothing: a merge, a deployment, spending and a deletion keep their own approval",
+              "A bot takes an answer as your own words, and as a yes to what it asked.",
               "It lasts until it is taken back in this computer's terminal, with `claudlobby host owner revoke-answers`."
             ]
           }
@@ -150,6 +152,7 @@
                 "app_user_id": "00000000-0000-4000-8000-000000000009",
                 "effects": [
                   "answer the questions of this team's bots from the website, as paired-owner, for owner 1001 (tailscale:controlplane.tailscale.com), workspace 00000000-0000-4000-8000-000000000008 and website user 00000000-0000-4000-8000-000000000009; an answer approves nothing: a merge, a deployment, spending and a deletion keep their own approval",
+                  "A bot takes an answer as your own words, and as a yes to what it asked.",
                   "It lasts until it is taken back in this computer's terminal, with `claudlobby host owner revoke-answers`."
                 ],
                 "expires_at": 1800000600.0,
