@@ -591,6 +591,7 @@ def test_a_team_lead_opens_once_with_the_person_who_holds_its_message_grant(acti
     nothing. It waits for that person, and any second opening is already_opened, even with its receipt gone."""
     from claudlobby import message_context, request_receipts
     from claudlobby.activation_identity import read_current_identity_bindings
+    from claudlobby.commands import message_write as opening_command
     from claudlobby.plane import team_start
     from claudlobby.task_operations import TaskActor
     root, host = active
@@ -657,6 +658,16 @@ def test_a_team_lead_opens_once_with_the_person_who_holds_its_message_grant(acti
     state["refusal"] = message_context.OwnerNotReady("not yet")
     waiting = _open_call(capsys, root, "--text", text, "--wait", "0", expected=6)
     assert waiting["error"]["code"] == "unavailable" and waiting["data"] == {"reason": "owner_not_ready"}
+    # While it waits it looks once a second, and it stops at --wait to the second.
+    naps, now, real = [], [0.0], opening_command.open_with_person
+
+    def nap(seconds):
+        naps.append(seconds)
+        now[0] += seconds
+    with monkeypatch.context() as timed:
+        timed.setattr(opening_command, "open_with_person", lambda args: real(args, sleep=nap, clock=lambda: now[0]))
+        waited = _open_call(capsys, root, "--text", text, "--wait", "3", expected=6)
+    assert waited["data"] == {"reason": "owner_not_ready"} and naps == [1.0, 1.0, 1.0]
     assert _open_call(capsys, root, "--text", text, "--wait", "541", expected=2)["error"]["code"] == "invalid_argument"
     state["refusal"] = None
     # The receipt of the trial opening above is removed, so this test opens afresh, as a team whose

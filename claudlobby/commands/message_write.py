@@ -110,9 +110,10 @@ def _answer_human(selected, origin, parent, body, *, request_id, current) -> Com
                          lines=(f"{outcome.message_id}\trecording=committed\tdelivery=not_requested",))
 
 
-#: The most ``message open --wait`` waits for the person's message grant, and how often it looks.
+#: The most ``message open --wait`` waits for the person's message grant, and how often it looks: once a second, so
+#: the greeting goes out within a second of the moment the person may read it. A look only reads this team's start.
 OPEN_WAIT_MAX = 540
-_OPEN_POLL_S = 5.0
+_OPEN_POLL_S = 1.0
 #: The longest opening, in code points: a short greeting and one question, never a carrier for a file.
 OPENING_MAX = 500
 
