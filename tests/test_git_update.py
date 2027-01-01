@@ -4772,17 +4772,27 @@ def test_software_selection_requires_a_verified_main_line_pointer(update, tmp_pa
     assert updater._fetch_prepared_target(installation, None, tested_only=True) == commits["merge"]
 
 
-def test_first_upgrade_from_the_old_updater_does_not_advise_continue(update, monkeypatch):
+@pytest.mark.parametrize("website,software", [(False, False), (True, False), (True, True)])
+def test_first_upgrade_from_the_old_updater_does_not_advise_continue(update, monkeypatch, website, software):
     from claudlobby.update_entry import _render_candidate
 
     installation, _, _, commit = update
     before = git_update._head(installation)
     (installation.source / "claudlobby/git_update.py").write_text("# changed coordinator\n")
     target = commit("New coordinator")
-    monkeypatch.setattr(git_update, "_FIRST_UPGRADE_PREDECESSOR", before)
+    monkeypatch.setattr(git_update, "_WEBSITE_PREDECESSOR" if website else "_FIRST_UPGRADE_PREDECESSOR", before)
     record = dict(before=before, target=target, phase="prepare", maintenance=False, git_complete=False)
-    with pytest.raises(UpdateError, match="Do not run host update continue.*pre-update snapshot"):
+    if software:
+        # An older internal software request can carry the untranslated input proof.
+        record.update(update_intent="software", publication_basis={"revision": before, "settings": {}})
+    with pytest.raises(UpdateError, match="Do not run host update continue.*pre-update snapshot") as refused:
         _render_candidate(SimpleNamespace(installation=installation), record, None)
+    # The old coordinator can append its own advice when it closes a refused request.
+    reason = str(refused.value)
+    message = git_update._closed_words(dict(record, reason=reason, refused=True, addition=False))
+    assert "first-upgrade installer" in reason
+    assert "Ignore any retry advice below." in reason
+    assert message.startswith(reason)
 
 
 def test_first_upgrade_checks_its_own_checkout_despite_git_environment(update, tmp_path, monkeypatch):

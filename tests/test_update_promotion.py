@@ -573,6 +573,23 @@ def _timer_during_review(monkeypatch):
     return pid
 
 
+def test_first_upgrade_binds_the_reviewed_source_at_fetch_and_reservation(tmp_path, monkeypatch):
+    case, _ = _enrolled_team(tmp_path, monkeypatch)
+    _, receipt = _recorded_source(case, tmp_path)
+    install, target = case.installation, case.add_target()
+    previous, runs = read_update(install), list(case.dispatches)
+    expected = git_update._source_receipt(install)
+    # The same revision prepared from a branch is a different selection.
+    changed = dict(json.loads(receipt), ref="main")
+    (install.directory / "preparation.json").write_text(json.dumps(changed))
+    assert git_update.prepared_source(install) == changed
+    with pytest.raises(git_update.SourceChanged):
+        git_update._fetch_prepared_target(install, target, expected_source=expected)
+    with UpdateStore(install) as store, pytest.raises(git_update.SourceChanged):
+        git_update._prepare_update_locked(store, target=target, update_intent="software", expected_source=expected)
+    assert read_update(install) == previous and case.dispatches == runs
+
+
 def test_software_keeps_pending_declarations_through_review(tmp_path, monkeypatch, capsys):
     from claudlobby.active_config import read_current_config
 
@@ -693,6 +710,18 @@ def test_first_upgrade_can_finish_closing_after_checkout_removal(tmp_path, monke
         assert foreign.read_text() == "keep"
         foreign.unlink()
 
+        # The render is already gone. A new link must not turn into a dangling
+        # declaration when a clean checkout is retired on the next attempt.
+        manifest = Path(previous["candidate_config"]["fleets"]["web-app"]["manifest"])
+        authored = manifest.rename(manifest.with_name("authored.yaml"))
+        tracked = source / "templates/candidate.txt"
+        manifest.symlink_to(tracked)
+        with pytest.raises(UpdateError, match="linked declaration depends"):
+            git_update.close_untouched_update(store)
+        assert manifest.read_bytes() == tracked.read_bytes() and case.dispatches == runs
+        manifest.unlink()
+        authored.rename(manifest)
+
         def after_removal(store, request_id):
             assert request_id == held["request_id"] and not source.exists()
             raise KeyboardInterrupt
@@ -708,18 +737,45 @@ def test_first_upgrade_can_finish_closing_after_checkout_removal(tmp_path, monke
     assert case.dispatches == runs
 
 
-@pytest.mark.parametrize("interrupted", [False, True])
-def test_first_upgrade_closes_a_decline_during_native_wait(tmp_path, monkeypatch, interrupted):
+@pytest.mark.parametrize("interrupted,website,notice_on,notice_cut", [
+    (False, False, False, None), (True, False, False, None), (True, True, True, None),
+    (True, True, False, "unfinished"), (True, True, True, "entered"),
+])
+def test_first_upgrade_closes_a_decline_during_native_wait(
+        tmp_path, monkeypatch, interrupted, website, notice_on, notice_cut):
     import runpy
     from claudlobby import update_operation
     from tests import no_team_start
 
-    # The supported predecessor has no restart notice service.
-    monkeypatch.setattr(no_team_start, "OWNER_ON", no_team_start.OWNER_ON + "    update-restart-notice:\n      enroll: false\n")
+    if not notice_on:
+        monkeypatch.setattr(no_team_start, "OWNER_ON", no_team_start.OWNER_ON +
+                            "    update-restart-notice:\n      enroll: false\n")
     case, directory = _enrolled_team(tmp_path, monkeypatch)
     _recorded_source(case, tmp_path)
     previous = read_update(case.installation)
-    assert previous["restart_notice"]["on"] is False
+    assert previous["restart_notice"]["on"] is notice_on
+    if website:
+        # Start with the translated publication the installer saves before requesting review.
+        from claudlobby import config, config_staging, update_entry
+
+        with UpdateStore(case.installation) as store:
+            rec = store.load()
+            if notice_cut:
+                # A previous notice-only recovery says nothing about the next failed worker.
+                rec["notice_reconciled"] = {"prior": "failed: interrupted", "at": git_update._epoch()}
+                if notice_cut == "entered":
+                    rec["job_dispatch"]["state"] = "entered"
+                    rec.pop("job_outcome")
+                    rec["runner_progress"].pop("outcome")
+                else:
+                    rec["job_outcome"]["result"] = notice_cut
+                    rec["runner_progress"]["outcome"] = rec["job_outcome"]
+            basis = config_staging._publication_basis(
+                case.installation, rec["candidate_config"], rec, restart_notice_enrolled=notice_on, package=case.native.package)
+            disk = config._load_system_defaults()["host"]["jobs"]["disk-monitor"]
+            timing = {key: value for key, value in disk.items() if key in config._HOST_JOB_TIMING_FIELDS}
+            rec["retired_basis"] = dict(basis, resources={}, host_defaults={"disk-monitor": timing})
+            update_entry._retire_render(store, rec, rec["config_fingerprint"], "completed")
     target = case.add_target()
 
     def dispatch():
@@ -731,7 +787,7 @@ def test_first_upgrade_closes_a_decline_during_native_wait(tmp_path, monkeypatch
         return pending
 
     held = dispatch()
-    monkeypatch.setattr(git_update, "_FIRST_UPGRADE_PREDECESSOR", held["before"])
+    monkeypatch.setattr(git_update, "_WEBSITE_PREDECESSOR" if website else "_FIRST_UPGRADE_PREDECESSOR", held["before"])
 
     def withdraw(*args):
         _decline(directory, held)
@@ -766,6 +822,13 @@ def test_first_upgrade_closes_a_decline_during_native_wait(tmp_path, monkeypatch
                 verify(store, restored, previous["request_id"], target, case.native)
             with pytest.raises(ValueError, match="refusal"):
                 verify(store, restored, earlier, target, case.native)
+            if notice_cut:
+                frame = git_update._read_progress(case.installation, restored["request_id"])
+                text = git_update._progress_text(frame)
+                assert frame["next"] == "inspect" and "host update continue" not in text
+                assert f"--apply --resume {held['request_id']}" in text
+                assert restored["notice_reconciled"] == rec["notice_reconciled"]
+                assert restored.get("job_outcome") == rec.get("job_outcome")
             binding = restored["first_worker_refusal"]
             wrong_attempt = dict(binding, attempt=binding["attempt"] + 1)
             with pytest.raises(ValueError, match="refusal"):
@@ -775,8 +838,20 @@ def test_first_upgrade_closes_a_decline_during_native_wait(tmp_path, monkeypatch
             with pytest.raises(ValueError):
                 verify(store, restored, held["request_id"], target, case.native)
             case.job_state = "failed"
+            from claudlobby import update_job
+            with monkeypatch.context() as patch:
+                patch.setattr(update_job, "observe_restart_notice", lambda *_: not notice_on)
+                with pytest.raises(ValueError, match="Cannot verify"):
+                    verify(store, restored, held["request_id"], target, case.native)
             assert store.load() == restored
+            runs = list(case.dispatches)
             verify(store, restored, held["request_id"], target, case.native)
+            assert case.dispatches == runs
+            if notice_cut:
+                checked = store.load()
+                assert checked["notice_reconciled"] == rec["notice_reconciled"]
+                assert checked.get("job_outcome") == rec.get("job_outcome")
+                assert "verified_at" in checked["first_worker_refusal"]
             git_update._require_previous_worker(store, store.load())
     assert restored["request_id"] == previous["request_id"] and git_update.healthy_done(restored)
     refused = git_update._read_closed(case.root / "state", held["request_id"])

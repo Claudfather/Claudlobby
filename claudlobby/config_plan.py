@@ -235,9 +235,11 @@ class _FrozenConfiguration:
             # The disk state is a freshness witness, never the source of these bytes.
             # Only the declarations of this verified publication may use retained blobs.
             sources = self.effects["fleet_sources"]
+            linked = recorded["state"]["node"]["kind"] == "symlink"
             if (self.effects["published_review"]["settings"]["declarations"] != _digest(_json(sources))
                     or not any(item in pair.values() for pair in sources.values())
-                    or recorded["state"]["resolved"] != str(path)
+                    or not linked and recorded["state"]["resolved"] != str(path)
+                    or linked and (node["kind"] not in {"absent", "file"} or node.get("sha256") != digest)
                     or "authored_edit" in self.effects or any(row.target == str(path) for row in self.changes)):
                 raise PlanError("unbound or writable published declaration")
             return path, None if digest is None and not required else self.blob(digest)
@@ -409,6 +411,13 @@ class ConfigPlanBuilder:
     def published_input(self, path: Path, text: str | None) -> tuple[bytes | None, str | None]:
         """Keep a published source separate from the observation of any pending edit."""
         state = self.inputs[str(path)]["state"]
+        if state["node"]["kind"] == "symlink":
+            # Never substitute published bytes across a linked edit. The retained observation
+            # covers the link, resolution and content for every later freshness check.
+            data, digest = self.input_snapshot(path)
+            if data != (None if text is None else text.encode()):
+                raise ConfigInputChanged("linked declaration differs from its publication", str(path))
+            return data, digest
         if state["resolved"] != str(path) or state["node"]["kind"] not in {"file", "absent"}:
             raise PlanError("published declaration path changed")
         if text is None:
