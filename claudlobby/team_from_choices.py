@@ -509,7 +509,7 @@ def _gaps(choices: Choices, shipped: Mapping[str, dict], seats: Mapping[str, Sea
     return list(dict.fromkeys(lines))
 
 
-def _card(choices: Choices, named: Names, content: bytes, package, shipped, seats) -> dict:
+def _card(choices: Choices, named: Names, content: bytes, package, shipped, seats, account: dict | None = None) -> dict:
     from .config import load_fleet_snapshot
     from .paths import Paths
 
@@ -527,7 +527,7 @@ def _card(choices: Choices, named: Names, content: bytes, package, shipped, seat
     changes = any(bot["does"] in _CHANGES for bot in bots)
     made = {bot["does"] for bot in (bots if alone else members)} & _CHANGES
     checked = any(bot["does"] == "checks" for bot in members)
-    account = runs_as.facts()
+    account = runs_as.facts() if account is None else account
     can = [*_can(check, changes, alone, None if alone else "Write to each other and hand work on.", account),
            "Send you one first message, asking what to do first."]
     missing = ({"engineer"} if not made else set()) | ({"reviewer"} if not checked else set())
@@ -571,13 +571,14 @@ def one_more(value, package) -> OneMore:
 
 
 def make(value, package, *, account_directory: Path, projects_directory: Path, taken_teams: Iterable[str],
-         taken_projects: Iterable[str]) -> Made:
+         taken_projects: Iterable[str], shown: dict | None = None) -> Made:
     """The choices as the JSON held them, made into a team. Raises ``ChoicesRefused`` for what the person or the page
-    can change; a broken package raises its own error."""
+    can change; a broken package raises its own error. ``shown``: the ``runs_as`` of the card a person is saying yes to,
+    which this card then says again in place of a new look at the account."""
     shipped = _shipped(package)
     seats = _seats(shipped)
     places = {mark: seat.place for mark, seat in seats.items()}
     choices = read(value, places)
     named = names(choices, places, TEAMS, taken_teams=taken_teams, taken_projects=taken_projects)
     content = _dumped(_document(choices, named, seats, shipped, package, Path(account_directory), Path(projects_directory)))
-    return Made(choices, named, content, _card(choices, named, content, package, shipped, seats))
+    return Made(choices, named, content, _card(choices, named, content, package, shipped, seats, shown))

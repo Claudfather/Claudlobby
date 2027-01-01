@@ -55,9 +55,21 @@ def test_a_note_that_says_something_else_proves_nothing(notes, said):
     assert not runs_as._noted(1001, said.get("account", "claudlobby"), HOME)
 
 
-def test_the_name_alone_proves_nothing(notes):
-    """Anybody can call an account so on a computer that was set up by hand."""
-    assert not runs_as._noted(os.getuid(), runs_as.TEAM_ACCOUNT, HOME)
+def _account(monkeypatch, name, groups=()):
+    """This test's account under another ``name``, in ``groups``."""
+    me = pwd.getpwuid(os.getuid())
+    monkeypatch.setattr(runs_as.pwd, "getpwuid", lambda uid: type("Account", (), {
+        "pw_name": name, "pw_uid": uid, "pw_gid": me.pw_gid, "pw_dir": HOME}))
+    monkeypatch.setattr(runs_as.os, "getgrouplist", lambda name, gid: list(range(len(groups))))
+    monkeypatch.setattr(runs_as.grp, "getgrgid", lambda number: type("Group", (), {"gr_name": groups[number]}))
+
+
+def test_the_name_alone_proves_nothing(notes, monkeypatch):
+    """Anybody can call an account so on a computer that was set up by hand: without the root step's note for this very
+    account it is not the bots' own, and a note for another account's number changes nothing."""
+    _account(monkeypatch, runs_as.TEAM_ACCOUNT)
+    notes(uid=os.getuid() + 1)
+    assert LOOK() == {"account": "claudlobby", "team_account": False, "administrator": "not_seen"}
 
 
 @pytest.mark.parametrize("spoil", ["others may write it", "a link", "two names", "too long", "no json", "a folder others may write",
@@ -72,36 +84,51 @@ def test_only_a_plain_note_of_roots_under_roots_folders_counts(notes, monkeypatc
         path.symlink_to(real)
     elif spoil == "two names":
         os.link(path, path.with_name("other"))
-    elif spoil == "too long":
-        path.write_text(" " * 5000 + path.read_text())
+    elif spoil == "too long":  # a whole note with room after it: only its length speaks against it
+        path.write_text(path.read_text() + " " * 5000)
+        assert json.loads(path.read_text()[:4097])["account"] == "claudlobby"
     elif spoil == "no json":
         path.write_text("account: claudlobby")
     elif spoil == "a folder others may write":
         notes.folder.parent.chmod(0o777)
-    else:
-        monkeypatch.setattr(runs_as, "_ROOT", os.getuid() + 1)
+    else:  # the folders are root's and the note alone is somebody else's
+        looked = os.fstat
+
+        def another(fd):
+            info = tuple(looked(fd))
+            return os.stat_result(info[:4] + (info[4] + 1,) + info[5:])
+        monkeypatch.setattr(runs_as.os, "fstat", another)
     assert not runs_as._noted(1001, "claudlobby", HOME)
 
 
-@pytest.mark.parametrize("free, groups, ask, says", [
-    (True, ["users"], True, "free"), (True, ["sudo"], True, "free"),
-    (False, ["users", "sudo"], True, "password"), (False, ["admin"], True, "password"), (False, ["wheel"], True, "password"),
-    (False, ["users"], True, "not_seen"), (False, [], True, "not_seen"),
-    (True, ["users"], False, "not_seen"), (True, ["sudo"], False, "password"),  # not asked: only the groups count
+@pytest.mark.parametrize("free, groups, says", [
+    (True, ["sudo"], "free"), (True, ["users", "wheel"], "free"),
+    (False, ["users", "sudo"], "password"), (False, ["admin"], "password"), (False, ["wheel"], "password"),
+    # In no administrator group: not seen, and sudo is not asked, whatever it would have said.
+    (True, ["users"], "not_seen"), (False, ["users"], "not_seen"), (True, [], "not_seen"),
 ])
-def test_administrator_rights_are_what_the_computer_shows(monkeypatch, free, groups, ask, says):
+def test_sudo_is_asked_only_about_an_account_in_an_administrator_group(monkeypatch, free, groups, says):
+    """A try by any other account would stand in the computer's security log as its attempt to become administrator."""
     asked = []
     monkeypatch.setattr(runs_as, "_without_password", lambda: asked.append(True) or free)
     monkeypatch.setattr(runs_as.os, "getgrouplist", lambda name, gid: list(range(len(groups))))
     monkeypatch.setattr(runs_as.grp, "getgrgid", lambda number: type("Group", (), {"gr_name": groups[number]}))
-    assert runs_as._administrator("user", 0, ask=ask) == says and bool(asked) is ask
+    assert runs_as._administrator("user", 0) == says
+    assert bool(asked) is bool(set(groups) & runs_as.ADMINISTRATOR_GROUPS)
 
 
 def test_groups_that_cannot_be_read_show_nothing(monkeypatch):
+    monkeypatch.setattr(runs_as, "_without_password", lambda: pytest.fail("sudo was tried"))
+    monkeypatch.setattr(runs_as.os, "getgrouplist", lambda name, gid: (_ for _ in ()).throw(OSError("no answer")))
+    assert runs_as._administrator("user", 0) == "not_seen"
+
+
+def test_a_group_without_a_name_hides_none_of_the_others(monkeypatch):
+    names = {27: "sudo"}
     monkeypatch.setattr(runs_as, "_without_password", lambda: False)
-    monkeypatch.setattr(runs_as.os, "getgrouplist", lambda name, gid: [4711])
-    monkeypatch.setattr(runs_as.grp, "getgrgid", lambda number: (_ for _ in ()).throw(KeyError(number)))
-    assert runs_as._administrator("user", 0, ask=True) == "not_seen"
+    monkeypatch.setattr(runs_as.os, "getgrouplist", lambda name, gid: [4711, 27])
+    monkeypatch.setattr(runs_as.grp, "getgrgid", lambda number: type("Group", (), {"gr_name": names[number]}))
+    assert runs_as._administrator("user", 0) == "password"
 
 
 @pytest.mark.parametrize("ends", [FileNotFoundError("sudo"), subprocess.TimeoutExpired("sudo", 10), 0, 1])
@@ -121,26 +148,61 @@ def test_sudo_is_never_waited_for_and_a_computer_without_it_gives_none(monkeypat
 
 
 def test_the_bots_own_account_is_not_tried_with_sudo(notes, monkeypatch):
-    """Each refused try would stand in the computer's log as an attempt by that account."""
-    me = pwd.getpwuid(os.getuid())
-    monkeypatch.setattr(runs_as.pwd, "getpwuid", lambda uid: type("Account", (), {
-        "pw_name": "claudlobby", "pw_uid": uid, "pw_gid": me.pw_gid, "pw_dir": HOME}))
+    """The setup puts it in no administrator group, so no card leaves a refused try of its in the computer's log."""
+    _account(monkeypatch, "claudlobby")
     monkeypatch.setattr(runs_as, "_without_password", lambda: pytest.fail("sudo was tried"))
-    monkeypatch.setattr(runs_as.os, "getgrouplist", lambda name, gid: [])
     notes(uid=os.getuid())
     assert LOOK() == {"account": "claudlobby", "team_account": True, "administrator": "not_seen"}
 
 
-def test_any_other_account_is_named_as_it_is(notes, monkeypatch):
-    me = pwd.getpwuid(os.getuid())
+def test_the_bots_own_account_that_somebody_later_put_in_an_administrator_group_says_so(notes, monkeypatch):
+    """The note is of the day of the setup. What the account is in today is looked at for every card."""
+    _account(monkeypatch, "claudlobby", ["claudlobby", "sudo"])
     monkeypatch.setattr(runs_as, "_without_password", lambda: True)
-    assert LOOK() == {"account": me.pw_name, "team_account": False, "administrator": "free"}
+    notes(uid=os.getuid())
+    assert LOOK() == {"account": "claudlobby", "team_account": True, "administrator": "free"}
 
 
-@pytest.mark.parametrize("administrator, says", [
-    ("not_seen", "Run commands on this computer as ada."),
-    ("password", "Run commands on this computer as ada, which has administrator rights behind its password."),
-    ("free", "Run commands on this computer as ada, with administrator rights."),
+def test_any_other_account_is_named_as_it_is(notes, monkeypatch):
+    _account(monkeypatch, "ada", ["staff", "admin"])
+    monkeypatch.setattr(runs_as, "_without_password", lambda: False)
+    assert LOOK() == {"account": "ada", "team_account": False, "administrator": "password"}
+
+
+@pytest.mark.parametrize("name", ["a", "claudlobby", "Ada.L-9_x", "x" * 32])
+def test_a_plain_name_is_on_the_card_as_it_is(monkeypatch, name):
+    _account(monkeypatch, name)
+    known = LOOK()
+    assert known["account"] == name and runs_as.sentence(known) == f"Run commands on this computer as {name}."
+
+
+@pytest.mark.parametrize("name", ["x" * 33, "ada@example.com", "OFFICE\\ada", "ada lovelace", "", "ad\u00e4", "ada\n", "ada;id"])
+def test_any_other_name_is_never_cut_or_rewritten_and_the_card_gives_the_accounts_number(monkeypatch, name):
+    _account(monkeypatch, name)
+    known = LOOK()
+    assert known == {"account": None, "team_account": False, "administrator": "not_seen"}
+    assert runs_as.sentence(known) == f"Run commands on this computer as account number {os.getuid()}."
+
+
+def test_an_account_that_the_computer_has_no_name_for_still_gets_its_card(monkeypatch):
+    monkeypatch.setattr(runs_as.pwd, "getpwuid", lambda uid: (_ for _ in ()).throw(KeyError(uid)))
+    monkeypatch.setattr(runs_as, "_without_password", lambda: pytest.fail("sudo was tried"))
+    assert LOOK() == {"account": None, "team_account": False, "administrator": "not_seen"}
+
+
+@pytest.mark.parametrize("account, administrator, says", [
+    ("ada", "not_seen", "Run commands on this computer as ada."),
+    ("ada", "password", "Run commands on this computer as ada, which has administrator rights behind its password."),
+    ("ada", "free", "Run commands on this computer as ada, which has administrator rights without a password."),
+    (None, "free", f"Run commands on this computer as account number {os.getuid()}, which has administrator rights"
+                   " without a password."),
 ])
-def test_the_sentence_never_says_that_rights_are_absent(administrator, says):
-    assert runs_as.sentence({"account": "ada", "team_account": False, "administrator": administrator}) == says
+def test_the_sentence_is_about_the_account_and_never_says_that_rights_are_absent(account, administrator, says):
+    assert runs_as.sentence({"account": account, "team_account": False, "administrator": administrator}) == says
+    assert len(runs_as.sentence({"account": "x" * 32, "team_account": False, "administrator": administrator})) <= 118
+
+
+def test_the_three_keys_are_all_a_card_carries_of_the_account(notes, monkeypatch):
+    _account(monkeypatch, "ada", ["sudo"])
+    monkeypatch.setattr(runs_as, "_without_password", lambda: True)
+    assert sorted(LOOK()) == ["account", "administrator", "team_account"]

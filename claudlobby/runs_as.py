@@ -1,13 +1,15 @@
 """Which account a computer's bots run in, as a card says it.
 
 A bot's service runs in the account that the installation lives in, and so does the guide that makes a card. So what
-this process sees of its own account is what the bots have: its name, whether it acts as administrator without a
-password, and whether it is in a group that may with one. None of that needs root.
+this process sees of its own account is what the bots have: its name, whether it is in a group that may act as
+administrator, and then whether it does so without a password. None of that needs root.
 
-That an account has no administrator rule at all can't be seen without root, so nothing here says it. The root step
-of the website's setup checked it once for the account that it makes for bots, and notes what it prepared in a file
-of its own that everybody can read. ``team_account`` is true only by that note: the name alone proves nothing, since
-anybody can call an account so.
+That an account has no administrator rule at all can't be seen without root, so nothing here says it, and no note
+proves it either. The root step of the website's setup looked once, for the account that it makes for bots: it put it
+in no other group and found no line of an administrator rule that names it. A rule that reaches the account another
+way (for everybody, by its number, through an alias), or one written later, doesn't show in that look. The step notes
+what it prepared in a file of its own that everybody can read. ``team_account`` is true only by that note: the name
+alone proves nothing, since anybody can call an account so.
 """
 from __future__ import annotations
 
@@ -16,6 +18,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import stat
 
 #: The account that the website's setup makes for bots (``TEAM`` in preinstall/linux_system_payload.py).
@@ -30,8 +33,11 @@ _NOTE_BYTES = 4096
 #: The groups whose members may act as administrator with their own password.
 ADMINISTRATOR_GROUPS = frozenset(("sudo", "admin", "wheel"))
 #: What a card's first line adds about administrator rights. Nothing where none were seen: that proves no absence.
-_SAYS = {"free": ", with administrator rights", "password": ", which has administrator rights behind its password",
-         "not_seen": ""}
+_SAYS = {"free": ", which has administrator rights without a password",
+         "password": ", which has administrator rights behind its password", "not_seen": ""}
+#: A name that a card shows as it is. Any other (a directory service's, with ``@``, a backslash or a space, or a longer
+#: one) is never cut or rewritten: the card names that account by its number.
+_NAME = re.compile(r"[A-Za-z0-9._-]{1,32}")
 
 
 def _noted(uid: int, name: str, home: str) -> bool:
@@ -66,30 +72,45 @@ def _without_password() -> bool:
     return looks_for_no_password()
 
 
-def _administrator(name: str, gid: int, *, ask: bool) -> str:
-    """``free`` when this account acts as administrator without a password, ``password`` when it is in a group that may
-    with one, else ``not_seen``. ``ask``: whether to try ``sudo``, which writes a refused try into the computer's log."""
-    if ask and _without_password():
-        return "free"
+def _administrator(name: str, gid: int) -> str:
+    """``not_seen`` unless this account is in a group that may act as administrator; then ``free`` when ``sudo`` runs a
+    command for it without a password, else ``password``.
+
+    ``sudo`` is asked only for such an account. A try by any other is refused, and stands in the computer's security log
+    (on some computers in a mail to root) as that account's attempt to become administrator: one for every card. So
+    rights that a rule gives an account by its name alone read ``not_seen``, which claims nothing."""
     try:
-        groups = {grp.getgrgid(number).gr_name for number in os.getgrouplist(name, gid)}
+        numbers = os.getgrouplist(name, gid)
     except (KeyError, OSError):
         return "not_seen"
-    return "password" if groups & ADMINISTRATOR_GROUPS else "not_seen"
+    groups = set()
+    for number in numbers:
+        try:
+            groups.add(grp.getgrgid(number).gr_name)
+        except KeyError:  # a group without a name hides none of the others
+            continue
+    if not groups & ADMINISTRATOR_GROUPS:
+        return "not_seen"
+    return "free" if _without_password() else "password"
 
 
 def facts() -> dict:
-    """What a card says of the account the bots run in: ``account``, its name; ``team_account``, whether the root step of
-    the website's setup notes it as the bots' own; ``administrator``, ``free``, ``password`` or ``not_seen``.
-
-    ``sudo`` is not tried for an account that the root step notes: it found no administrator rule for it, and each
-    refused try would stand in the computer's log as an attempt by the bots' account."""
-    account = pwd.getpwuid(os.getuid())
-    team = _noted(account.pw_uid, account.pw_name, account.pw_dir)
-    return {"account": account.pw_name, "team_account": team,
-            "administrator": _administrator(account.pw_name, account.pw_gid, ask=not team)}
+    """What a card says of the account the bots run in, always these three: ``account``, its name, or None where a card
+    doesn't show the name as it is (``_NAME``) or the computer has none for it; ``team_account``, whether the root step
+    of the website's setup notes it as the bots' own, and then the name is ``TEAM_ACCOUNT``; ``administrator``, ``free``,
+    ``password`` or ``not_seen``."""
+    uid = os.getuid()
+    try:
+        account = pwd.getpwuid(uid)
+    except KeyError:  # an account without a name, as some containers run: the computer can name no group of it either
+        return {"account": None, "team_account": False, "administrator": "not_seen"}
+    name = account.pw_name
+    return {"account": name if _NAME.fullmatch(name) else None, "team_account": _noted(uid, name, account.pw_dir),
+            "administrator": _administrator(name, account.pw_gid)}
 
 
 def sentence(known: dict) -> str:
-    """The first thing a card says a team can do, true on every computer."""
-    return f"Run commands on this computer as {known['account']}{_SAYS[known['administrator']]}."
+    """The first thing a card says a team can do, true on every computer. An account whose name a card doesn't show is
+    named by its number."""
+    who = known["account"] or f"account number {os.getuid()}"
+    return f"Run commands on this computer as {who}{_SAYS[known['administrator']]}."

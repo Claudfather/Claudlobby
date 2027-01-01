@@ -222,6 +222,29 @@ def test_the_card_of_one_more_bot_says_what_nobody_does(made):
         assert (card["nobody_checks"], card["nobody_changes"]) == nobody, marks
 
 
+@pytest.mark.parametrize("known", [
+    {"account": "ada", "team_account": False, "administrator": "free"},
+    {"account": "ada", "team_account": False, "administrator": "password"},
+    {"account": None, "team_account": False, "administrator": "free"},
+    {"account": "claudlobby", "team_account": True, "administrator": "not_seen"},
+])
+def test_the_first_line_of_both_cards_says_what_their_runs_as_holds(made, monkeypatch, known):
+    """A screen has no words of its own for ``runs_as``, so a yes is to what the first line says: the account's name or
+    number, and that it has administrator rights where the data says so. On each card both come from one look."""
+    from claudlobby import runs_as
+    looks = []
+    monkeypatch.setattr(runs_as, "facts", lambda: looks.append(1) or dict(known))
+    it, team, paths = made(_choices(["cast.dee", "cast.sol", "cast.ivo"]))
+    ivo = {"from": "cast.ivo", "name": "Pat", "voice": None, "model": "opus", "job": ""}
+    for card in (it.card, one_more(ivo, made.package).card(team, "pat2", paths)):
+        assert card["runs_as"] == known and card["can"][0] == runs_as.sentence(known)
+        assert [line for line in card["can"] if line.startswith("Run commands")] == card["can"][:1]
+    assert len(looks) == 2, "one look for each card"
+    says = {"free": "without a password", "password": "behind its password"}.get(known["administrator"])
+    assert says in it.card["can"][0] if says else "administrator" not in it.card["can"][0]
+    assert (known["account"] or "account number") in it.card["can"][0]
+
+
 #: The teams that are told how to share the work when another bot joins, and the project that a team gets with it.
 GROW = {"chief": ((["cast.max"], {}), "tea-shop"), "site": ((_marks("project-team"), {"team": "project-team"}), None)}
 
