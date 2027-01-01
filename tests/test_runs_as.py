@@ -40,14 +40,14 @@ def test_the_root_steps_note_makes_an_account_the_bots_own(notes):
 
 
 @pytest.mark.parametrize("uid, name, home", [(1002, "claudlobby", HOME), (1001, "somebody", HOME),
-                                             (1001, "claudlobby", "/home/other")])
+                                             (1001, "claudlobby", "/srv/elsewhere")])
 def test_a_note_counts_only_for_the_account_it_names(notes, uid, name, home):
     notes()
     assert not runs_as._noted(uid, name, home)
 
 
 @pytest.mark.parametrize("said", [{"account": "somebody"}, {"kind": "browser"}, {"schema_version": 2}, {"schema_version": True},
-                                  {"uid": "1001"}, {"home": "/home/other"}])
+                                  {"uid": "1001"}, {"home": "/srv/elsewhere"}])
 def test_a_note_that_says_something_else_proves_nothing(notes, said):
     notes(**said)
     # Also when the account is named as the note has it: only the account that the setup makes for bots counts.
