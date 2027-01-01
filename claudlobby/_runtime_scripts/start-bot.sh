@@ -343,7 +343,7 @@ chmod 600 "$BOT_ENV_FILE"
 # Write only the reader and its paths, never the values or raw tier contents.
 if [ -n "${_sb_restore_account:-}" ]; then
     while IFS= read -r _sb_file; do
-        printf '[ -f %q ] || exit 7\n' "$_sb_file" >> "$BOT_ENV_FILE"
+        printf '[ -f %q ] || { echo "start-bot: a required environment file disappeared during restore" >&2; exit 7; }\n' "$_sb_file" >> "$BOT_ENV_FILE"
     done < <(env_tier_present_files "$BOT_DIR" "${FLEET_NAME:-}")
 fi
 {

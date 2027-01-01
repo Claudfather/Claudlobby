@@ -545,7 +545,7 @@ def test_restored_start_rechecks_bot_settings_before_spawn(native, native_shell,
     scripts = Path(__file__).resolve().parents[1] / "claudlobby/_runtime_scripts"
     script = (scripts / "start-bot.sh").read_text()
     admission = script[script.index("native_admission start-bot"):script.index("install_error_trap")]
-    tiers = script[script.index("\nsource_env_tiered\n"):script.index("# Resolve the Telegram token from")]
+    tiers = script[script.index("_sb_load_env() {"):script.index("# Resolve the Telegram token from")]
     pane = script[script.index("BOT_ENV_FILE="):script.index("\nTGTOKEOF") + len("\nTGTOKEOF")]
     plugins = script[script.index('_plugin_failures=""'):script.index("# The last look at Claude")]
     command = next(line for line in script.splitlines() if line.startswith("CLAUDE_CMD="))

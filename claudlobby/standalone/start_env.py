@@ -21,9 +21,11 @@ def _report(bot: Path, skipped: list[str]) -> None:
     """One identifier across retries, renewed only after a clean start read."""
     marker = bot / "data" / SKIPPED
     if not skipped:
-        if marker.exists():
+        try:
             marker.unlink()
-            print("start: .env assignments recovered", file=sys.stderr)
+        except FileNotFoundError:
+            return
+        print("start: .env assignments recovered", file=sys.stderr)
         return
     marker.parent.mkdir(exist_ok=True)
     try:
@@ -31,8 +33,13 @@ def _report(bot: Path, skipped: list[str]) -> None:
     except FileNotFoundError:
         incident = str(uuid4())
     with tempfile.NamedTemporaryFile(mode="w", dir=marker.parent, delete=False) as pending:
-        pending.write(f"{incident} {skipped[0]} {len(skipped)}\n")
-    os.replace(pending.name, marker)
+        try:
+            pending.write(f"{incident} {skipped[0]} {len(skipped)}\n")
+            pending.close()
+            os.replace(pending.name, marker)
+        except BaseException:
+            Path(pending.name).unlink(missing_ok=True)
+            raise
 
 
 def startup_environment(home: Path, root: Path, fleet: Path | None, bot: Path) -> dict[str, str]:
