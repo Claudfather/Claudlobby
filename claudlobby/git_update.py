@@ -3005,6 +3005,12 @@ def _new_units_look(adapter, consumers, refused):
     return _NewUnitsLook(adapter, asks, refused)
 
 
+def _new_first(consumers):
+    """``consumers`` with the new units first, each kind in its own order. The look at the new units is taken before
+    the loop, so they are proven right after it, before the slower checks of the units that are there already."""
+    return sorted(consumers.items(), key=lambda item: item[1]["intent"].get("kind") != "added")
+
+
 def _independent_quiet(store):
     """Reobserve quiet even with no usable mutable source/environment."""
     record = store.load()
@@ -3025,7 +3031,7 @@ def _independent_quiet(store):
 
         adapter = inventory.Adapter(types.SimpleNamespace(native=directory), runner=read_native, read_timeout=None)
         look = _new_units_look(adapter, consumers, inventory.InventoryError)
-    for key, progress in consumers.items():
+    for key, progress in _new_first(consumers):
         row = progress["intent"]
         binding = row["bot_binding"]
         socket = Path(binding[2]) / f"tmux-{os.getuid()}" / binding[1] if binding else None

@@ -1495,6 +1495,13 @@ def test_independent_quiet_proves_new_units_absent_after_one_look_at_all_of_them
         assert store.load()["quiet"] == _proved_absent(record, units)
 
 
+def test_the_new_units_are_proven_first_each_kind_in_its_own_order():
+    """Their answers were read before the loop, so nothing slow comes between that read and their proof."""
+    kinds = {"old.service": None, "a.timer": "added", "older.service": "installed", "b.service": "added"}
+    consumers = {name: {"intent": {**({"kind": kind} if kind else {})}} for name, kind in kinds.items()}
+    assert [name for name, _ in git_update._new_first(consumers)] == ["a.timer", "b.service", "old.service", "older.service"]
+
+
 @pytest.mark.parametrize("how", ["runs", "file"])
 @pytest.mark.parametrize("name", NEW_UNITS, ids=["first", "middle", "last"])
 def test_independent_quiet_refuses_a_new_unit_that_is_there_as_it_did(update, monkeypatch, name, how):
