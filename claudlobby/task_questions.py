@@ -190,10 +190,10 @@ def chosen(question: Question) -> str | None:
 
 
 def _offered(row) -> tuple[Choice, ...]:
-    """The choices on a question's own event."""
+    """The choices on a question's own event. A detail that can't be read has none."""
     try:
         detail = json.loads(row["detail"] or "{}")
-    except ValueError:
+    except (ValueError, RecursionError):  # the second: nested too deep to parse
         return ()
     return read_choices(detail.get("choices")) if isinstance(detail, dict) else ()
 

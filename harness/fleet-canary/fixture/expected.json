@@ -44,7 +44,7 @@
   },
   "bots": {
     "manager": {
-      "instruction_sha256": "ae2b5311295cac3dd15001804161a19763c9d85decf5d2b788b59bb4341475c9",
+      "instruction_sha256": "f85d5a880d80be5fb03651446d3e4358312412b88e01f39f95d1cd7a88e61ec2",
       "snippets": [
         {
           "source": "expertise/canary.md",
@@ -413,7 +413,7 @@
       ]
     },
     "worker": {
-      "instruction_sha256": "ecf5900d7257cccc238a4be7f705d9b9df61f59fce9961d4fac979703c1bc3c9",
+      "instruction_sha256": "c4e5c1497f5e42b532903f9d98722114cf1f36f93b3874c86ef88c400584f9c1",
       "snippets": [
         {
           "source": "expertise/canary.md",
