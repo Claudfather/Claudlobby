@@ -126,12 +126,12 @@ _BLESSED_RAW_READS = {
     ("composer.py", "(paths.runtime/'composed.json').read_text()"),
     ("composer.py", "json.loads((paths.runtime/'composed.json').read_text())"),
     # _upstream_env_names walks $HOME/.env, the repo-root .env and the fleet
-    # .env, because start-bot.sh sources all three above the bot tier. EXEMPT,
+    # .env, because startup reads all three above the bot tier. EXEMPT,
     # narrowly: only the KEYS and the emptiness of each value are consumed, to
     # decide whether a bot-tier stub must be commented rather than emitted live.
     # No value crosses into a path, a grant, or composed output, so this adds no
     # fleet.yaml-shaped source surface for L1 to miss.
-    ("composer.py", "dotenv.read(tier)"),
+    ("composer.py", "dotenv.read(tier.path)"),
     # translated_skill_md reads a selected skill's SKILL.md, a source that
     # resolve_skill_sources already resolved, to rewrite only its neutral
     # model_tier/context lines (#3312). EXEMPT, narrowly: both values must be in
