@@ -798,9 +798,9 @@
         "state": "ok",
         "provenance": {
           "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
-          "checked_at": "2027-01-15T08:03:00.123456+00:00",
-          "last_ingest_seq": 23,
-          "last_ingest_at": "2027-01-15T08:03:00.123456+00:00"
+          "checked_at": "2027-01-15T08:04:00.123456+00:00",
+          "last_ingest_seq": 30,
+          "last_ingest_at": "2027-01-15T08:04:00.123456+00:00"
         },
         "data": {
           "threads": [
@@ -809,9 +809,9 @@
               "work_item_id": null,
               "messages": [
                 {
-                  "ingest_seq": 22,
+                  "ingest_seq": 29,
                   "msg_id": "msg_00000000000000000000000000000012",
-                  "occurred_at": "2027-01-15T08:03:00.123456+00:00",
+                  "occurred_at": "2027-01-15T08:04:00.123456+00:00",
                   "sender_alias": "human:paired-owner",
                   "recipient_alias": "bot:web-app/lead",
                   "message_class": "chat",
@@ -836,8 +836,8 @@
                       "event": "failed",
                       "carrier": "tmux",
                       "attempt_no": 1,
-                      "occurred_at": "2027-01-15T08:03:00.123456+00:00",
-                      "ingest_seq": 23,
+                      "occurred_at": "2027-01-15T08:04:00.123456+00:00",
+                      "ingest_seq": 30,
                       "activated": false
                     }
                   ],
@@ -853,15 +853,66 @@
               "terminal": null,
               "delivered": false,
               "cross_fleet": false,
-              "latest_seq": 22
+              "latest_seq": 29
             },
             {
               "key": "chain:msg_00000000000000000000000000000013",
               "work_item_id": null,
               "messages": [
                 {
-                  "ingest_seq": 11,
+                  "ingest_seq": 18,
                   "msg_id": "msg_00000000000000000000000000000013",
+                  "occurred_at": "2027-01-15T08:02:00.123456+00:00",
+                  "sender_alias": "human:paired-owner",
+                  "recipient_alias": "bot:web-app/lead",
+                  "message_class": "chat",
+                  "command_type": null,
+                  "privacy": "full",
+                  "body": "Answer to question ev_00000000000000000000000000000020 on task wi_00000000000000000000000000000019. It approves nothing: merge, deploy, spend and delete need their own approval. {\"answer\": \"A mailbox each\\nFrom Monday.\"}",
+                  "body_bytes": 220,
+                  "truncated": 0,
+                  "work_item_id": null,
+                  "assignment_id": null,
+                  "reply_to_msg_id": null,
+                  "emitter": "claudlobby.message.v1",
+                  "recipient_fleet": "web-app",
+                  "sender_fleet": null,
+                  "cross_fleet": false,
+                  "sender_short": "paired-owner",
+                  "recipient_short": "lead",
+                  "body_words": "Answer to question ev_00000000000000000000000000000020 on task wi_00000000000000000000000000000019. It approves nothing: merge, deploy, spend and delete need their own approval. {\"answer\": \"A mailbox each\\nFrom Monday.\"}",
+                  "tx": [
+                    {
+                      "msg_id": "msg_00000000000000000000000000000013",
+                      "event": "pane_submitted",
+                      "carrier": "tmux",
+                      "attempt_no": 1,
+                      "occurred_at": "2027-01-15T08:02:00.123456+00:00",
+                      "ingest_seq": 20,
+                      "activated": true
+                    }
+                  ],
+                  "delivery": "delivered",
+                  "delivery_state": "Delivered",
+                  "answers_question": "ev_00000000000000000000000000000020"
+                }
+              ],
+              "title": null,
+              "repo": null,
+              "task_link": null,
+              "task_events": [],
+              "terminal": null,
+              "delivered": true,
+              "cross_fleet": false,
+              "latest_seq": 18
+            },
+            {
+              "key": "chain:msg_00000000000000000000000000000021",
+              "work_item_id": null,
+              "messages": [
+                {
+                  "ingest_seq": 11,
+                  "msg_id": "msg_00000000000000000000000000000021",
                   "occurred_at": "2027-01-15T08:01:00.123456+00:00",
                   "sender_alias": "human:paired-owner",
                   "recipient_alias": "bot:web-app/lead",
@@ -883,7 +934,7 @@
                   "body_words": "Answer to question ev_00000000000000000000000000000005 on task wi_00000000000000000000000000000004. It approves nothing: merge, deploy, spend and delete need their own approval. {\"answer\": \"Yes, until noon.\"}",
                   "tx": [
                     {
-                      "msg_id": "msg_00000000000000000000000000000013",
+                      "msg_id": "msg_00000000000000000000000000000021",
                       "event": "pane_submitted",
                       "carrier": "tmux",
                       "attempt_no": 1,
@@ -922,23 +973,58 @@
             {
               "question_id": "ev_00000000000000000000000000000009",
               "task_id": "wi_00000000000000000000000000000008",
+              "asked_at": "2027-01-15T08:04:00.123456+00:00",
               "question": "Shall the page show the holidays?",
+              "choices": null,
               "answer": {
                 "text": "Yes, until noon.",
                 "withheld": false,
                 "by": "human:paired-owner",
-                "at": "2027-01-15T08:03:00.123456+00:00",
+                "at": "2027-01-15T08:04:00.123456+00:00",
                 "via": "website",
                 "bot": "lead",
                 "notified": false,
                 "waits_for": "menu",
-                "later": true
+                "later": true,
+                "chosen": null
+              }
+            },
+            {
+              "question_id": "ev_00000000000000000000000000000020",
+              "task_id": "wi_00000000000000000000000000000019",
+              "asked_at": "2027-01-15T08:02:00.123456+00:00",
+              "question": "One mailbox or several?",
+              "choices": [
+                {
+                  "name": "One shared mailbox",
+                  "line": "Everybody reads the same inbox.",
+                  "recommended": true
+                },
+                {
+                  "name": "A mailbox each",
+                  "line": null,
+                  "recommended": false
+                }
+              ],
+              "answer": {
+                "text": "A mailbox each\nFrom Monday.",
+                "withheld": false,
+                "by": "human:paired-owner",
+                "at": "2027-01-15T08:02:00.123456+00:00",
+                "via": "website",
+                "bot": "lead",
+                "notified": true,
+                "waits_for": null,
+                "later": false,
+                "chosen": "A mailbox each"
               }
             },
             {
               "question_id": "ev_00000000000000000000000000000005",
               "task_id": "wi_00000000000000000000000000000004",
+              "asked_at": "2027-01-15T08:01:00.123456+00:00",
               "question": "Is the shop open on Sundays?",
+              "choices": null,
               "answer": {
                 "text": "Yes, until noon.",
                 "withheld": false,
@@ -948,7 +1034,8 @@
                 "bot": "lead",
                 "notified": true,
                 "waits_for": null,
-                "later": false
+                "later": false,
+                "chosen": null
               }
             }
           ],

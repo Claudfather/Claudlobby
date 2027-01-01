@@ -75,6 +75,7 @@ services and Tailscale are invented, and only the step that looks at them is rea
 | A bot or a team that isn't running and wasn't stopped | the reviewer in `a-team-at-work`, and `a-team-that-crashed`, in `reads/presence`; `a-team-with-a-bot-that-is-down` and `a-team-that-stopped` in `setup/state` |
 | A waiting question | `a-team-at-work` in `reads/waiting`; `question` in `reads/task`; "List the shop's opening hours" in `reads/tasks` |
 | A question somebody answered | `what-a-person-answered` in `reads/channel`; `an-answer-that-waits` in `reads/task`; `already-answered` in `actions/answer` |
+| A question with choices | `a-question-with-choices` in `reads/waiting`; `a-choice-with-something-added` in `actions/answer`; `a-choice-that-was-taken` in `reads/task` |
 | A question nobody can answer now | `a-team-that-keeps-no-words-is-stopped` in `reads/waiting`; `not-proven` and `start-the-team-first` in `actions/answer` |
 | A waiting approval | `a-team-at-work` in `reads/waiting`; `two-wait` in `setup/requests`; `approval` in `reads/task`; the card in `runs/answer` |
 | A key that doesn't work, or a job that failed | `one-key-that-two-teams-use` in `reads/keys`; `jobs-that-failed` in `reads/jobs` |
