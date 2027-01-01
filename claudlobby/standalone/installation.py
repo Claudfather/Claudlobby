@@ -1136,8 +1136,13 @@ def _command_lock(installation, inherited=None):
             _check_maintenance(installation)
             return _runtime_lock(installation, inherited=inherited)
         except RuntimeInUse:
-            if inherited is not None or time.monotonic() >= until or not _swap_under_way(installation):
+            if inherited is not None or time.monotonic() >= until:
                 raise
+            if not _swap_under_way(installation):
+                # The worker may have finished between the refusal and the probe.
+                # Check both fences once more without waiting for an absent worker.
+                _check_maintenance(installation)
+                return _runtime_lock(installation)
             time.sleep(0.2)
 
 

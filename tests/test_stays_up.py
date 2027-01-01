@@ -3,7 +3,6 @@
 The computer is tests/test_team_settings.py's: the real card, the real render and the updater's own stages, over a table that
 stands in for the service manager. ``up`` adds what a look at a running bot needs: its session and when it last started.
 """
-from contextlib import ExitStack
 from dataclasses import replace
 import fcntl
 import json
@@ -365,11 +364,10 @@ def test_an_update_that_leaves_nobody_running_does_not_look_for_that_moment(up, 
 @pytest.fixture
 def swap(up):
     """A change at the point where it puts its files in place: ``begin()`` holds the commands back until ``end()``."""
+    held = []
 
     def begin(runs=True, maintenance=False, target=ENGINEER):
         up(TEXT, target)
-        if runs:
-            owner.enter_context(UpdateStore(up.installation))
         if maintenance:
             path = up.root / "state/update.json"
             before, beside = path.read_bytes(), path.with_name("beside.json")
@@ -378,14 +376,20 @@ def swap(up):
                 beside.write_bytes(content)
                 os.replace(beside, path)
             put(json.dumps({**json.loads(before), "maintenance": True}).encode())
-            publication.callback(put, before)
+            held.append(lambda: put(before))
         else:
             fd = stable._runtime_lock(up.installation, exclusive=True)
-            publication.callback(os.close, fd)
+            held.append(lambda: os.close(fd))
+        if runs:
+            store = UpdateStore(up.installation).__enter__()
+            # The worker saves the end of maintenance before releasing its process lock.
+            held.insert(0, lambda: store.__exit__(None, None, None))
 
-    # Commands can resume while the updater still owns the request and restores services.
-    with ExitStack() as owner, ExitStack() as publication:
-        yield SimpleNamespace(begin=begin, end=publication.close, installation=up.installation)
+    def end():
+        while held:
+            held.pop()()
+    yield SimpleNamespace(begin=begin, end=end, installation=up.installation)
+    end()
 
 
 @pytest.mark.parametrize("maintenance", [False, True])
@@ -395,6 +399,28 @@ def test_a_command_waits_while_a_change_puts_its_files_in_place(swap, maintenanc
     threading.Timer(0.3, swap.end).start()
     os.close(stable._command_lock(swap.installation))
     assert 0.2 < time.monotonic() - began < 20
+
+
+@pytest.mark.parametrize("maintenance", [False, True])
+def test_a_command_can_enter_if_the_update_finished_between_checks(swap, monkeypatch, maintenance):
+    swap.begin(maintenance=maintenance)
+    probe = stable._swap_under_way
+    finished = []
+
+    def finish(installation):
+        swap.end()
+        finished.append(True)
+        return probe(installation)
+
+    monkeypatch.setattr(stable, "_swap_under_way", finish)
+    os.close(stable._command_lock(swap.installation))
+    assert finished == [True]
+
+
+def test_a_command_still_refuses_maintenance_without_a_worker(swap):
+    swap.begin(runs=False, maintenance=True)
+    with pytest.raises(RuntimeInUse, match="maintenance is active"):
+        stable._command_lock(swap.installation)
 
 
 @pytest.mark.parametrize("why", ["it lasts", "the updater is gone", "every bot stops", "it has the lock of its caller"])
