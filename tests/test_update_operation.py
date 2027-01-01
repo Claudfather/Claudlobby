@@ -3111,7 +3111,7 @@ def test_quiesce_tells_every_running_bot_first_and_stops_the_lead_before_its_tea
     assert (marker["by"], marker["reason"], marker["request_id"]) == ("update", "projects change", "original")
 
 
-@pytest.mark.parametrize("failed_bot", [None, "a-worker", "bot", "lost-during-restore"])
+@pytest.mark.parametrize("failed_bot", [None, "a-worker", "bot", "lost-during-restore", "stopped-after-loss"])
 def test_restore_clears_markers_delivers_held_and_tells_the_lead_once(tmp_path, monkeypatch, failed_bot):
     from claudlobby import planned_restart
     data = _two_bots(tmp_path)
@@ -3124,7 +3124,8 @@ def test_restore_clears_markers_delivers_held_and_tells_the_lead_once(tmp_path, 
     queue.mkdir(parents=True, mode=0o700)
     (queue / "held.json").write_text("{}")
     monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: data["candidate_config"])
-    lost = failed_bot == "lost-during-restore"
+    stopped = failed_bot == "stopped-after-loss"
+    lost = stopped or failed_bot == "lost-during-restore"
     blocked = {failed_bot, "timer"} if failed_bot and not lost else set()
     def restore(store, key, *_, **__):
         if key in blocked:
@@ -3138,7 +3139,8 @@ def test_restore_clears_markers_delivers_held_and_tells_the_lead_once(tmp_path, 
     seen, notices = [], []
     def deliver(root, package, consumed=None, checkpoint=None):
         seen.append([planned_restart.marker_path(tmp_path / bot).exists() for bot in ("lead", "worker")])
-        return {"example": {"delivered": ["worker", "worker"], "undelivered": []}}
+        recipient = "lead" if stopped else "worker"
+        return {"example": {"delivered": [recipient, recipient], "undelivered": []}}
     monkeypatch.setattr(planned_restart, "deliver_held", deliver)
     monkeypatch.setattr(operation, "_notify_lead",
                         lambda context, package, notice, request_id: notices.append(
@@ -3147,6 +3149,9 @@ def test_restore_clears_markers_delivers_held_and_tells_the_lead_once(tmp_path, 
         absent = None
 
         def call(self, function, *args, timeout=30):
+            if function == "svc_inventory_state":
+                assert stopped and args[-1] == "a-worker"
+                return SimpleNamespace(returncode=0, stdout="not-found not-found inactive", stderr="")
             self.answer = "absent" if args[-1] == self.absent else "ready"
             return super().call(function, *args, timeout=timeout)
 
@@ -3157,8 +3162,20 @@ def test_restore_clears_markers_delivers_held_and_tells_the_lead_once(tmp_path, 
     if lost:
         assert set(result["health_errors"]) == {"a-worker"}
         assert not seen and not notices and not result.get("restarted_notified")
-        sessions.absent = None
+        if stopped:
+            from claudlobby.stop_record import write_stop
+            write_stop(tmp_path / "worker", by="operator", reason=None, request_id="stop")
+            # A written stop alone is not proof that the unit has gone.
+            unit = tmp_path / "worker.service"
+            unit.touch()
+            assert set(operation.restore_operation(store, sessions)["health_errors"]) == {"a-worker"}
+            assert not seen and not notices
+            unit.unlink()
+        else:
+            sessions.absent = None
         result = operation.restore_operation(store, sessions)
+        if stopped:
+            assert result["consumers"]["a-worker"]["stop_asked"] and not result["health_errors"]
     elif failed_bot:
         assert result["phase"] == "done" and set(result["health_errors"]) == blocked
         assert not result.get("restarted_notified") and not seen and not notices
@@ -3187,13 +3204,50 @@ def test_restore_clears_markers_delivers_held_and_tells_the_lead_once(tmp_path, 
     assert len(seen) == 1 and len(notices) == 1
 
 
-@pytest.mark.parametrize("missing", [False, True])
+@pytest.mark.parametrize("active", [False, True])
+def test_marker_cleanup_failure_holds_only_an_active_restart(tmp_path, monkeypatch, active):
+    from claudlobby import planned_restart
+    data = _two_bots(tmp_path)
+    data.update(phase="restore", config_committed=True)
+    for item in data["consumers"].values():
+        item["restore"] = "done"
+    data["consumers"]["a-worker"]["restore"] = "files"
+    store = Store(data)
+    store.root = tmp_path
+    notices = []
+    monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: data["candidate_config"])
+    monkeypatch.setattr(operation, "_fleets", lambda *_: {
+        "example": SimpleNamespace(fleet=SimpleNamespace(name="example", manager="lead"))})
+    monkeypatch.setattr(operation, "_notify_lead", lambda context, package, body, request: notices.append(body))
+    def fail(*args, **kwargs):
+        raise UpdateError("start failed")
+    def denied(*args):
+        raise PermissionError("marker could not be removed")
+    monkeypatch.setattr(operation, "restore_consumer", fail)
+    monkeypatch.setattr(planned_restart, "clear_marker", denied)
+    if active:
+        (tmp_path / "state").mkdir()
+        (tmp_path / "state/update.json").write_text(json.dumps(data))
+        planned_restart.write_marker(tmp_path / "worker", request_id="original", reason="projects change")
+        with pytest.raises(PermissionError):
+            operation.restore_operation(store, SessionAdapter())
+        assert not notices and store.record["phase"] == "restore"
+    else:
+        done = operation.restore_operation(store, SessionAdapter())
+        assert done["phase"] == "done" and set(done["health_errors"]) == {"a-worker"}
+        assert len(notices) == 1 and "worker" in notices[0]
+
+
+@pytest.mark.parametrize("missing", [False, True, "stays"])
 def test_interrupted_notice_keeps_original_counts_and_reserves_only_its_fleet(tmp_path, monkeypatch, missing):
     from claudlobby import planned_restart
     data = _two_bots(tmp_path)
     data.update(phase="done", config_committed=True, health_errors={"bot": "not ready"})
     data["consumers"]["a-worker"]["intent"]["declaration"]["fleet"] = "first"
     data["consumers"]["bot"]["intent"]["declaration"]["fleet"] = "second"
+    if missing == "stays":
+        data["stays"] = {"sender": deepcopy(data["consumers"]["bot"])}
+        data["consumers"]["bot"]["intent"]["declaration"]["fleet"] = "first"
     data["scope"] = _scope(data["consumers"])
     for key, item in data["consumers"].items():
         item["restore"] = "pending" if key == "bot" else "done"
@@ -3221,7 +3275,10 @@ def test_interrupted_notice_keeps_original_counts_and_reserves_only_its_fleet(tm
 
     def deliver(*_):
         drains.append(True)
-        return {fleet: {"delivered": ["worker"], "undelivered": []} for fleet in ("first", "second")}
+        report = {fleet: {"delivered": ["worker"], "undelivered": []} for fleet in ("first", "second")}
+        if missing == "stays":
+            report["second"] = {"delivered": [], "undelivered": ["worker"]}
+        return report
 
     class Cut(BaseException):
         pass
@@ -3242,12 +3299,14 @@ def test_interrupted_notice_keeps_original_counts_and_reserves_only_its_fleet(tm
     resolved["second"] = team("second")
     done = operation.restore_operation(store, SessionAdapter())
     body = planned_restart.lead_notice(1, 0, reason="projects change")
-    assert notices == [("first", body, "original"), ("second", body, "original")]
+    second = planned_restart.lead_notice(0, 1, reason="projects change", bots=[]) if missing == "stays" else body
+    assert notices == [("first", body, "original"), ("second", second, "original")]
     assert drains == [True]
     assert done["restarted_notified"] and not done["health_errors"]
     expected = {"message": body, "delivered": 1, "undelivered": 0}
+    sender = {"message": second, "delivered": 0, "undelivered": 1} if missing == "stays" else expected
     assert done["restart_notices"] == {"first": dict(expected, status="unknown"),
-                                       "second": dict(expected, status="submitted")}
+                                       "second": dict(sender, status="submitted")}
 
 
 # The `.env` levels during an update (#3401): their on/off switches are what a render was made with, and

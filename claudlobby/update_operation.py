@@ -47,7 +47,7 @@ from .update_services import (
     bots_that_went_down, past_finishing,
     freeze_service_intent, bind_native_parking, consumer_scope, validate_candidate_consumers,
     quiesce_consumer, quiesce_together, quiet_look, mark_session_gone, session_gone, observe_quiet, restore_consumer,
-    restore_together, bot_session_ready, native_state_matches,
+    restore_together, check_delivery_recipient, native_state_matches,
     NoTelegramToken, WaitsAtFirstUse, added_is_down, service_is_back, STARTED_SINCE, ask_again, asks_first, boot_delay,
     unload_again,
 )
@@ -870,13 +870,17 @@ def _verify_prepared_update(store, adapter):
             _check_dispatch_decision(store, record)
 
 
+def _fleet_names(record):
+    return {(item["intent"].get("declaration") or {}).get("fleet")
+            for item in [*record["consumers"].values(), *record.get("stays", {}).values()]
+            if item["intent"]["bot_binding"]} - {None}
+
+
 def _fleets(root, record, package):
     """Each fleet with a bot in this update, one that it leaves running among them, as the active configuration reads it."""
     from .active_config import resolve_active_context
-    fleets = {(item["intent"].get("declaration") or {}).get("fleet")
-              for item in [*record["consumers"].values(), *record.get("stays", {}).values()] if item["intent"]["bot_binding"]}
     managers = {}
-    for fleet in fleets - {None}:
+    for fleet in _fleet_names(record):
         try:
             managers[fleet] = resolve_active_context(root=root, fleet=fleet, package=package)
         except Exception:  # An unreadable fleet keeps the plain order; nothing else changes.
@@ -928,10 +932,15 @@ def _delivery_pending(store, record):
         "restart_drain" in record or "restart_notices" in record or bool(held(store.root, strict=True)))
 
 
-def _clear_restart_markers(record):
-    from .planned_restart import clear_marker
+def _clear_restart_markers(root, record):
+    from .planned_restart import active, clear_marker
     for bot_dir in _restarting(record):
-        clear_marker(bot_dir)
+        try:
+            clear_marker(bot_dir)
+        except OSError:
+            # Only a marker still accepting held sends can race the final queue read.
+            if active(bot_dir, root) is not None:
+                raise
 
 
 def _resume_restarted(store, record, package):
@@ -943,10 +952,8 @@ def _resume_restarted(store, record, package):
         notices, report, fleets = {}, {}, set(contexts)
         if "restart_drain" in record:
             report = deliver_held(store.root, package, record["restart_drain"], lambda: store.save(record))
-            # A temporarily unresolved team must not lose its count or its notice.
-            fleets.update((record["consumers"][key]["intent"].get("declaration") or {}).get("fleet")
-                          for key in _restarting_units(record))
-            fleets.discard(None)
+            # Include a sender that stayed up but cannot be resolved until continuation.
+            fleets.update(_fleet_names(record))
             record["restart_notices"] = notices
         for fleet in fleets:
             outcome = report.get(fleet, {"delivered": [], "undelivered": []})
@@ -2176,8 +2183,7 @@ def _check_delivery_group(record, adapter):
         item = record["consumers"][key]
         if "restore_error" not in item and not item.get("stop_asked"):
             try:
-                if not bot_session_ready(item["intent"], adapter):
-                    raise UpdateError("bot session is not ready for held delivery")
+                check_delivery_recipient(item, adapter)
             except (OSError, ValueError, RuntimeError) as exc:
                 item["restore_error"] = str(exc)
 
@@ -2223,14 +2229,14 @@ def restore_operation(store, adapter):
         # checks its marker again after writing its copy.
         pending = _delivery_pending(store, record)
         if not pending:
-            _clear_restart_markers(record)
+            _clear_restart_markers(store.root, record)
             pending = _delivery_pending(store, record)
         if pending:
             _check_delivery_group(record, adapter)
         record["health_errors"] = _restore_errors(record)
         if not pending or not record["health_errors"].keys() & set(_restarting_units(record)):
             if pending:
-                _clear_restart_markers(record)
+                _clear_restart_markers(store.root, record)
                 if "restart_notices" not in record:
                     record.setdefault("restart_drain", {})
             _resume_restarted(store, record, getattr(adapter, "package", None))

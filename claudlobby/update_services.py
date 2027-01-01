@@ -646,13 +646,10 @@ def _wait_bot_readiness(progress, row, adapter, root, installed):
         raise WaitsAtFirstUse(seen)
     if readiness not in {"bridge-ready", "session-ready"}:
         raise UpdateError("bot readiness outcome is unknown; original start remains pending")
-    return bot_session_ready(row, adapter, installed=installed)
+    return _session_ready(row, adapter, installed)
 
 
-def bot_session_ready(row, adapter, *, installed=None):
-    """Read the session at its frozen binding without starting or waiting for it."""
-    if installed is None:
-        installed = Path(_file(row))
+def _session_ready(row, adapter, installed):
     return _native(adapter, row, "svc_bot_session_observe", *row["bot_binding"], installed, row["target"]) == "ready"
 
 
@@ -1068,6 +1065,15 @@ def _stop_carried_out(adapter, row, key):
     return (read_stop(Path(row["bot_binding"][0])) is not None and not os.path.lexists(installed)
             and _native(adapter, row, "svc_inventory_state", installed, key)
             in {"not-found not-found inactive", "unchanged unloaded inactive"})
+
+
+def check_delivery_recipient(progress, adapter):
+    """A completed restore can subsequently lose its session or be deliberately stopped."""
+    row = progress["intent"]
+    if _stop_carried_out(adapter, row, row["target"]):
+        progress["stop_asked"] = True
+    elif not _session_ready(row, adapter, Path(_file(row))):
+        raise UpdateError("bot session is not ready for held delivery")
 
 
 def _end_note(bot_dir):
