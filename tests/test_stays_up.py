@@ -14,11 +14,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from claudlobby import config_staging, directory, env_tiers, git_update as updater, installation as stable
+from claudlobby import config_staging, directory, env_tiers, git_update as updater
+from claudlobby.standalone import installation as stable
 from claudlobby import nothing_to_do, planned_restart, stays_up, update_operation as operation
 from claudlobby.config_install import bots_reached
 from claudlobby.git_update import UpdateError, UpdateStore, read_update
-from claudlobby.installation import InstallationError, RuntimeInUse
+from claudlobby.standalone.installation import InstallationError, RuntimeInUse
 from tests.test_add_team_or_bot import KILLS, _Killed, _second
 from tests.test_config_staging import staging_case  # noqa: F401
 from tests.test_team_projects import _project, running  # noqa: F401
@@ -381,7 +382,8 @@ def swap(up):
             held.append(lambda: os.close(fd))
         if runs:
             store = UpdateStore(up.installation).__enter__()
-            held.append(lambda: store.__exit__(None, None, None))
+            # The worker saves the end of maintenance before releasing its process lock.
+            held.insert(0, lambda: store.__exit__(None, None, None))
 
     def end():
         while held:
@@ -397,6 +399,28 @@ def test_a_command_waits_while_a_change_puts_its_files_in_place(swap, maintenanc
     threading.Timer(0.3, swap.end).start()
     os.close(stable._command_lock(swap.installation))
     assert 0.2 < time.monotonic() - began < 20
+
+
+@pytest.mark.parametrize("maintenance", [False, True])
+def test_a_command_can_enter_if_the_update_finished_between_checks(swap, monkeypatch, maintenance):
+    swap.begin(maintenance=maintenance)
+    probe = stable._swap_under_way
+    finished = []
+
+    def finish(installation):
+        swap.end()
+        finished.append(True)
+        return probe(installation)
+
+    monkeypatch.setattr(stable, "_swap_under_way", finish)
+    os.close(stable._command_lock(swap.installation))
+    assert finished == [True]
+
+
+def test_a_command_still_refuses_maintenance_without_a_worker(swap):
+    swap.begin(runs=False, maintenance=True)
+    with pytest.raises(RuntimeInUse, match="maintenance is active"):
+        stable._command_lock(swap.installation)
 
 
 @pytest.mark.parametrize("why", ["it lasts", "the updater is gone", "every bot stops", "it has the lock of its caller"])

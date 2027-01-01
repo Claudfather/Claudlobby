@@ -12,7 +12,7 @@ from claudlobby import active_config, activation_identity, activation_state, ope
 from claudlobby import config, config_evidence as evidence
 from claudlobby.config import load_fleet
 from claudlobby.config_plan import ConfigPlanBuilder, PlanError, RenderedConfiguration, read_rendered
-from claudlobby.installation import Installation
+from claudlobby.standalone.installation import Installation
 from tests.package_fixtures import source_package
 
 
@@ -836,8 +836,8 @@ import json, sys
 sys.path.insert(0, sys.argv[1])
 from claudlobby.active_config import snapshot_context
 from claudlobby.config_evidence import _settings_projection
-from claudlobby.installation import read_installation
-from claudlobby.resources import get_resources
+from claudlobby.standalone.installation import read_installation
+from claudlobby.standalone.resources import get_resources
 installation = read_installation(Path(sys.argv[2]))
 package = replace(get_resources(installation=installation), source_revision=sys.argv[4])
 context = snapshot_context(installation.data_root, "example", json.loads(sys.argv[3]), bot=None, package=package)

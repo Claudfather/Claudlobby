@@ -26,7 +26,7 @@ from claudlobby.config import (
     ToolPermissionsConfig,
     load_fleet,
 )
-from claudlobby.installation import _SWAP_WAIT_S
+from claudlobby.standalone.installation import _SWAP_WAIT_S
 from claudlobby.path_audit import ExternalDecl
 from tests.conftest import _write_exec, call_script_fn, constructed_env, git_isolation_env, install_real_template
 from claudlobby.composer import (
@@ -4026,14 +4026,10 @@ class TestDefaultStartupPromptIgnition:
         bot = self._bot(startup_prompt=written + " \n\tThen\u2028wait.\n")
         conf = tmp_path / "bot.conf"
         conf.write_text(compose_bot_conf(bot, self._fleet(bot), self._paths(tmp_path)))
-        # Sourced, as a start does; and read back, as the check after a restart does.
-        script = Path(__file__).resolve().parents[1] / "claudlobby/_runtime_scripts/selfstart-snapshot.sh"
-        read = next(line for line in script.read_text().splitlines() if "bot_conf_get" in line and "STARTUP_PROMPT" in line)
-        for code in ('source "$1/bot.conf"; printf %s "$STARTUP_PROMPT"',
-                     f'source "$2/lib-common.sh"; botdir="$1"; {read.strip()}; printf %s "$startup_prompt"'):
-            result = subprocess.run(["/bin/bash", "-c", code, "_", str(tmp_path), str(script.parent)],
-                                    env=constructed_env(), capture_output=True, text=True)
-            assert result.stdout == written + " Then wait.", result.stderr
+        # Sourced, as a start does.
+        result = subprocess.run(["/bin/bash", "-c", 'source "$1/bot.conf"; printf %s "$STARTUP_PROMPT"', "_", str(tmp_path)],
+                                env=constructed_env(), capture_output=True, text=True)
+        assert result.stdout == written + " Then wait.", result.stderr
 
     def test_default_startup_prompt_uses_generated_context_in_overlay_mode(self, tmp_path):
         bot = self._bot()

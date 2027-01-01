@@ -21,7 +21,7 @@ from ..message_queries import (MessageNotFoundError, MessageUnavailableError,
                                ReceiptObservation, receipt)
 from ..operation_context import bind_task_context
 from ..request_queries import RequestView, read_request
-from ..resources import PackageResources
+from ..standalone.resources import PackageResources
 from ..runtime_admission import mutation_admission, runtime_route_matches
 from .owner_service import admitted_action, check_action_process, action_runtime_identity
 from .owner_task_action_protocol import runtime_fields, same_runtime

@@ -14,7 +14,8 @@ import subprocess
 from ..command_result import CommandFailure
 
 
-def require_operator_context(root: str | Path | None = None, *, settle_s: float | None = None) -> None:
+def require_operator_context(root: str | Path | None = None, *, settle_s: float | None = None,
+                             puts_back: bool = False) -> None:
     """The operator gate: refuse a caller inside generated bot context or a managed unit.
 
     A read refused while the installed/loaded catalog changed under its inventory
@@ -39,6 +40,10 @@ def require_operator_context(root: str | Path | None = None, *, settle_s: float 
     ancestry, an unverifiable unit, any other inventory refusal (alone or beside an
     unobservable job) in a read whose catalog held still. Nothing is skipped or trusted
     from an earlier read.
+
+    ``puts_back`` is for `config apply`, which writes a missing published service file again.
+    Such a file then refuses nothing here, as long as the service manager's copy is the
+    published one, or the unit has none there and is not loaded.
     """
     from .. import supervision_inventory as inventory
 
@@ -48,7 +53,7 @@ def require_operator_context(root: str | Path | None = None, *, settle_s: float 
         nonlocal reads
         reads += 1
         try:
-            return _read_operator_context(root)
+            return _read_operator_context(root, puts_back=puts_back)
         except subprocess.TimeoutExpired as exc:
             raise CommandFailure(
                 "unavailable", "operator ancestry could not be verified: this computer's service manager "
@@ -73,7 +78,7 @@ def require_operator_context(root: str | Path | None = None, *, settle_s: float 
         raise
 
 
-def _read_operator_context(root, *, adapter=None):
+def _read_operator_context(root, *, adapter=None, puts_back=False):
     """One whole read of the gate, with an adapter of its own unless the caller brings one.
 
     Its own adapter reads a Mac's launchd jobs in groups, as the update forecast does
@@ -85,7 +90,7 @@ def _read_operator_context(root, *, adapter=None):
     if root is None:
         return  # Cold setup has no selected unit ancestry to inspect.
 
-    from ..config_units import current_git_declarations
+    from ..config_units import UnitDriftError, current_git_declarations
     from ..context import resolve_paths
     from ..supervision_inventory import Adapter, _catalog, collect_enrollment, is_unit_template
 
@@ -102,15 +107,16 @@ def _read_operator_context(root, *, adapter=None):
         own = adapter is None
         if own:
             adapter = Adapter(package)
-        catalog = adapter.read("svc_inventory_catalog")
+        catalog = adapter.catalog()
         manager, _, _, _, _ = _catalog(catalog)
         one_pass = getattr(adapter, "one_pass", None)
         if one_pass is not None:
             if own:
                 adapter.batch_launchd = manager == "Darwin"
             adapter = one_pass(catalog)  # the same reads, in a few processes
-        declarations = current_git_declarations(snapshot, manager)
-        inventory = collect_enrollment(root_path, declarations, adapter=adapter).require_complete()
+        absent = {} if puts_back else None
+        declarations = current_git_declarations(snapshot, manager, absent)
+        inventory = collect_enrollment(root_path, declarations, adapter=adapter, absent=absent).require_complete()
         # a template runs nothing, so it can host no caller
         units = [unit for unit in inventory.units if unit.installed and not is_unit_template(unit.target)]
         for status in _external_statuses(adapter, units, str(os.getpid())):
@@ -134,26 +140,17 @@ def _read_operator_context(root, *, adapter=None):
         # The displayed cause can lose whole issues at its length limit.
         if isinstance(exc, UnobservableLoadedJobs):
             data["loaded_ownership_unobservable"] = True
-        raise CommandFailure("unavailable", f"operator ancestry could not be verified: {cause}",
-                             data=data) from exc
+        if isinstance(exc, UnitDriftError):  # the files are all there is to say
+            raise CommandFailure("unavailable", cause, data=data, hint=exc.way_out) from exc
+        raise CommandFailure("unavailable", f"operator ancestry could not be verified: {cause}", data=data) from exc
 
 
 def _external_statuses(adapter, units, caller):
-    """Each unit's ``svc_activation_assert_external`` status, in order: 0 external, 1 it hosts the caller.
-
-    One ``svc_activation_assert_external_each`` asks about every unit, as that verb asks about
-    one; an answer other than one 0, 1 or 3 per unit is set aside, and each unit is then asked
-    alone, in order, until one is not external.
-    """
+    """Require one ordered result per installed unit from the same ancestry observation."""
     if not units:
-        return
+        return ()
     pairs = [(str(unit.installed[0].path), unit.target) for unit in units]
-    batch = adapter.call("svc_activation_assert_external_each", caller,
-                         *(part for pair in pairs for part in pair), timeout=30 * len(pairs))
-    lines = (getattr(batch, "stdout", None) or "").split("\n")
-    if (getattr(batch, "returncode", None) == 0 and len(lines) == len(pairs) + 1 and lines[-1] == ""
-            and all(line in ("0", "1", "3") for line in lines[:-1])):
-        yield from (int(line) for line in lines[:-1])
-        return
-    for path, target in pairs:
-        yield adapter.call("svc_activation_assert_external", path, target, caller).returncode
+    statuses = adapter.caller_statuses(caller, pairs, timeout=30 * len(pairs))
+    if len(statuses) != len(pairs):
+        raise ValueError("incomplete caller evidence")
+    return statuses

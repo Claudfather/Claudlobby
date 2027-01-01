@@ -19,7 +19,7 @@ import pytest
 
 from claudlobby import active_config, context, message_context, message_operations, operation_context
 from claudlobby import runtime_admission as admission
-from claudlobby.resources import get_resources
+from claudlobby.standalone.resources import get_resources
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401 (short private root)
 from tests.test_message_outlives_lead import _leads
 from tests.test_report_retry_uncertain import _MENU, _REFUSED, _SUBMITTED, _Pane, _attempts, _run, _worker_assignment

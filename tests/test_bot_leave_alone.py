@@ -257,7 +257,7 @@ def test_a_command_refuses_while_the_note_stands_and_works_once_it_is_gone(worke
         f"worker is left alone until {note.end} (set by operator: a look), so it was not {done}")
     assert refused["error"]["hint"] == WAY_ON and refused["error"]["retryable"] is False
     assert refused["data"]["left_alone"] == _in_json(note)
-    assert worker.native.actions == [] and "svc_bot_control_exact" not in worker.native.calls
+    assert worker.native.actions == [] and "pane_control" not in worker.native.calls
     assert worker.request() is None and not (worker.dir / "data/.stopped").exists() and worker.rows == []
     worker.call("bot", "leave-alone", "worker", "--end")
     worker.call("bot", argv[0], "worker", *argv[1:])
@@ -555,28 +555,35 @@ def test_a_website_stop_that_cannot_be_recorded_leaves_the_note(team, monkeypatc
 PACKAGE = Path(leave_alone.__file__).parent
 ACTS = re.compile(r"systemctl --user (?:re)?(?:start|stop|enable|disable|kill)\b|"
                   r"launchctl (?:bootstrap|bootout|kickstart)\b|\bkill-(?:session|server)\b")
+# Count bound methods passed to an effect helper as well as direct calls.
+ADAPTER_ACTIONS = {
+    "activation_pause_each", "activation_resume_each",
+    "activation_pause", "activation_start", "activation_resume", "activation_retire",
+    "bot_enroll", "bot_disenroll", "stop_private_server", "stop_job",
+    "run_host_job", "run_update_job", "enroll_update_job", "set_restart_notice",
+}
 ASKS = {  # the place, and what it calls before it acts
     "bot_operations.py: set_bot_running": "heed_note",
     "bot_stop.py: stop_bot": "heed_note",
     "_runtime_scripts/keepalive.sh: restart_bot_service": "_left_alone",
 }
 DOES_NOT_ASK = {  # why, and the places
-    "it runs the function that set_bot_running names": ["bot_operations.py: _native"],
+    "the adapter forwards the caller's request": [
+        f"standalone/supervision_inventory.py: {name}" for name in ADAPTER_ACTIONS],
     "stop_fleet leaves the bots with a note out first; the website's stop goes past the note and takes it away": [
         "fleet_stop.py: _record"],
     "an update restarts every bot that it changes": [f"update_services.py: {name}" for name in (
-        "_start_past_first_use", "quiesce_consumer", "unload_again", "_started_since", "_turn_off", "restore_consumer",
-        "_restore_added")],
+        "_activate", "_start_past_first_use", "quiesce_consumer", "unload_again", "_started_since", "_turn_off",
+        "restore_consumer", "_restore_added")],
     "the canary's own bots": [f"canary.py: {name}" for name in ("_start", "_stop_recorder", "_stop_worker_server")],
-    "a timed job, no bot": ["host_job_operations.py: _request_job", "job_operations.py: _stop_pinned", *(
-        f"update_job.py: {name}" for name in ("prepare_update_job", "set_restart_notice", "run_update_job")), *(
-        f"update_services.py: {name}" for name in ("_pause_together", "_restore_together"))],
+    "a timed job, no bot": [
+        "host_job_operations.py: _request_job", "job_operations.py: _stop_pinned", "git_update.py: _run_dispatched",
+        "git_update.py: _continue_notice",
+        *(f"standalone/update_job.py: {name}" for name in ("prepare_update_job", "set_restart_notice", "run_update_job")),
+        *(f"update_services.py: {name}" for name in ("_pause_together", "_restore_together"))],
     "it names a stop or a start and does neither": ["_runtime_scripts/fleet-memory-check.sh: (top)"],
-    "a script that a person runs": ["_runtime_scripts/spin-up-bot.sh: _spin_up_bot",
-                                    "_runtime_scripts/spin-down-bot.sh: (top)"],
-    "a part of the start itself": [f"_runtime_scripts/{name}: (top)" for name in (
-        "start-bot.sh", "install-bot.sh", "install-bot-systemd.sh")],
-    "a session that has no service yet": ["_runtime_scripts/reconcile-fleet.sh: (top)"],
+    "a script that a person runs": ["_runtime_scripts/spin-down-bot.sh: (top)"],
+    "a part of the start itself": ["_runtime_scripts/start-bot.sh: (top)"],
 }
 
 
@@ -636,10 +643,12 @@ def _who_acts(package):
             if at is not None:
                 found[f"{path.relative_to(package)}: {name}"] = set(re.findall(r"\w+", text[:at]))
     verbs = {door for door in doors if not door.endswith(".sh")}
-    for place, part in _python_parts(package, "stop_request", *verbs):
+    for place, part in _python_parts(package, "stop_request", "_activate", *verbs, *ADAPTER_ACTIONS):
         acts = [node.lineno for node in ast.walk(part) if isinstance(node, ast.Constant) and node.value in verbs
-                or isinstance(node, ast.Attribute) and ast.unparse(node) == "stop_request.ask"]
-        if acts and place != "supervision_inventory.py: (top)":  # its list of every name
+                or isinstance(node, ast.Name) and node.id == "_activate"
+                or isinstance(node, ast.Attribute) and (
+                    node.attr in ADAPTER_ACTIONS or ast.unparse(node) == "stop_request.ask")]
+        if acts:
             found[place] = {name for node, name in _calls(part) if node.lineno < min(acts)}
     return found
 
@@ -674,8 +683,10 @@ def test_a_new_place_that_forgets_to_ask_is_found(tmp_path):  # noqa: F811
     (tmp_path / "later.py").write_text(
         'def again(adapter):\n    adapter.call("svc_over")\n    heed_note()\n\n\n'
         'def look(adapter):\n    adapter.call("svc_look")\n\n\n'
+        "def start(adapter):\n    effect(adapter.activation_start)\n\n\n"
         "class Later:\n    def stop(self):\n        bot_operations.heed_note()\n        stop_request.ask(self)\n")
     found = _who_acts(tmp_path)
     assert {place: bool({"heed_note", "bot_left_alone"} & asked) for place, asked in found.items()} == {
         "_runtime_scripts/later.sh: again": False, "_runtime_scripts/later.sh: (top)": True,
-        "_runtime_scripts/last.sh: (top)": False, "later.py: again": False, "later.py: stop": True}
+        "_runtime_scripts/last.sh: (top)": False, "later.py: again": False, "later.py: start": False,
+        "later.py: stop": True}

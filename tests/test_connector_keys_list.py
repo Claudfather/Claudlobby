@@ -1468,7 +1468,7 @@ def test_a_seed_has_no_keys(crew, capsys):  # noqa: F811
 def test_before_the_first_start_it_says_so_and_what_comes_next(tmp_path, monkeypatch, capsys):
     from claudlobby import context
     from claudlobby.__main__ import main
-    from claudlobby.installation import Installation
+    from claudlobby.standalone.installation import Installation
     from tests.package_fixtures import source_package
 
     for name in ("FLEET_NAME", "CLAUDLOBBY_FLEET", "CLAUDLOBBY_ROOT", "FLEET_ROOT", "BOT_ID", "BOT_NAME", "BOT_DIR"):

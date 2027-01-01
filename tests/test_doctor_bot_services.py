@@ -17,6 +17,7 @@ import pytest
 from claudlobby import composer, doctor, planned_restart, status, supervision
 from claudlobby.commands._parsers import register_subparsers
 from claudlobby.reference_hints import APPLY_SETTINGS
+from claudlobby.standalone.supervisor_systemd import Systemd
 from claudlobby.stop_record import record_path, write_stop
 from claudlobby.supervision_inventory import Adapter
 
@@ -344,8 +345,14 @@ def test_a_source_checkout_names_the_unenrolled_beside_the_down(tmp_path, monkey
     fleet = SimpleNamespace(service_prefix="t", bots={"down": object(), "new": object()})
     monkeypatch.setattr(platform, "system", lambda: "Linux")
     monkeypatch.delenv("FLEET_NAME", raising=False)
-    monkeypatch.setattr(doctor.subprocess, "run", lambda argv, **kw: SimpleNamespace(
-        returncode=0 if "is-enabled" in argv and argv[-1] == "t.down" else 1, stdout="", stderr=""))
+
+    def run(argv, **kw):
+        enabled = argv == ["systemctl", "--user", "is-enabled", "t.down"]
+        return SimpleNamespace(returncode=0 if enabled else 1, stdout="", stderr="")
+
+    monkeypatch.setattr(doctor.subprocess, "run", run)  # tmux
+    monkeypatch.setattr("claudlobby.standalone.supervisor.select", Systemd)
+    monkeypatch.setattr(Adapter, "_run", staticmethod(run))
     report = doctor.DoctorReport()
     doctor.check_services(fleet, paths, report)
     assert [(check.status, check.detail.split(": ")[-1]) for check in report.checks] == [
@@ -361,17 +368,20 @@ _PAST_ITS_TIME = "overdue" if Path("/proc/uptime").exists() else "starting"
     ("activating", 2, False, "looping"), ("activating", 0, False, "starting"), ("active", 0, False, "over"),
     ("activating", 0, True, _PAST_ITS_TIME),
 ])
-def test_the_start_verdict_is_the_one_the_watchdogs_use(tmp_path, monkeypatch, state, restarts, long_ago, word):
-    """`svc_bot_start_loop` answers with `service_is_crash_looping`'s word, from the same unit facts."""
+def test_the_start_verdict_is_the_one_the_watchdogs_use(monkeypatch, state, restarts, long_ago, word):
+    """Read the same unit facts as the watchdog, without a shell or a second snapshot."""
     sub = {"activating": "auto-restart", "active": "exited"}[state]
-    # A start long ago, by systemd's own stamp. With no stamp the rule trusts the state: "starting".
-    stamp = "InactiveExitTimestampMonotonic=1\\n" if long_ago else ""
+    stamp = "InactiveExitTimestampMonotonic=1\n" if long_ago else ""
     monkeypatch.setenv("KEEPALIVE_BOOT_GRACE_S", "0")
-    unit = f"printf 'ActiveState={state}\\nSubState={sub}\\nNRestarts={restarts}\\n{stamp}'"
-    for name, script in (("uname", "echo Linux"), ("systemctl", unit)):
-        (tmp_path / name).write_text(f"#!/bin/sh\n{script}\n")
-        (tmp_path / name).chmod(0o755)
-    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
-    result = Adapter().call("svc_bot_start_loop", "com.test.worker.service")
-    assert (result.returncode, result.stdout.strip()) == (0, word)
+    monkeypatch.setattr("claudlobby.standalone.supervisor.select", Systemd)
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        assert argv[:3] == ["systemctl", "--user", "show"] and argv[-1] == "com.test.worker.service"
+        facts = f"NRestarts={restarts}\nSubState={sub}\n{stamp}ActiveState={state}\n"
+        return subprocess.CompletedProcess(argv, 0, facts, "")
+
+    monkeypatch.setattr(Adapter, "_run", staticmethod(run))
     assert doctor._start_verdict(SimpleNamespace(package=Adapter().package), "com.test.worker") == word
+    assert len(calls) == 1

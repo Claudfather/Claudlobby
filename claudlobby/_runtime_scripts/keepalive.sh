@@ -969,7 +969,7 @@ compact_tick() {
 # ever, so a box still held after it stays for input_held's page and a person.
 # No key while a turn runs, at a usage limit, while a compaction lease names the
 # bot, with a client attached, or in a tmux mode a cancel cannot leave
-# (_pane_leave_mode). Each press is a delivery_enter_repaired fleet event whose
+# (pane_send._leave_mode). Each press is a delivery_enter_repaired fleet event whose
 # "phase" is "later".
 #
 # A box taller than the pane, its first rows out of view under a "↑ N more"
@@ -991,28 +991,14 @@ _HELD_AFTER_EMPTY="$BOT_DIR/data/.held-after-empty"
 # press (<row>, read back by <needle>), and presses one Enter (rc 0), or prints
 # "veto <why>" and returns 5.
 _held_press_locked() {
-    local id="$1" sha="$2" row="$3" needle="$4" verdict="$5" before="${6:-}" frame out attached why left=0 since
+    local id="$1" sha="$2" row="$3" needle="$4" verdict="$5" before="${6:-}" why since
     if compaction_lease_left "${FLEET_NAME:-}" "$THIS_BOT" >/dev/null 2>&1; then
         printf 'veto compacting'; return 5
     fi
-    frame=$(trap - ERR; pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) \
-        || { printf 'veto capture_failed'; return 5; }
-    out=$(trap - ERR; held_later_match "$frame" "$before") || { printf 'veto box_%s' "$out"; return 5; }
-    [ "$out" = "$verdict $id $sha" ] || { printf 'veto box_changed'; return 5; }
-    # A client attached may be a person at the box: no key under their hands.
-    attached=$(trap - ERR; bot_tmux "$TMUX_SOCKET" display-message -p -t "$TMUX_SESSION" '#{session_attached}' 2>/dev/null) \
-        || { printf 'veto unreadable'; return 5; }
-    case "$attached" in
-        0) ;;
-        ''|*[!0-9]*) printf 'veto unreadable'; return 5 ;;
-        *) printf 'veto client_attached'; return 5 ;;
-    esac
-    why=$(trap - ERR; _pane_leave_mode "$TMUX_SOCKET" "$TMUX_SESSION") || left=$?
-    case "$left" in
-        0) ;;
-        4) printf 'veto %s' "$why"; return 5 ;;
-        *) printf 'veto unreadable'; return 5 ;;
-    esac
+    # Under this lock the reader must still see the same ID and box, and
+    # nobody may be attached. Spend the ID only after that check succeeds.
+    why=$(trap - ERR; _pane_run check-held "$TMUX_SOCKET" "$TMUX_SESSION" "$before" "$verdict $id $sha") \
+        || { printf 'veto %s' "${why:-unreadable}"; return 5; }
     printf '%s\n' "$id" >> "$_HELD_PRESSED" 2>/dev/null || { printf 'veto record_failed'; return 5; }
     # The press record is written and read back BEFORE the Enter: a press the
     # plane cannot show does not happen. The id is spent above, so a record not
@@ -1023,7 +1009,7 @@ _held_press_locked() {
         || { printf 'veto press_record_uncommitted:%s' "$?"; return 5; }
     fleet_event_recorded delivery_enter_repaired "$needle" "$since" "$THIS_BOT" \
         || { printf 'veto press_record_unread:%s' "$?"; return 5; }
-    bot_tmux "$TMUX_SOCKET" send-keys -t "$TMUX_SESSION" Enter >/dev/null 2>&1 \
+    _pane_run key "$TMUX_SOCKET" "$TMUX_SESSION" Enter >/dev/null 2>&1 \
         || { printf 'veto send_failed'; return 5; }
 }
 
@@ -1037,7 +1023,7 @@ menu_look() {
         trap - ERR
         LC_ALL=C
         file="$BOT_DIR/data/.menu" now=$(date +%s) since=- line=""
-        if pane_menu_waits "$1"; then
+        if [[ "$1" = *" waiting" ]]; then
             since=$now
             if [ -f "$file" ] && [ ! -L "$file" ]; then
                 read -r -n 64 line <"$file" || true
@@ -1633,8 +1619,7 @@ esac
 
 # The input box (#2854): data/.held follows the box itself on every tick,
 # whatever the verdict. The box holds text that was never submitted when the
-# send path's own test says so (pane_send_verified refuses on pane_is_held or
-# pane_box_end_held, on the whole capture), so the page and the refusals read
+# send path's own reader says so on the whole capture, so the page and the refusals read
 # the box the same way. The marker holds the epoch the box was first seen
 # holding text, is re-stamped on each tick it still does, and is removed once a
 # capture shows the box empty. A box held under a running turn counts: no
@@ -1647,8 +1632,12 @@ esac
 if [ "$_pane_read" = 1 ]; then
     # An unreadable pane can still emit UNKNOWN, but cannot verify the sweep.
     job_observation "${BOT_DIR##*/}"
-    menu_look "$pane_content"
-    if pane_is_held "$pane_content" || pane_box_end_held "$pane_content"; then
+    if _input_state=$(pane_input_state "$pane_content"); then
+        menu_look "$_input_state"
+    else
+        _input_state=held
+    fi
+    if [ "${_input_state%% *}" = held ]; then
         if pane_is_busy "$pane_content"; then
             touch "$BOT_DIR/data/.held-turn"
         else

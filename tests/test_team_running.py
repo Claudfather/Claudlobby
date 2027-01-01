@@ -14,7 +14,8 @@ import time
 
 import pytest
 
-from claudlobby import fleet_stop, installation, stop_request
+from claudlobby import fleet_stop, stop_request
+from claudlobby.standalone import installation
 from claudlobby.__main__ import main
 from claudlobby.bot_operations import BotLifecycleError
 from claudlobby.commands import host_owner_setup as guide, operator_context

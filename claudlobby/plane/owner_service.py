@@ -54,7 +54,7 @@ def unit_socket(unit):
 def enrolled(snapshot, platform):
     """The settings and the socket that the committed configuration starts the owner service with, or None while it is off."""
     from ..config_units import current_git_declarations
-    from ..installation import parse_git_unit_argv
+    from ..standalone.installation import parse_git_unit_argv
 
     admissions = {item["source"]: item["admission"] for item in snapshot["units"] if item["enroll"]}
     for declaration in current_git_declarations(snapshot, platform):
@@ -149,7 +149,7 @@ def admitted_action(method):
         from ..config_units import current_git_declarations
         from ..command_result import CommandFailure
         from ..runtime_admission import GitCurrentRuntime, mutation_admission
-        from ..installation import parse_git_unit_argv
+        from ..standalone.installation import parse_git_unit_argv
         from ..supervision_inventory import Adapter, FileSnapshot, InventoryError, _catalog, collect_enrollment
         from .owner_access import AccessDenied
 
@@ -185,7 +185,7 @@ def admitted_action(method):
                 raise AccessDenied('generated_context_refused')
             with mutation_admission(self.root, identity=identity) as current:
                 adapter = Adapter(self.package)
-                manager = _catalog(adapter.read('svc_inventory_catalog'))[0]
+                manager = _catalog(adapter.catalog())[0]
                 if not isinstance(current, GitCurrentRuntime) or current.installation != installation:
                     raise AccessDenied('generated_context_refused')
                 metadata = {item['source']: item for item in current.snapshot['units']}
@@ -221,9 +221,8 @@ def admitted_action(method):
                 enrolled = inventory.units[0]
                 if enrolled.generated != frozen:
                     raise AccessDenied('generated_context_refused')
-                proof = adapter.call('svc_activation_assert_external', enrolled.installed[0].path,
-                                     enrolled.target, str(os.getpid()))
-                if proof.returncode != 1:
+                proof = adapter.caller_status(enrolled.installed[0].path, enrolled.target, str(os.getpid()))
+                if proof != 1:
                     raise AccessDenied('generated_context_refused')
                 token = _ACTION_PROCESS.set(context)
                 try:

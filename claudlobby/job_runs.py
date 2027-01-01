@@ -6,11 +6,9 @@ this computer's starts. Reads only. A row never says a job ran unless the servic
 
 from __future__ import annotations
 
-import os
 import platform
 import plistlib
 import re
-import subprocess
 from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
@@ -24,7 +22,6 @@ _HOURLY = timedelta(hours=1)  # how long the computer can have gone on after the
 _DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 _CALENDAR = re.compile(rf"(?:({'|'.join(_DAYS)}) )?\*-\*-\* (\d\d):(\d\d)(?::(\d\d))?$")
 _STAMP = re.compile(r"(?:\w{3} )?(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) UTC$")
-_PROPERTIES = "Id,ActiveState,Result,ExecMainStartTimestamp,InactiveEnterTimestamp,ActiveEnterTimestamp"
 NOT_TIMED = "not timed"
 ANCHORED = "# Anchored to the clock"  # the composer marks its own interval form with this comment
 HELD = ("held at the last start, as an update starts the jobs, so an earlier run is no longer on record: "
@@ -215,19 +212,6 @@ def seen(units: dict, stem: str) -> Seen:
                 timer_since=_stamp(timer, "ActiveEnterTimestamp") if timer.get("ActiveState") == "active" else None)
 
 
-def show_units(units: list[str]) -> str:
-    """One `systemctl --user show` for every unit, in UTC whatever the caller's own time zone is."""
-    try:
-        done = subprocess.run(["systemctl", "--user", "show", "--property", _PROPERTIES, *units],
-                              capture_output=True, text=True, timeout=30,
-                              env={**os.environ, "TZ": "UTC", "LC_ALL": "C"})
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise JobReadError(str(exc)) from exc
-    if done.returncode:
-        raise JobReadError("systemctl show failed")
-    return done.stdout
-
-
 def _families(rows: list[dict], fleet: str | None, packaged: tuple[str, ...]) -> list[tuple]:
     """(name, scope, fleet, stem, rows) for the computer's and the selected team's units."""
     found: dict[tuple, list[dict]] = {}
@@ -249,6 +233,7 @@ def _families(rows: list[dict], fleet: str | None, packaged: tuple[str, ...]) ->
 def survey(root: Path, package, fleet: str | None, *, now: datetime | None = None) -> Survey:
     """Every timed job that the applied settings give this computer and *fleet* (every team when None)."""
     from .config import load_host_jobs
+    from .standalone.supervision_inventory import Adapter, InventoryError
 
     now = now or _now()
     snapshot = active_config.read_current_config(root, installation=package.installation,
@@ -299,8 +284,8 @@ def survey(root: Path, package, fleet: str | None, *, now: datetime | None = Non
     answers: dict = {}
     if asked:
         try:
-            answers = parse_show(show_units(asked))
-        except JobReadError:
+            answers = parse_show(Adapter(package).job_run_properties(*asked).require())
+        except InventoryError:
             issues.append("the scheduler cannot be read")
 
     jobs = []

@@ -30,7 +30,7 @@ def test_mission_grant_leaves_an_interrupted_team_start_intact(tmp_path, monkeyp
 
 @pytest.mark.parametrize("target", [None, "bot:sample-manager", "bot:sample-worker", "team"])
 def test_review_apply_and_reopen(tmp_path, monkeypatch, scratch_plane_env, capsys, target):
-    from claudlobby import resources
+    from claudlobby.standalone import resources
     from claudlobby.__main__ import main
     from claudlobby.git_update import read_update
     from tests.test_config_staging import _fleet

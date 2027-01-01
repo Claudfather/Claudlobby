@@ -151,7 +151,7 @@ bot_tmux() {
             # so a chunk's byte count is the file's byte count.
             if [ "${1:-}" = "-l" ] && [ "${2:-}" = "--" ]; then
                 shift 2
-                CHUNK_N=$((CHUNK_N + 1))
+                CHUNK_N=$(($(find "$CHUNK_DIR" -type f | wc -l) + 1))
                 printf '%s' "${1:-}" > "$CHUNK_DIR/$(printf '%03d' "$CHUNK_N")"
             fi
             printf '%s\n' "$*" >> "$SENT_LOG"
@@ -180,8 +180,10 @@ bot_tmux() {
             if [ "${*: -1}" = '#{pane_in_mode}' ]; then printf '%s\n' "${answer%% *}"; else printf '%s\n' "$answer"; fi
             ;;
         capture-pane)
-            local remaining fixture caller="${FUNCNAME[1]:-}"
-            [ "$caller" = pane_capture ] && caller="${FUNCNAME[2]:-}"
+            local remaining fixture
+            # Readiness reads plain text. The final check before typing asks for
+            # attributes first and can then fall back to the same plain frame.
+            if [ "${*: -1}" = -e ] && [ ! -s "$SENT_LOG" ]; then : > "$TMPD/preflight"; fi
             # NO_ATTRIBUTES=1: a tmux that cannot print attributes refuses -e.
             if [ -n "${NO_ATTRIBUTES:-}" ]; then
                 case " $* " in *' -e '*) return 1 ;; esac
@@ -189,7 +191,7 @@ bot_tmux() {
             # FAIL_LOCKED_CAPTURE=N: the first N looks under the send lock fail,
             # as when the pane went away after its box was drawn. One look is two
             # captures, with the attributes and then without: that one counts.
-            if [ "$caller" = _pane_send_verified_locked ] &&
+            if [ -e "$TMPD/preflight" ] &&
                 [ "$(wc -l < "$TMPD/failed-looks")" -lt "${FAIL_LOCKED_CAPTURE:-0}" ]; then
                 case " $* " in
                     *' -e '*) ;;
@@ -200,7 +202,7 @@ bot_tmux() {
             # The pre-write look observes the last readiness frame. Future
             # frames describe the authored payload after send-keys, not input
             # that existed before it. Keep this snapshot across subshells.
-            if [ "$caller" = _pane_send_verified_locked ] &&
+            if [ -e "$TMPD/preflight" ] &&
                 [ ! -s "$SENT_LOG" ] && [ -s "$TMPD/last-ready" ]; then
                 fixture=$(cat "$TMPD/last-ready")
             else
@@ -226,11 +228,22 @@ bot_tmux() {
     esac
 }
 
+# The Python writer runs the same fake tmux in a child process.
+export RAW_LOG SENT_LOG ORDER_LOG CHUNK_DIR TMPD PANE_SCRIPT _LIB_COMMON_DIR
+_TMUX_BIN="$TMPD/tmux"
+{
+    echo '#!/bin/bash'
+    declare -f bot_tmux pane_input_region
+    echo '[ "$1" = -L ] || exit 2'
+    echo 'shift; bot_tmux "$@"'
+} > "$_TMUX_BIN"
+chmod 700 "$_TMUX_BIN"
+
 # _send_prep <fixture...>: a clean slate for one send (empty logs and chunk
 # dir) and the frames the stub's captures return, in order.
-DISPLAY_SCRIPT="$TMPD/display-answers"
+export DISPLAY_SCRIPT="$TMPD/display-answers"
 _send_prep() {
-    rm -f "$TMPD/last-ready"; : > "$TMPD/failed-looks"
+    rm -f "$TMPD/last-ready" "$TMPD/preflight"; : > "$TMPD/failed-looks"
     printf '%s' "${DISPLAY_ANSWERS:-}" > "$DISPLAY_SCRIPT"
     : > "$SENT_LOG"; : > "$ORDER_LOG"; : > "$RAW_LOG"
     rm -f "$CHUNK_DIR"/*; CHUNK_N=0
@@ -275,14 +288,14 @@ enter_follows() {
 # it has read the keystrokes. HINT is the live frame of a drawn, empty box (its
 # placeholder hint showing). typed_frame <base> <payload> prints the path of a
 # frame DERIVED from a live one: the same pane with <payload> typed into its
-# input line (the LAST line matching _PANE_INPUT_GLYPH_RE, as pane_input_region
+# input line (the LAST line with a prompt, as pane_input_region
 # finds it) after the glyph and the NBSP the TUI draws there. One rendered
 # line, so for short payloads, which is every caller here.
 HINT="$FIXTURES/input-placeholder-hint.txt"
 typed_frame() {
     local out
     out=$(mktemp "$TMPD/typed.XXXXXX")
-    _TF_PAYLOAD="$2" LC_ALL=C awk -v re="$_PANE_INPUT_GLYPH_RE" '
+    _TF_PAYLOAD="$2" LC_ALL=C awk -v re='^[[:space:]]*(>|❯)' '
         { line[NR] = $0; if (match($0, re)) { last = NR; glyph = substr($0, 1, RLENGTH) } }
         END { for (i = 1; i <= NR; i++)
                   print (i == last ? glyph "\302\240" ENVIRON["_TF_PAYLOAD"] : line[i]) }' \

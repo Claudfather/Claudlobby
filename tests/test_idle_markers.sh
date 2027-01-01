@@ -78,15 +78,11 @@ assert_eq "missing tool-call marker → not busy (fall back to pane)" "idle" "$r
 echo ""
 echo "=== classify_pane idle detection tests ==="
 
-# Test classify_pane logic using the same patterns from lib-common.sh
+# Use the actual shared readers so this fixture cannot drift from the watcher.
 _test_classify_pane() {
-    local text="$1"
-    local _busy_pattern='[Ee]sc to interrupt'
-    local _idle_pattern="$_IDLE_PATTERN_BASE"
-
-    if printf '%s' "$text" | grep -qE "$_busy_pattern"; then
+    if pane_is_busy "$1"; then
         echo "BUSY"
-    elif printf '%s' "$text" | grep -qE "$_idle_pattern"; then
+    elif pane_is_idle "$1"; then
         echo "IDLE"
     else
         echo "UNKNOWN"

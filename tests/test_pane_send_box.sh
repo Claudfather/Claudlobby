@@ -15,6 +15,12 @@ set -euo pipefail
 # shellcheck source=pane_send_setup.sh
 . "$(dirname "${BASH_SOURCE[0]}")/pane_send_setup.sh"
 
+# The same last-byte and paste checks as the CLI. A NUL separates the
+# capture and payload on stdin. Neither can contain NUL in a shell variable.
+_pane_payload_draw() {
+    printf '%s\0%s' "$1" "$2" | python3 -I -S "$_LIB_COMMON_DIR/../standalone/pane_state.py" "$3"
+}
+
 echo "=== pane_input_region: anchors to the input line, not a fixed depth ==="
 
 # The whole bug in one assertion. The literal command IS sitting unsubmitted at
@@ -160,8 +166,8 @@ assert_eq "pre-draw repair: the resend is still recorded" "1" "$r"
 # framed only the FIRST chunks and has not read the rest shows the same
 # placeholder, and that Enter can still meet the unread tail.
 paste="$FIXTURES/input-stuck-collapsed-paste.txt"
-r=$(pane_shows_payload_end "$(pane_input_region "$(cat "$paste")")" "$big" && echo yes || echo no)
-assert_eq "paste-framed: the placeholder counts as the payload shown" "yes" "$r"
+r=$(_pane_payload_draw "$(cat "$paste")" "$big" draw)
+assert_eq "paste-framed: the placeholder counts as the payload shown" "shown" "$r"
 r=$(run_send_rc "$big" "$HINT" "$paste" "$FIXTURES/input-clean-submit.txt")
 assert_eq "paste-framed: the Enter follows the placeholder" \
     "yes" "$(enter_follows input-stuck-collapsed-paste.txt)"
@@ -241,11 +247,11 @@ tall_frame() {  # <out> <lines of the payload, from the top> <lines shown>
 TALL="$TMPD/tall-shown.txt"; tall_frame "$TALL" 30 21
 PARTIAL="$TMPD/tall-partial.txt"; tall_frame "$PARTIAL" 25 21
 assert_eq "fixture: the tall frame has no prompt line" "" "$(pane_input_region "$(cat "$TALL")")"
-r=$(pane_box_end_shows_payload "$(cat "$TALL")" "$tall_payload" && echo yes || echo no)
+r=$([ "$(_pane_payload_draw "$(cat "$TALL")" "$tall_payload" draw)" = shown ] && echo yes || echo no)
 assert_eq "fixture: the tall frame shows the payload's end above its rule" "yes" "$r"
-r=$(pane_box_end_shows_payload "$(cat "$PARTIAL")" "$tall_payload" && echo yes || echo no)
+r=$([ "$(_pane_payload_draw "$(cat "$PARTIAL")" "$tall_payload" draw)" = shown ] && echo yes || echo no)
 assert_eq "fixture: the partial frame does not" "no" "$r"
-r=$(pane_box_end_shows_payload "$(cat "$HINT")" "$tall_payload" && echo yes || echo no)
+r=$([ "$(_pane_payload_draw "$(cat "$HINT")" "$tall_payload" draw)" = shown ] && echo yes || echo no)
 assert_eq "a frame with a prompt line is pane_input_region's, not the box end's" "no" "$r"
 enters() { grep -c '^send:Enter$' "$ORDER_LOG" || true; }
 
@@ -286,9 +292,9 @@ done
 # (e) A tall box that already holds text, as a withheld bootstrap leaves it,
 # takes no new payload: its end would show the new payload's end, and the Enter
 # would submit both.
-r=$(pane_box_end_held "$(cat "$TALL")" && echo yes || echo no)
+r=$([ "$(pane_input_state "$(cat "$TALL")")" = held ] && echo yes || echo no)
 assert_eq "fixture: a tall box holding text reads as held" "yes" "$r"
-r=$(pane_box_end_held "$(cat "$HINT")" && echo yes || echo no)
+r=$([ "$(pane_input_state "$(cat "$HINT")")" = held ] && echo yes || echo no)
 assert_eq "fixture: a drawn empty box does not" "no" "$r"
 cap_reset
 r=$(run_send_rc "short payload Z2669" "$TALL")
@@ -311,7 +317,7 @@ marked_frame() {  # <out> <the line above the border> <the rows in view>...
 marked_frame "$TMPD/marked-under-empty-prompt.txt" "$(printf '\342\235\257\302\240')" "xxxx" "end of the message Z3041"
 marked_frame "$TMPD/marked-quoted-row.txt" "$(printf '\342\227\217') Done." "> a quoted row" "end of the message Z3041"
 for f in marked-under-empty-prompt.txt marked-quoted-row.txt; do
-    r=$(pane_box_end_held "$(cat "$TMPD/$f")" && echo yes || echo no)
+    r=$([ "$(pane_input_state "$(cat "$TMPD/$f")")" = held ] && echo yes || echo no)
     assert_eq "box under its N-more border, $f: reads as held" "yes" "$r"
     cap_reset
     r=$(run_send_rc "short payload Z3041" "$TMPD/$f")
@@ -367,7 +373,7 @@ assert_eq "wrapped placeholder: Enter, again while it stays, then submitted (rc 
 box_end() {  # <yes|no> <name> <the rows in view>...
     local want="$1" name="$2"; shift 2
     marked_frame "$TMPD/fold.txt" "$DONE" "$@"
-    r=$(pane_box_end_shows_payload "$(cat "$TMPD/fold.txt")" "$folded" && echo yes || echo no)
+    r=$([ "$(_pane_payload_draw "$(cat "$TMPD/fold.txt")" "$folded" draw)" = shown ] && echo yes || echo no)
     assert_eq "tall box, $name: this message's end? $want" "$want" "$r"
 }
 other="the words of an earlier message[Pasted text #1 +1 line]"
@@ -380,7 +386,7 @@ box_end no "another message's placeholder" "$other"
 box_end no "another message's, then a second one" "$other[Pasted text #2]"
 box_end no "another message's, then this one's" "$other" "row 9 of the text[Pasted text #2 +1 line]"
 { printf '  %s\n' "$ROW8" "row 9 of the text[Pasted text #1 +2 lines]"; printf '%s\n%s\n' "$RULE" "$FOOTER"; } > "$TMPD/fold.txt"
-r=$(pane_box_end_shows_payload "$(cat "$TMPD/fold.txt")" "$folded" && echo yes || echo no)
+r=$([ "$(_pane_payload_draw "$(cat "$TMPD/fold.txt")" "$folded" draw)" = shown ] && echo yes || echo no)
 assert_eq "tall box, no border drawn: this message's end? yes" "yes" "$r"
 
 echo "=== an empty box shows no text: its hint and the lines under it are not the message ==="

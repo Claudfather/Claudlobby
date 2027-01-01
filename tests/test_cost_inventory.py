@@ -12,9 +12,9 @@ from claudlobby.directory_observations import observe_bots
 from claudlobby.active_config import publish_current_config, snapshot_from_plan
 from claudlobby.canary_fixture import install_fixture
 from claudlobby.config_plan import ConfigPlanBuilder
-from claudlobby.installation import Installation
+from claudlobby.standalone.installation import Installation
 from claudlobby.plane.ids import ensure_host_uid
-from claudlobby.resources import get_resources
+from claudlobby.standalone.resources import get_resources
 from harness import cost_inventory as bench
 from harness.cost_inventory_trace import Timings, _read_only
 from tests.conftest import constructed_env
@@ -308,14 +308,16 @@ def test_signed_differences_preserve_zero_and_reject_incomplete_pairs():
     assert bench.difference(a, b) is None and bench.difference(b, a) is None
 
 
-def test_trace_separates_in_process_ownership_from_forwarded_native_calls(tmp_path):
+def test_trace_separates_in_process_ownership_from_forwarded_native_calls(tmp_path, monkeypatch):
     from claudlobby.supervision_inventory import Adapter
     from tests.package_fixtures import source_package
 
+    from claudlobby.standalone.supervisor_systemd import Systemd
+    monkeypatch.setattr("claudlobby.standalone.supervisor.select", Systemd)
     calls = []
 
     def run(argv, **kwargs):
-        calls.append(argv[5])
+        calls.append(argv[0])
         return subprocess.CompletedProcess(argv, 0, "0\n", "")
 
     unit = tmp_path / "example.service"
@@ -325,11 +327,11 @@ def test_trace_separates_in_process_ownership_from_forwarded_native_calls(tmp_pa
     previous = sys.gettrace()
     try:
         sys.settrace(timings.trace)
-        assert adapter.call("svc_bot_unit_owned_by", unit, tmp_path).returncode == 0
-        adapter.call("svc_activation_assert_external_each", "42", unit, unit.name)
+        assert adapter.unit_owner(unit, tmp_path) == 0
+        assert adapter.caller_statuses("42", [(unit, unit.name)]) == (3,)
     finally:
         sys.settrace(previous)
-    assert calls == ["svc_activation_assert_external_each"]
+    assert calls == ["systemctl"]
     observed = timings.report()["calls"]
     assert observed["ancestry_batch"] == 1
     assert observed["owner_in_process"] == 1 and "owner" not in observed

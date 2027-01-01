@@ -142,6 +142,10 @@ done
 PREDICATE=pane_is_menu check "empty pane (no menu)" 1 ""
 
 
+pane_menu_waits() {
+    [[ "$(pane_input_state "$1")" = *" waiting" ]]
+}
+
 echo "=== pane_menu_waits: a numbered menu or question waits, so a person is told ==="
 # It asks more than pane_is_menu: a neighbouring number, and no input box closing below the last option.
 rule='────────────────────────────────────────'

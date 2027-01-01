@@ -369,7 +369,7 @@ class TestComposerSocketFields:
 
 
 class TestLifecycleScriptExitGuards:
-    """keepalive.sh and pre-stop-handoff.sh must fail fast (like start-bot.sh)
+    """keepalive.sh must fail fast (like start-bot.sh)
     when the socket can't be resolved — an empty BOT_SERVICE while FLEET_NAME is
     set — emitting a clear diagnostic instead of aborting silently on errexit."""
 
@@ -381,22 +381,16 @@ class TestLifecycleScriptExitGuards:
         (d / "bot.conf").write_text(f'BOT_NAME=badbot\nBOT_DIR="{d}"\n')
         return d
 
-    @pytest.mark.parametrize("script", ["keepalive.sh", "pre-stop-handoff.sh"])
-    def test_fails_fast_on_unresolvable_socket(self, tmp_path, script):
+    def test_fails_fast_on_unresolvable_socket(self, tmp_path):
         d = self._misconfigured_bot(tmp_path)
-        native = Path(LIB_DIR)
-        calls = None
-        if script == "keepalive.sh":
-            native = tmp_path / "native"
-            shutil.copytree(LIB_DIR, native, ignore=shutil.ignore_patterns("__pycache__"))
-            calls = admit_watchdog_fixture(native)
-        mode = " --explicit" if script == "pre-stop-handoff.sh" else ""  # its one mode
+        native = tmp_path / "native"
+        shutil.copytree(LIB_DIR, native, ignore=shutil.ignore_patterns("__pycache__"))
+        calls = admit_watchdog_fixture(native)
         _, err, rc = _run_bash(
-            f'bash "{native / script}" "{d}"{mode}',
+            f'bash "{native / "keepalive.sh"}" "{d}"',
             env={"FLEET_NAME": "test-fleet"},
         )
-        if calls is not None:
-            assert calls.read_text() == "keepalive\n"
+        assert calls.read_text() == "keepalive\n"
         assert rc != 0
         assert "cannot resolve tmux socket" in err.lower()
         assert not list(tmp_path.rglob("plane.db*"))

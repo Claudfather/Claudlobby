@@ -42,6 +42,10 @@ def _native_fixture(tmp_path, *scripts):
     """Real private native peers with one owned Telegram transport stub."""
     native = tmp_path / "native"
     native.mkdir(exist_ok=True)
+    # The native scripts call the pane worker beside their directory.
+    support = tmp_path / "standalone"
+    if not support.is_symlink():
+        support.symlink_to(Path(LIB).parent / "standalone", target_is_directory=True)
     for name in ("lib-common.sh", "supervisor.sh", "cli-context.sh", "plane-emit.sh",
                  "plane-socket-client.py", *scripts):
         if name == "plane-socket-client.py":
@@ -890,6 +894,7 @@ class TestReloadFailureReasonIsTheRealError:
         root = tmp_path / "root"
         libdir = root / "lib"
         libdir.mkdir(parents=True)
+        (root / "standalone").symlink_to(Path(LIB).parent / "standalone", target_is_directory=True)
         # supervisor.sh is a required sibling: lib-common.sh unconditionally
         # sources it from its own directory (#1573 task 6).
         for script in ("reload-fleet.sh", "lib-common.sh", "supervisor.sh", "cli-context.sh"):

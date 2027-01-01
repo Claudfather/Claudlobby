@@ -65,6 +65,7 @@ def _native(tmp_path: Path, answer=None, *, slot=True) -> Path:
     in place of compaction-slot.py; slot=False leaves the slot out."""
     native = tmp_path / "native"
     native.mkdir()
+    (tmp_path / "standalone").symlink_to(LIB_DIR.parent / "standalone", target_is_directory=True)
     for script in LIB_DIR.iterdir():
         if script.name != "compaction-slot.py":
             (native / script.name).symlink_to(script)
@@ -91,7 +92,7 @@ def _python_witness(tmp_path: Path) -> tuple[Path, Path]:
 
 
 def _slot_asked(log: Path) -> bool:
-    return "compaction-lease (#1053)" in log.read_text()
+    return "/standalone/compaction_lease.py" in log.read_text()
 
 
 def _lib(native: Path, call: str, **env) -> subprocess.CompletedProcess:
@@ -389,9 +390,11 @@ def test_compaction_lease_reads_the_slot_for_the_destinations_bot(tmp_path, dest
 
 
 def test_the_cli_runs_the_reader_lib_common_runs(tmp_path):
-    # One reader, two callers: the CLI runs the very text compaction_lease_left runs.
-    done = _lib(LIB_DIR, 'printf "%s" "$_COMPACTION_LEASE_PY"')
-    assert done.returncode == 0 and done.stdout == transport._COMPACTION_LEASE_PY
+    shim, log = _python_witness(tmp_path)
+    _lib(LIB_DIR, 'compaction_lease_left tf mgr', PATH=f"{shim}:{os.environ['PATH']}", CLAUDLOBBY_ROOT=tmp_path)
+    script = Path(transport.__file__).with_name("standalone") / "compaction_lease.py"
+    args = next(line for line in log.read_text().splitlines() if "/standalone/compaction_lease.py" in line)
+    assert Path(args.removeprefix("-I -S ").removesuffix(f" {SLOT} tf mgr")).samefile(script)
 
 
 def test_a_release_without_the_slot_starts_no_process_for_a_send(tmp_path, destination):
@@ -412,9 +415,8 @@ def test_compaction_lease_reads_nothing_from_a_runner_that_fails(tmp_path, desti
     assert transport.compaction_lease(_package(native), destination, runner=answers) is None
 
     def asks(command, **kwargs):
-        # No shell and no native helper: the reader text, run with the data root.
-        assert command[1:5] == ["-I", "-S", "-c", transport._COMPACTION_LEASE_PY]
-        assert command[5:] == [str(native / "compaction-slot.py"), "tf", "mgr"]
+        reader = Path(transport.__file__).with_name("standalone") / "compaction_lease.py"
+        assert command[1:] == ["-I", "-S", str(reader), str(native / "compaction-slot.py"), "tf", "mgr"]
         assert kwargs["env"]["CLAUDLOBBY_ROOT"] == str(destination.root)
         return subprocess.CompletedProcess(command, 0, b"held 30.0\n", b"")
     assert transport.compaction_lease(_package(native), destination, runner=asks) == 30.0

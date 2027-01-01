@@ -276,7 +276,7 @@ _turn_waits_on() {
     local _pid
     [ -e "$_current_bot_dir/data/.turn-open" ] || return 1
     _pid=$(trap - ERR; bot_tmux "$_bot_socket" list-panes -t "=${session_name}:" -F '#{pane_pid}' 2>/dev/null) || return 1
-    svc_background_command "$_pid" || return 1
+    python3 -I -S "$LIB_DIR/../standalone/pane_process.py" "$_pid" || return 1
 }
 
 # _clear_current_bot <suffix>

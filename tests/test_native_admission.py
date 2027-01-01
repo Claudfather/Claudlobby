@@ -44,7 +44,7 @@ def test_guard_is_only_at_native_start_and_watchdog_boundary():
         source = (ROOT / "claudlobby/_runtime_scripts" / name).read_text()
         assert source.index('load_bot_conf "$BOT_DIR"') < source.index(f"native_admission {operation}")
         assert source.index(f"native_admission {operation}") < source.index('install_error_trap "$BOT_DIR"')
-    for name in ("lib-common.sh", "spin-down-bot.sh", "pre-stop-handoff.sh"):
+    for name in ("lib-common.sh", "spin-down-bot.sh"):
         assert "runtime-admission.sh" not in (ROOT / "claudlobby/_runtime_scripts" / name).read_text()
 
 

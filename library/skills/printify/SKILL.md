@@ -32,7 +32,7 @@ Uses the Printify env contract that the `printify` connector declares, exported 
 - `PRINTIFY_API_KEY` — Printify Personal Access Token / API key (JWT). Also honors `PRINTIFY_API_TOKEN`.
 - `PRINTIFY_SHOP_ID` — Printify shop id (e.g. `1234567`).
 
-`create` and `migrate` require `jq` (JSON build/parse). `publish` does not (its body is a literal), and the read doors keep their no-jq fallback.
+`orders`, `create` and `migrate` require `jq`. The helper checks for it before fetching orders.
 
 ## The tool
 
@@ -63,6 +63,10 @@ Run the co-located helper from your bot directory, where every session starts. `
 | `publish` | push a DRAFT to Shopify | `--product <id> --yes` | **EXPLICIT + human-gated**: refuses without `--yes`. `create`/`migrate` never call it. opt: `--dry-run`. |
 
 Always run `--dry-run` first: `create`/`migrate` print the exact request body (and, for migrate, the coverage delta) **without sending**. The script surfaces the **real HTTP error** on failure (401/404/422/…) and never fabricates data.
+
+## Briefing orders
+
+Follow the briefing skill's local `help` check before requesting orders. If the installed helper cannot confirm safe summaries, skip the read and mark Printify unavailable. A full page means coverage may be incomplete. Never paginate or fetch individual orders for a briefing.
 
 ## Permissions
 
@@ -106,7 +110,7 @@ Order objects contain real customer PII (`address_to`: name, email, phone, addre
 1. **Use this skill for every Printify read and write.** Direct REST returns clean JSON and controls the full product model. The skill does not generate images: make the PNG elsewhere and hand it to `create --png`.
 2. **Never fabricate** — if the script errors (401/404/422/network), report the real error; do not invent shop/product/order/ids.
 3. **Redact PII** from any order output before sharing.
-4. **Order-list caps at 10** per page (a Printify constraint); paginate with `raw "shops/<shop_id>/orders.json?limit=10&page=N"`, the shop id written out (from `status`).
+4. **Order lists are capped at 10 per page.** Outside briefings, an authorized raw read can paginate with `raw "shops/<shop_id>/orders.json?limit=10&page=N"`, the shop id written out (from `status`).
 5. **Writes are draft-first.** `create`/`migrate` leave a DRAFT and print the edit URL — report that URL + the mockup image(s) and stop. **Publishing is a distinct, human-approved step** (`publish --product <id> --yes`); never publish without an explicit human go. Always `--dry-run` before a live write.
 6. **`migrate` is a reporter at a coverage cliff.** Surface the retained/dropped delta and let a human make the merchandising call; never auto-decide a coverage drop and never retire the source product.
 

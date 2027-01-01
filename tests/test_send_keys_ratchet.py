@@ -6,7 +6,7 @@ its landing, the held-delivery repair's Enter (#2105) and bot interrupt's Escape
 and nothing failed (vera's #2040 review: no test scans for a bare send-keys).
 
 So every non-comment line that runs ``send-keys`` in the runtime scripts, and in
-the shell the package embeds, must sit in a function named below, each of which
+the Python package and its embedded shell, must sit in a function named below, each of which
 runs with the recipient's lock held. A new one anywhere else fails here until it
 goes through ``pane_send_key`` or ``pane_send_verified``.
 """
@@ -21,34 +21,32 @@ SOURCES = sorted([*(REPO / "claudlobby/_runtime_scripts").glob("*.sh"),
                   *(REPO / "claudlobby/_runtime_scripts").glob("*.py"),
                   *(REPO / "claudlobby").rglob("*.py")])
 
-# (file, shell function) -> why its keystrokes are under the lock.
+# (file, enclosing function) -> why its keystrokes are under the lock.
 LOCKED = {
-    ("lib-common.sh", "_pane_send_payload"): "typed only from the locked send body",
-    ("lib-common.sh", "_pane_send_verified_locked"): "the send body, run under pane_send_verified's lock",
-    ("lib-common.sh", "_pane_leave_mode"): "called only from the locked send body and the repair look",
-    ("lib-common.sh", "pane_send_key"): "takes the lock itself",
-    ("message_transport.py", "_repair_look_and_press"): "run under the repair script's lock",
-    ("keepalive.sh", "_held_press_locked"): "run only under held_press_tick's _pane_with_send_lock",
+    ("pane_send.py", "_control"): "interrupt takes the recipient lock before sending Escape",
+    ("pane_send.py", "_submit_locked"): "the CLI and scripted callers both hold the recipient lock",
+    ("pane_send.py", "_finish_locked"): "Enter under the original CLI or scripted sender lock",
+    ("pane_send.py", "_leave_mode"): "cancel only under the sender or repair lock",
+    ("pane_send.py", "_key_locked"): "pane_send_key and held_press_tick both take the recipient lock",
+    ("pane_send.py", "_repair_locked"): "run under the same lock as the original send",
 }
 
 _FUNC = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*\(\)\s*[{(]?\s*$")
-_END = re.compile(r"^[})]\s*$")
+_PY_FUNC = re.compile(r"^def ([A-Za-z_][A-Za-z0-9_]*)\(")
 
 
 def _sends(text: str):
-    """(shell function or None, line number) for each line that runs send-keys.
+    """(enclosing function or None, line number) for each line that runs send-keys.
 
-    A shell function opens on a column-0 ``name() {`` or ``name() (`` line and
-    ends at a column-0 ``}`` or ``)``, as every function in these files does."""
+    Both the shell and Python helpers here have indented bodies. A line
+    starting in column zero ends the preceding function."""
     func = None
     for number, line in enumerate(text.splitlines(), 1):
-        opened = _FUNC.match(line)
-        if opened:
-            func = opened.group(1)
-        elif "send-keys" in line and not line.lstrip().startswith("#"):
+        if line and not line[0].isspace() and not line.startswith("#"):
+            opened = _FUNC.match(line) or _PY_FUNC.match(line)
+            func = opened.group(1) if opened else None
+        if "send-keys" in line and not line.lstrip().startswith("#"):
             yield func, number
-        if _END.match(line):
-            func = None
 
 
 def test_every_send_keys_runs_under_the_send_lock():
@@ -64,8 +62,9 @@ def test_the_scan_finds_a_planted_bare_send():
     planted = ("helper() {\n    bot_tmux s send-keys -t x Enter\n}\n"
                "bot_tmux s send-keys -t x Escape\n"
                "# bot_tmux s send-keys in a comment\n"
-               "boxed() (\n    tmux send-keys -t x C-c\n)\n")
-    assert list(_sends(planted)) == [("helper", 2), (None, 4), ("boxed", 7)]
+               "boxed() (\n    tmux send-keys -t x C-c\n)\n"
+               "def send():\n    run('send-keys')\nrun('send-keys')\n")
+    assert list(_sends(planted)) == [("helper", 2), (None, 4), ("boxed", 7), ("send", 10), (None, 11)]
 
 
 def test_every_listed_function_still_sends_keys():
