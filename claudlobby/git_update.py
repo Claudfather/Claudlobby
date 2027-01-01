@@ -1287,6 +1287,47 @@ def healthy_done(record):
             and record.get("stage_error") is None and not _notice_incomplete(record))
 
 
+def lead_unit(record, team, manager):
+    """The unit of the bot `manager` of team `team`, once this update has started it and seen it ready itself; else None.
+
+    That is what its row says when its restore is done with no error, it answered the readiness mark that this update
+    set right before its start, and nothing on the row says otherwise: no outcome of another kind (somebody else
+    started it since, it was left out, it stays paused or stopped) and no stop that was asked for. None too when the
+    record has not exactly one such bot. Reads only the record it is given."""
+    rows = record.get("consumers") if isinstance(record, dict) else None
+    if not isinstance(rows, dict) or not isinstance(manager, str) or not manager:
+        return None
+    found = []
+    for key, item in rows.items():
+        intent = item.get("intent") if isinstance(item, dict) else None
+        declaration = intent.get("declaration") if isinstance(intent, dict) else None
+        if (isinstance(declaration, dict) and intent.get("bot_binding")
+                and (declaration.get("fleet"), declaration.get("bot")) == (team, manager)):
+            found.append((key, item))
+    if len(found) != 1:
+        return None
+    key, item = found[0]
+    fence = item.get("readiness")
+    proven = (item.get("restore") == "done" and "restore_error" not in item and not item.get("outcome")
+              and not item.get("stop_asked") and item["intent"].get("disposition") == "running"
+              and isinstance(fence, dict) and bool(fence.get("token")))
+    return key if proven else None
+
+
+def lead_proven(record, team, manager):
+    """Whether this update has brought the lead of a team up, by the record's own rows, while other units may still be
+    on their way: the configuration is committed and out of maintenance, the update restores or is done, no stage
+    failed, no unit failed to come back, and the lead's own row says that this update started it and saw it ready
+    (`lead_unit`). Weaker than `healthy_done`, and only the early pass of a team start's finish goes by it
+    (`host_owner_setup._team_finished`). The record's `lead_ready` is a cue for whoever waits, never this proof."""
+    rows = record.get("consumers") if isinstance(record, dict) else None
+    return (isinstance(rows, dict) and record.get("phase") in ("restore", "done")
+            and record.get("maintenance") is False and record.get("config_committed") is True
+            and record.get("stage_error") is None and not record.get("health_errors")
+            and all(isinstance(item, dict) and "restore_error" not in item for item in rows.values())
+            and lead_unit(record, team, manager) is not None)
+
+
 def _legacy_notice_failed(record):
     """An ordinary completed job can retry just its recorded final effect by request ID."""
     return (healthy_done(record) and not record.get("update_intent") and bool(record.get("job_dispatch"))

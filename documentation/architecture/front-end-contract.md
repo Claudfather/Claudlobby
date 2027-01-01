@@ -300,11 +300,24 @@ that doesn't exist, 405 for anything but a POST, 409 as told below, and 503 `una
 say, or already does 8 of these.
 
 **Permission:** the start of a new team allows messages. `context` goes through three answers on the way: 503
-`unavailable` while the bots are being made, 403 `denied` until messages are allowed, then 200. The 200 can come
-while `team.start.state` in `setup/state` still reads `launching`, so `context` decides whether a person can write, and
+`unavailable` while the bots are being made, 403 `denied` until messages are allowed, then 200. The 200 usually comes
+while `team.start.state` in `setup/state` still reads `launching`: the computer allows messages as soon as the team's
+lead is up, while the other bots still start. So `context` decides whether a person can write, and
 `team.start.state` only words a refusal: `launching` means wait, and `goal_unsent` or `unfinished` means one more
 team run, with no goal. With `running`, a 403 is a real no. The 409 `messages_pending` comes only from `context`,
 while an older guided setup's launch is finishing.
+
+- **While it reads `launching`, offer only the lead, or a bot that `presence` shows up.** Neither the 200 nor
+  `running` says that a bot is up: `presence` does, bot by bot. A message to a bot that has not started yet is
+  saved and not sent. It answers `recorded` and stays so (`recorded-and-the-send-failed` in `actions/message`),
+  nothing holds it back for later, and the same `request_id` sends nothing again: writing once more takes a new
+  press, with a new id, when the bot is up.
+- **In the first seconds a message to the lead can answer `recorded` too,** because the lead is still in its own
+  first turn and takes the message after it. Say "saved, not confirmed", as for any `recorded`. A second press
+  under a new id can then arrive as well.
+- **`failed` can come with messages allowed or not.** With a 200, a bot did not come up, or the start was cut off,
+  after the lead was let in: show the failure and its `bots`, and leave the message box open. With a 403, the
+  lead never came up, or the start failed before it was let in. `context` says which of the two it is.
 
 Nudges and feedback are allowed only in the computer's terminal, with `claudlobby host owner allow-actions`. Answers are allowed
 there, too: `claudlobby host owner connect` asks for them together with messages, and later for teams that have only messages.
@@ -492,7 +505,10 @@ them again, and the list stays as it is until then. An empty list doesn't mean t
 is: the start stopped before it could tell, or something other than a bot is down. `line` says what is known.
 
 **After a yes, watch `state`.** `team.start.state` goes from `launching` to `running`: the computer allows messages
-and sends the goal, if there is one, by itself. `running` only says that this is over. `team.start.goal.state` says
+and sends the goal, if there is one, by itself. It allows messages as soon as the team's lead is up, which is usually
+while the state still reads `launching` and the other bots start, and sends the goal once every bot is up. So ask
+`context` from the yes on, and open the message box on its 200 (Permission, under [Actions](#actions), says whom to
+offer then). `running` only says that this is over. `team.start.goal.state` says
 what became of the goal, `team.start.live` whether any bot is up, `team.start.down` which bots were found down, and
 the message `context` whether a person can write. `goal_unsent`, or `unfinished` when there was no goal, means that
 the bots were started and nobody is finishing the start. Offer one more team run then, **with no `goal`**: its card sends the goal the computer kept, and
@@ -865,6 +881,11 @@ and every code the choices can be refused with.
   added later says `plan_changed` for the same thing.) On the computer it stays open for as long as the run may
   last, 30 minutes; the website's page has to leave it open that long too.
 - **The mission is not a message.** Nothing is sent for the person. The lead greets them and asks what to do first.
+- **The person can write before every bot is up.** `context` can answer 200 while `team.start.state` still reads
+  `launching`: the computer allows messages as soon as the lead is up, and the lead's greeting can arrive then. While
+  it reads `launching`, write only to the lead, or to a bot that `presence` shows up. `failed` can come with messages
+  allowed (a bot did not come up after the lead was let in) or not (the lead never came up). The Permission paragraph
+  under [Actions](#actions) has the rest.
 - **Asked twice:** a `team_id` whose start still stands ends as `already_started`, before the choices are looked at. So the same
   id with other choices says it too, and nothing is written. It has the `team` and where its `start` is: `launching`,
   `running` or `unfinished`. With a new `team_id`, another first team answers `busy` while it launches, `team_exists` once it

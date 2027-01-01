@@ -24,6 +24,10 @@ the card said so (``answers``), and the goal sent once to its lead. A start with
 workspace's Start team) sends nothing on the person's behalf: its team file has no mission, and its
 lead's first prompt has it greet the person and ask what to work on (``commands/setup.py``
 ``TEAM_KICKOFF``), once the finish has let them message each other.
+The finish may do that in a pass of its own before the start is done: once the start's update has
+brought the team's lead up, the computer's waiter runs an early pass that only allows
+(``host_owner_setup._team_finished`` with ``early``). The finish itself follows when the update is done,
+and sends the goal. So a start can read ``launching``, and later ``failed``, with messages allowed.
 ``team_state`` is the parts read's ``team.start``; ``team_added`` is ``start_state``'s marker. Both
 tables live in the owner's access database, created by the first write.
 """
