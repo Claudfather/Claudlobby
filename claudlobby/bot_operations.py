@@ -2148,10 +2148,11 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                     raise BotLifecycleError(str(exc), unavailable=True,
                                             effect_attempted=stop_first) from exc
             # Why this start happens, for the unit's start-bot.sh: the rolling or
-            # weekly restart's cause, else operator. The enroll verb notes it
-            # just before the call that starts the unit, and drops it if that
-            # call fails, so a refusal above leaves no note.
-            cause = os.environ.get("CLAUDLOBBY_START_CAUSE") or "operator"
+            # weekly restart's cause, else self where the bot restarts itself,
+            # else operator. The enroll verb notes it just before the call that
+            # starts the unit, and drops it if that call fails, so a refusal
+            # above leaves no note.
+            cause = os.environ.get("CLAUDLOBBY_START_CAUSE") or ("self" if _self_child else "operator")
             stopped = read_stop(spec.bot_dir)
 
             def restarted(ready):  # a bot's own restart gets here in the child that outlives the session

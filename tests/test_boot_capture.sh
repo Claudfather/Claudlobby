@@ -269,6 +269,62 @@ echo "== 9. a host-scoped sweep carries no fleet identity of its own =="
 # bot session, an ambient fleet would stamp every row on every fleet with it.
 assert_eq "the row keeps the bot own fleet" "testfleet" "$(awk -F'\t' '$1=="alpha"{print $2}' "$D1/observed.tsv")"
 
+echo "== 10. what the events carry =="
+# The recorder and all it sources are the shipped files; only the plane's door
+# beside them is a stand-in, which writes each event as one line.
+LIBX="$TMP/lib"; mkdir -p "$LIBX"
+cp "$SCRIPT_DIR/../claudlobby/_runtime_scripts/"*.sh "$LIBX/"
+cat > "$LIBX/plane-emit.sh" <<'EOF'
+#!/bin/bash
+cat > "$PLANE_CAPTURE.batch"
+bash "$PLANE_CAPTURE_BATCH" "$PLANE_CAPTURE.batch"
+EOF
+chmod +x "$LIBX/plane-emit.sh"
+EVENTS="$TMP/events.jsonl"; : > "$EVENTS"
+tick_seen() {    # tick_seen <root> <boot_epoch>: a tick whose events can be read
+    CLAUDLOBBY_ROOT="$1" CLAUDLOBBY_BOOT_EPOCH="$2" BOOT_CAPTURE_BOUND_S=600 \
+        PLANE_EMIT_DISABLED=0 PLANE_CAPTURE="$EVENTS" \
+        PLANE_CAPTURE_BATCH="$SCRIPT_DIR/plane_capture_cli.sh" \
+        TMUX_TMPDIR="$TMUX_TMPDIR" bash "$LIBX/boot-capture.sh" 2>&1
+}
+events() {       # events <type> <boot_epoch> <field, or "keys">: "<bot> <value>" per event
+    EVENTS="$EVENTS" python3 - "$@" <<'PY'
+import json, os, sys
+kind, boot, field = sys.argv[1:]
+for line in open(os.environ["EVENTS"]):
+    row = json.loads(line)
+    if row.get("type") == kind and row["data"].get("boot_epoch") == int(boot):
+        print(row["bot"], ",".join(sorted(row["data"])) if field == "keys" else row["data"].get(field))
+PY
+}
+FACTS="boot_epoch,close_reason,fleet,inject_boot_epoch,inject_dur_s,inject_epoch,inject_kind,inject_state"
+FACTS="$FACTS,journal_started,rung_s,session_created,spawn_mtime,spawn_read_at"
+SUMMARY="bad_manifests,boot_epoch,bound_s,close_reason,declared,ladder_derived,ladder_end_s,observed,unaccounted"
+R10="$TMP/r10"; mkroot "$R10" one:3 two:6
+B10=$(( $(date +%s) - 100 )); session_up "$R10" one; session_up "$R10" two
+tick_seen "$R10" "$B10" > /dev/null
+D10="$(statedir "$R10" "$B10")"
+assert_eq "each declared bot has one event, with the recorder's own facts" \
+    "$(printf 'one %s\ntwo %s' "$FACTS" "$FACTS")" "$(events boot_capture "$B10" keys)"
+assert_eq "the boot has one summary" "host $SUMMARY" "$(events boot_capture_summary "$B10" keys)"
+assert_eq "which names no bot as missing" "host -" "$(events boot_capture_summary "$B10" unaccounted)"
+assert_eq "a bot's event has the start of its session" \
+    "one $(awk -F'\t' '$1=="one"{print $3}' "$D10/observed.tsv")" \
+    "$(events boot_capture "$B10" session_created | head -1)"
+
+echo "== 11. a boot that closed under an older version is still sent =="
+# That version kept three more files in the boot's folder.
+rm -f "$D10/emitted"; : > "$EVENTS"
+printf 'one\ttestfleet\tSELF-STARTED\t-\t-\t-\t-\tunaided\n' > "$D10/rows"
+echo 6 > "$D10/snapshot.rc"; echo "a printed page" > "$D10/snapshot.txt"
+B11=$(( B10 + 1 ))
+tick_seen "$R10" "$B11" > /dev/null
+assert_eq "its bots have their events" "$(printf 'one %s\ntwo %s' "$FACTS" "$FACTS")" \
+    "$(events boot_capture "$B10" keys)"
+assert_eq "and it has its summary" "host $SUMMARY" "$(events boot_capture_summary "$B10" keys)"
+assert_eq "it counts as sent" "yes" "$([ -f "$D10/emitted" ] && echo yes || echo no)"
+assert_eq "the boot of this tick has its own" "host 2" "$(events boot_capture_summary "$B11" observed)"
+
 echo
 echo "---- $PASS/$TOTAL passed, $FAIL failed ----"
 [ "$FAIL" -eq 0 ]

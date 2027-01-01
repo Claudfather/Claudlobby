@@ -25,8 +25,8 @@ from .task_state import TASK_EMITTER, Task, TaskEvent
 DEFAULT_TOLERANCE_S = 120
 
 # Clocks are not perfectly aligned and this host has an RTC-less stale-clock
-# window at boot (see selfstart-snapshot.sh). A small backward allowance keeps a
-# genuine pair from being missed because the report was stamped a second early.
+# window at boot. A small backward allowance keeps a genuine pair from being
+# missed because the report was stamped a second early.
 DEFAULT_BACKWARD_S = 10
 
 # Structured pr_url is an explicit repository claim. A full URL to a different
