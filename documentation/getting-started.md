@@ -30,18 +30,19 @@ Obtain a trusted source checkout or source export containing the Python package.
 
 Claudlobby's own repository is `https://github.com/Claudfather/Claudlobby.git`, and a clone of it is such a checkout. The ref decides which version you get and how later ones come:
 
-- **`main`** is the newest version. It may still wait for some of its tests. Later, [`update`](fleet-update-lifecycle.md#managed-git-delivery) takes each newer version that has passed every test.
-- **A full commit** is exactly that version. The newest one that has passed every test is in the file [`version` on the branch `tested`](https://github.com/Claudfather/Claudlobby/blob/tested/version). You name the first later version yourself, with `host update apply FULL_COMMIT`. From then on `update` works as with `main`.
-- **A release tag**, such as `0.1.4`, is exactly that version too, but `update` never goes on from there: you name each later version yourself.
+- **The newest version that passed every test** is what the commands below take. Its full commit is in the file [`version` on the branch `tested`](https://github.com/Claudfather/Claudlobby/blob/tested/version). Later, [`update`](fleet-update-lifecycle.md#a-fixed-commit) goes on to each newer version that has passed them too.
+- **`main`** is the newest version. It may still wait for some of its tests. `update` works the same from there.
+- **A release tag**, such as `0.1.4`, is exactly that version, but `update` never goes on from there: you name each later version yourself.
 
-Set the folders to your own absolute paths. `REMOTE` and `REF` name the newest version of Claudlobby's own repository; change them if you trust another source or want another version. `INSTALL` and `DATA` must not overlap each other or the independent host interpreter. The bootstrap command runs from `TRUSTED_SOURCE`; do not add `-I` to that module invocation because isolation hides the source module.
+Set the folders to your own absolute paths. `REMOTE` and `REF` name the tested version of Claudlobby's own repository; change them if you trust another source or want another version. `git checkout` puts the clone on that version too, so use one without work of your own in it, and run `git fetch origin` in it first if it isn't new. Keep the commit that is printed: a retry needs the same one, and the file can name a newer one by then. If none is printed, stop there. `INSTALL` and `DATA` must not overlap each other or the independent host interpreter. The bootstrap command runs from `TRUSTED_SOURCE`; do not add `-I` to that module invocation because isolation hides the source module.
 
 ```bash
 TRUSTED_SOURCE="/absolute/trusted/claudlobby-source"
 INSTALL="/absolute/new/claudlobby-installation"
 DATA="/absolute/new/claudlobby-data"
 REMOTE="https://github.com/Claudfather/Claudlobby.git"
-REF="main"
+REF=$(git -C "$TRUSTED_SOURCE" show origin/tested:version)
+git -C "$TRUSTED_SOURCE" checkout --quiet --detach "$REF" && echo "$REF"
 (cd "$TRUSTED_SOURCE" && "$PYTHON" -B -m claudlobby.bootstrap \
   --installation "$INSTALL" --root "$DATA" \
   --remote "$REMOTE" --ref "$REF" --interpreter "$PYTHON" --json)
