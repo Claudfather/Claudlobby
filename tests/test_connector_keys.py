@@ -999,13 +999,16 @@ def test_a_key_every_bot_has_for_itself_is_not_tested_and_that_is_why(crew, set_
     assert status == 0 and "no bot reads it from here" in shown and "nothing checks" not in shown and fake.seen == []
 
 
-def test_an_unsupported_line_does_not_hide_the_key_below_it(crew, set_key):
+@pytest.mark.parametrize("wider", ["lin-made-up-host-key", ""])
+def test_an_unsupported_line_does_not_hide_the_key_below_it(crew, set_key, wider):
     crew.level.write_text(f"# one\nOTHER=<your-token>\n{key_line(KEY, OLD_KEY)}\n")
-    for wider in ("lin-made-up-host-key", ""):
-        (crew.home / ".env").write_text(key_line(KEY, wider) + "\n")
-        status, out, shown = set_key(NEW_KEY, "yes", "")
-        assert status == 0 and "your-token" not in out + shown
-        assert env_files.read(crew.level)[KEY] == NEW_KEY
+    (crew.home / ".env").write_text(key_line(KEY, wider) + "\n")
+    status, out, shown = set_key(NEW_KEY, "yes", "yes")
+    assert status == 0 and "your-token" not in out + shown, out
+    assert env_files.read(crew.level)[KEY] == NEW_KEY
+
+
+def test_the_keys_own_placeholder_is_replaced(crew, set_key):
     # Its own line is the one replaced.
     crew.level.write_text(f"{KEY}=<your-token>\n")
     assert set_key(NEW_KEY, "yes", "")[0] == 0 and read(crew.level) == {KEY: NEW_KEY}
@@ -1024,6 +1027,11 @@ def test_an_unsupported_line_does_not_hide_the_key_below_it(crew, set_key):
 def test_saving_a_key_leaves_the_surrounding_lines_alone(crew, set_key, above, below):
     (crew.home / ".env").write_text(key_line(KEY, "lin-made-up-host-key") + "\n")
     crew.level.write_text(f"{above}{key_line(KEY, OLD_KEY)}\n{below}")
+    if above == ": <<END\n":
+        # The writer must not edit a line inside an unfinished here-document.
+        before = crew.level.read_bytes()
+        assert set_key()[0] == 4 and crew.level.read_bytes() == before
+        return
     assert set_key(NEW_KEY, "yes", "yes")[0] == 0
     assert crew.level.read_text() == f"{above}{key_line(KEY, NEW_KEY)}\n{below}"
     assert env_files.read(crew.level)[KEY] == NEW_KEY
