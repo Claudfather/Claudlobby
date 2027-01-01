@@ -260,7 +260,7 @@ def deliver_held(root: Path, package, consumed=None, checkpoint=None, *, resolve
     from .message_operations import send_message
     from .message_payload import MessageBody
     from .request_queries import read_request
-    from .request_receipts import ReceiptBusy
+    from .request_receipts import ReceiptBusy, locked_request
 
     send = send_message if send is None else send
     report: dict[str, dict[str, list[str]]] = {}
@@ -273,30 +273,34 @@ def deliver_held(root: Path, package, consumed=None, checkpoint=None, *, resolve
             continue
         delivered = False
         try:
-            receipt = read_request(Path(root), item["fleet_uid"], item["request_id"])
-            if receipt.message_id != item["message_id"] or receipt.route is None or not receipt.transmissions:
-                raise ValueError("held message differs from its request")
-            # Older updaters did not retain the attempt ID. Only their original
-            # attempt is safe to retry, never an intervening retry of that request.
-            attempt = item.get("transmission_event_id", receipt.transmissions[0].transmission_event_id)
-            if not isinstance(attempt, str) or not attempt:
-                raise ValueError("held message has no original attempt")
-            if receipt.transmissions[-1].transmission_event_id != attempt:
-                delivered = _confirmed_retry(receipt, attempt)
-            else:
-                route = route_again(root, package, item, resolve=resolve, receipt=receipt)
-                tiers, _ = _alert_tiers(route)
-                result = send(route, package, MessageBody.from_input(item["body"]),
-                              request_id=item["request_id"], kind=item["kind"],
-                              parent_message_id=item.get("parent_message_id"),
-                              retry_uncertain=True, require_durable_request=True, _held_attempt=(attempt, path, item),
-                              trusted_tiers=tiers)
-                delivered = result.delivery == "submitted"
-                if delivered and not result.request_persisted:
-                    # A submission without a retained observation is unconfirmed,
-                    # whether or not this updater is interrupted before its next save.
-                    receipt = read_request(Path(root), item["fleet_uid"], item["request_id"])
+            # Classify a previous retry and reserve a new attempt under one lock.
+            # An explicit retry may still be recording its transport outcome.
+            with locked_request(root, item["fleet_uid"], item["request_id"]) as store:
+                receipt = read_request(Path(root), item["fleet_uid"], item["request_id"])
+                if receipt.message_id != item["message_id"] or receipt.route is None or not receipt.transmissions:
+                    raise ValueError("held message differs from its request")
+                # Older updaters did not retain the attempt ID. Only their original
+                # attempt is safe to retry, never an intervening retry of that request.
+                attempt = item.get("transmission_event_id", receipt.transmissions[0].transmission_event_id)
+                if not isinstance(attempt, str) or not attempt:
+                    raise ValueError("held message has no original attempt")
+                if receipt.transmissions[-1].transmission_event_id != attempt:
                     delivered = _confirmed_retry(receipt, attempt)
+                else:
+                    route = route_again(root, package, item, resolve=resolve, receipt=receipt)
+                    tiers, _ = _alert_tiers(route)
+                    result = send(route, package, MessageBody.from_input(item["body"]),
+                                  request_id=item["request_id"], kind=item["kind"],
+                                  parent_message_id=item.get("parent_message_id"),
+                                  retry_uncertain=True, require_durable_request=True,
+                                  _held_attempt=(attempt, path, item, store),
+                                  trusted_tiers=tiers)
+                    delivered = result.delivery == "submitted"
+                    if delivered and not result.request_persisted:
+                        # A submission without a retained observation is unconfirmed,
+                        # whether or not this updater is interrupted before its next save.
+                        receipt = read_request(Path(root), item["fleet_uid"], item["request_id"])
+                        delivered = _confirmed_retry(receipt, attempt)
         except ReceiptBusy as exc:
             # The sender may still be committing or withdrawing this hold.
             raise UpdateError("held message request is busy, continue the same update") from exc

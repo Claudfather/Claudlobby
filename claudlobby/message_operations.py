@@ -8,7 +8,7 @@ an idle, held box is waiting for (#2105); it never sends the payload again.
 
 from __future__ import annotations
 
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from functools import partial
@@ -475,7 +475,7 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
                  notify: Callable = notify_recording_degraded,
                  clear: Callable = clear_recording_degraded,
                  _report: ReportPayload | None = None,
-                 _held_attempt: tuple[str, Path, dict] | None = None,
+                 _held_attempt: tuple[str, Path, dict, RequestStore] | None = None,
                  provenance: dict | None = None,
                  emitter: str = MESSAGE_EMITTER) -> MessageSendResult:
     """Send once under caller-held runtime admission; inspect or explicitly retry later.
@@ -578,7 +578,7 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
             # Under this same request lock, consume only the absence that created the hold.
             # A later reservation is conclusive even if its outcome was never saved.
             # The sender may have withdrawn a provisional copy while we waited for this lock.
-            attempt, path, held = _held_attempt
+            attempt, path, held, _ = _held_attempt
             if path.is_symlink() or json.loads(path.read_text(encoding="utf-8")) != held:
                 raise ReceiptConflict("held message changed before reservation")
             prior = existing.message_attempts[-1] if existing and existing.message_attempts else None
@@ -771,7 +771,16 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
     # Distinguish unavailable request persistence from an existing receipt.
     # A failed read after lock acquisition never becomes a fresh send.
     try:
-        lock = locked_request(root, route.selected_fleet_uid, request_id)
+        if _held_attempt is None:
+            lock = locked_request(root, route.selected_fleet_uid, request_id)
+        else:
+            # The drain already holds this request while deciding whether to send.
+            held_store = _held_attempt[3]
+            directory = root.resolve(strict=True) / "state/requests" / route.selected_fleet_uid
+            if held_store.path != directory / (request_id + ".json"):
+                raise ReceiptConflict("held request lock differs from the selected request")
+            held_store.assert_locked()
+            lock = nullcontext(held_store)
         store = lock.__enter__()
     except OSError as exc:
         if require_durable_request:
