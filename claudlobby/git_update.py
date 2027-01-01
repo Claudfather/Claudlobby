@@ -2957,6 +2957,54 @@ def _previous_quiet(directory, package):
     return module, PreviousQuietAdapter()
 
 
+class _NewUnitsLook:
+    """The retained adapter for the new units of one quiet check: it reads the catalog once, and all their states at once.
+
+    Each unit is still proven absent by the retained ``assert_native_absent``, which asks this look in place of the
+    adapter. The states come from the retained adapter's own read of many units (``observe_units``: one answer for each
+    unit asked for, None where the unit needs a read of its own). A unit without such an answer is asked for by itself,
+    as before: when that read fails, answers for another number of units, or has None for the unit. Written out here,
+    not imported: the application has the same look (``update_services.quiet_look``), and this check runs without the
+    application.
+    """
+
+    def __init__(self, adapter, asks, refused):
+        self._adapter, self._list, self.seen = adapter, None, {}
+        try:
+            answers = adapter.observe_units(asks)
+        except (OSError, refused, subprocess.SubprocessError):
+            return
+        if len(answers) == len(asks):
+            self.seen = {ask: answer for ask, answer in zip(asks, answers) if answer is not None}
+
+    def __getattr__(self, name):
+        return getattr(self._adapter, name)
+
+    def catalog(self, *names):
+        if names:
+            return self._adapter.catalog(*names)
+        if self._list is None:
+            self._list = self._adapter.catalog()
+        return self._list
+
+    def unit_state(self, file, target):
+        state = self.seen.pop(("state", str(file), target), None)
+        return state if state is not None else self._adapter.unit_state(file, target)
+
+
+def _new_units_look(adapter, consumers, refused):
+    """``adapter`` for the new units among ``consumers``: one look (``_NewUnitsLook``) when the retained adapter can read
+    many units at once and two or more of them have a state to read. That is on Linux, for every new unit but a
+    template. A Mac has no such read, and an older retained adapter has none either: there each unit is asked for by
+    itself, as before."""
+    asks = [("state", str(Path(progress["intent"]["destination"])), key) for key, progress in consumers.items()
+            if progress["intent"].get("kind") == "added" and progress["intent"].get("manager") == "Linux"
+            and "@." not in key]
+    if len(asks) < 2 or not hasattr(adapter, "observe_units"):
+        return adapter
+    return _NewUnitsLook(adapter, asks, refused)
+
+
 def _independent_quiet(store):
     """Reobserve quiet even with no usable mutable source/environment."""
     record = store.load()
@@ -2966,6 +3014,7 @@ def _independent_quiet(store):
     previous = "supervision_runtime.py" in support or "standalone/supervision_runtime.py" in support
     if previous:
         module, adapter = _previous_quiet(directory, package)
+        look = adapter
     else:
         _, inventory, _, module = _load_support(
             record, directory, package, support.get("standalone", record.get("job_support", {})))
@@ -2975,12 +3024,13 @@ def _independent_quiet(store):
             return _run_local(command, env=env, text=text)
 
         adapter = inventory.Adapter(types.SimpleNamespace(native=directory), runner=read_native, read_timeout=None)
+        look = _new_units_look(adapter, consumers, inventory.InventoryError)
     for key, progress in consumers.items():
         row = progress["intent"]
         binding = row["bot_binding"]
         socket = Path(binding[2]) / f"tmux-{os.getuid()}" / binding[1] if binding else None
         if row.get("kind") == "added":
-            evidence = module.assert_native_absent(adapter, manager=row["manager"],
+            evidence = module.assert_native_absent(look, manager=row["manager"],
                 domain=row["domain"], target=key, installed_file=Path(row["destination"]),
                 search_directories=row["search_directories"], socket_path=socket).details
         elif row.get("preserved_mask"):

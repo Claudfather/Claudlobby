@@ -1,5 +1,6 @@
 """Mechanical update recovery against real disposable Git repositories."""
 
+from contextlib import contextmanager
 from copy import deepcopy
 import json
 import os
@@ -1421,6 +1422,155 @@ def test_independent_quiet_rechecks_added_consumer_absence(update, monkeypatch, 
             assert store.load()["quiet"]["example.service"]["identity"] == record["scope"]["example.service"]
             # The bots are down here: a slow native read must not end the run (#3529). This one outlived a wait.
             assert {limit for _, limit in seen} == {1} and len(seen) > len({id(command) for command, _ in seen})
+
+
+# The independent quiet observer looks at all the new units of an update at once.
+
+_SYSTEMD_FOR_MANY = r"""#!{python} -IS
+import json, os, sys
+base, words = os.environ["MANAGER"], sys.argv[2:]
+names = [word for word in words[1:] if not word.startswith("-")]
+with open(base + "/calls", "a") as log:
+    log.write(json.dumps([words[0], *names]) + "\n")
+with open(base + "/state.json") as file:
+    state = json.load(file)
+if "--property=UnitPath" in words:
+    print(state["units"])
+elif words[0] == "show":
+    trouble = state["trouble"] if len(names) > 1 else None
+    if trouble == "fails":
+        sys.exit(1)
+    print("\n\n".join("\n".join([
+        "Id=" + ("another." if name == trouble else "") + name, "LoadState=not-found",
+        "ActiveState=" + state["active"].get(name, "inactive"), "SubState=dead", "UnitFileState=", "FragmentPath=",
+        *(["ControlGroup=", "MainPID=0", "ControlPID=0"] if name.endswith(".service") else [])])
+        for name in (names[:-1] if trouble == "short" else names)))
+"""
+NEW_UNITS = ("example.service", "example.timer", "other.service")
+#: What systemd is asked for one read of its folders and of the names of its units.
+CATALOG = [["show"], ["list-unit-files"], ["list-units"]]
+
+
+@contextmanager
+def _last_look_at_new_units(update, monkeypatch, **manager):
+    """An update that adds NEW_UNITS, at its independent quiet check, on a stand-in for systemd that answers for many
+    units at once: (its store, its record, the units' folder, what systemd was asked for). `manager`: the units that
+    systemd says are `active`, and the `trouble` of an answer for many: it fails, is one unit short, or gives the unit
+    of this name another one's."""
+    from tests.conftest import _write_exec
+    installation, _, _, commit = update
+    units, base = installation.data_root / "units", installation.data_root / "manager"
+    units.mkdir()
+    base.mkdir()
+    (base / "state.json").write_text(json.dumps({"units": str(units), "active": {}, "trouble": None, **manager}))
+    (installation.source / "claudlobby/_runtime_scripts/supervisor.sh").write_text("svc_activation_quiet() { return 99; }\n")
+    target = commit("Retained read-only absence observer")
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("MANAGER", str(base))
+    monkeypatch.setenv("PATH", str(installation.bin) + os.pathsep + os.environ["PATH"])
+    _write_exec(installation.bin / "systemctl", _SYSTEMD_FOR_MANY.replace("{python}", os.path.realpath(sys.executable)))
+    with UpdateStore(installation) as store:
+        record = prepare(store, target, consumers={name: {"intent": {
+            "kind": "added", "installed": [], "bot_binding": None, "manager": "Linux", "domain": "",
+            "destination": str(units / name), "search_directories": [str(units)]}} for name in NEW_UNITS})
+        record["phase"] = "quiesce"
+        store.save(record)
+        git_update._prepare_quiet_support(store)
+        yield store, record, units, lambda: [json.loads(line) for line in (base / "calls").read_text().splitlines()]
+
+
+def _proved_absent(record, units):
+    """What the quiet check writes down of NEW_UNITS when each one is absent, however systemd was asked."""
+    return {name: {"identity": record["scope"][name], "evidence_sha256": git_update._digest(json.dumps({
+        "manager": "Linux", "target": name, "destination": str(units / name), "absent": True,
+        "native": "not-found not-found inactive"}, sort_keys=True).encode())} for name in NEW_UNITS}
+
+
+def test_independent_quiet_proves_new_units_absent_after_one_look_at_all_of_them(update, monkeypatch):
+    """systemd is asked once for all of them, and its folders and names are read once. Before, both were asked for each
+    unit. What is written down of each unit is the same."""
+    with _last_look_at_new_units(update, monkeypatch) as (store, record, units, asked):
+        git_update._independent_quiet(store)
+        assert asked() == [["show", *NEW_UNITS], *CATALOG]
+        assert store.load()["quiet"] == _proved_absent(record, units)
+
+
+@pytest.mark.parametrize("how", ["runs", "file"])
+@pytest.mark.parametrize("name", NEW_UNITS, ids=["first", "middle", "last"])
+def test_independent_quiet_refuses_a_new_unit_that_is_there_as_it_did(update, monkeypatch, name, how):
+    manager = {"active": {name: "active"}} if how == "runs" else {}  # systemd has it and no file says so, or a file is there
+    with _last_look_at_new_units(update, monkeypatch, **manager) as (store, _record, units, asked):
+        if how == "file":
+            (units / name).write_text("foreign service")
+        refusal = "target absence is unproved" if how == "runs" else "definition already exists"
+        with pytest.raises(RuntimeError, match=f"^absence {re.escape(name)}: added native {refusal}$"):
+            git_update._independent_quiet(store)
+        assert asked() == [["show", *NEW_UNITS], *CATALOG], "the look's own answer refuses: no unit was asked for again"
+        assert store.load()["quiet"] == {}
+
+
+@pytest.mark.parametrize("trouble", ["fails", "short", NEW_UNITS[1]], ids=["fails", "another-number", "none-for-one"])
+def test_independent_quiet_asks_alone_for_each_new_unit_the_look_at_all_has_no_answer_for(update, monkeypatch, trouble):
+    with _last_look_at_new_units(update, monkeypatch, trouble=trouble) as (store, record, units, asked):
+        git_update._independent_quiet(store)
+        alone = [trouble] if trouble in NEW_UNITS else NEW_UNITS
+        assert asked() == [["show", *NEW_UNITS], *CATALOG, *(["show", name] for name in alone)]
+        assert store.load()["quiet"] == _proved_absent(record, units)
+
+
+class _Retained:
+    """A retained adapter as the quiet check uses one: what it answers for many units, and what it was asked for."""
+
+    def __init__(self, answers):
+        self.answers, self.asked = answers, []
+
+    def observe_units(self, asks):
+        self.asked.append(["many", *(target for _, _, target in asks)])
+        if isinstance(self.answers, Exception):
+            raise self.answers
+        return self.answers
+
+    def catalog(self):
+        self.asked.append(["catalog"])
+        return "the catalog"
+
+    def unit_state(self, file, target):
+        self.asked.append(["one", target])
+        return "asked alone"
+
+
+def _added(names, manager="Linux"):
+    return {name: {"intent": {"kind": "added", "manager": manager, "destination": f"/units/{name}"}} for name in names}
+
+
+@pytest.mark.parametrize("answers, alone", [
+    (("a", "b", "c"), []), (("a", None, "c"), [1]), (("a", "b"), [0, 1, 2]), (("a", "b", "c", "d"), [0, 1, 2]),
+    (OSError("no systemctl"), [0, 1, 2]), (subprocess.TimeoutExpired("systemctl", 30), [0, 1, 2]),
+    (LookupError("refused"), [0, 1, 2]),
+], ids=["all", "none-for-one", "fewer", "more", "no-command", "cut-off", "refused"])
+def test_the_look_at_new_units_asks_alone_for_each_one_without_a_verified_answer(answers, alone):
+    names = ("a.service", "b.timer", "c.service")
+    retained = _Retained(answers)
+    look = git_update._new_units_look(retained, _added(names), LookupError)
+    assert look is not retained and retained.asked == [["many", *names]]
+    states = [look.unit_state(Path("/units") / name, name) for name in names]
+    assert states == ["asked alone" if index in alone else answers[index] for index in range(3)]
+    assert look.catalog() == look.catalog() == "the catalog"
+    assert retained.asked == [["many", *names], *(["one", names[index]] for index in alone), ["catalog"]]
+    assert look.unit_state(Path("/units/a.service"), "a.service") == "asked alone", "an answer stands for one read"
+
+
+def test_the_look_at_new_units_is_for_linux_units_with_a_state_and_an_adapter_that_reads_many():
+    """A Mac has no read of many units, a template has no state, one unit gains nothing, and an adapter retained from
+    a version before the read of many has none: each unit is then asked for by itself, as before."""
+    names = ("a.service", "b.service")
+    retained = _Retained(("a", "b"))
+    for consumers in (_added(names, "Darwin"), _added(names[:1]), _added(("a.service", "job-failed@.service")),
+                      {**_added(names[:1]), "b.service": {"intent": {"installed": [], "manager": "Linux"}}}):
+        assert git_update._new_units_look(retained, consumers, LookupError) is retained
+    older = SimpleNamespace(catalog=retained.catalog, unit_state=retained.unit_state)
+    assert git_update._new_units_look(older, _added(names), LookupError) is older
+    assert retained.asked == []
 
 
 def test_runner_waits_for_previously_admitted_start_before_quiescing(update, monkeypatch):
