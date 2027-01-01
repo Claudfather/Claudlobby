@@ -11,11 +11,12 @@ import subprocess
 import pytest
 import yaml
 
-from claudlobby import context, git_update as updater, resources
+from claudlobby import context, git_update as updater
+from claudlobby.standalone import resources
 from claudlobby.__main__ import main
 from claudlobby.commands import scaffolding
 from claudlobby.git_update import read_update
-from claudlobby.installation import _update_route
+from claudlobby.standalone.installation import _update_route
 from claudlobby.paths import Paths
 from tests.package_fixtures import source_package
 from tests.prepared_computer import saved_copies_unchanged  # noqa: F401

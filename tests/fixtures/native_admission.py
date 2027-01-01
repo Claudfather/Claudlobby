@@ -9,7 +9,10 @@ from pathlib import Path
 
 
 def admit_watchdog_fixture(libdir: Path) -> Path:
-    """Replace only the caller-owned fixture guard; record each expected call."""
+    """Use the real pane helpers beside the scripts and record calls to the fixture guard."""
+    helpers = libdir.parent / "standalone"
+    if not helpers.exists():
+        helpers.symlink_to(Path(__file__).resolve().parents[2] / "claudlobby/standalone", target_is_directory=True)
     guard = libdir / "runtime-admission.sh"
     if guard.is_symlink():
         guard.unlink()

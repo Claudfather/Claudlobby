@@ -17,7 +17,7 @@ from .activation_state import ActivationError, ActivationRefusal
 from .config_plan import RenderedConfiguration
 from .operation_context import OperationContextError, _host_uid
 from .plane.ids import ID_PATTERNS
-from .resources import PackageResources, get_resources
+from .standalone.resources import PackageResources, get_resources
 
 
 def _uid(value, kind: str) -> bool:

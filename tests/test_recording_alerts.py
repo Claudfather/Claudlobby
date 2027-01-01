@@ -1,10 +1,9 @@
-"""Recording outage pages use real native debounce with private carrier stubs."""
+"""Recording outage pages use the real pane worker with private carrier stubs."""
 
 from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import os
-import shlex
 import threading
 import time
 
@@ -18,6 +17,7 @@ from claudlobby.paths import Paths
 from claudlobby.recording_alerts import (
     ChannelOutcome, clear_recording_degraded, notify_recording_degraded,
 )
+from tests.conftest import fake_tmux_input_box
 from tests.package_fixtures import source_package
 
 
@@ -26,7 +26,7 @@ AT = datetime(2026, 9, 28, 14, 0, tzinfo=timezone.utc)
 
 
 @pytest.fixture
-def private_alert(tmp_path):
+def private_alert(tmp_path, monkeypatch):
     root = tmp_path / "private-root"
     root.mkdir()
     socket_dir = tmp_path / "private-tmux"
@@ -34,24 +34,29 @@ def private_alert(tmp_path):
     native = tmp_path / "native"
     native.mkdir()
     source = source_package()
-    (native / "lib-common.sh").write_text(
-        f". {shlex.quote(str(source.native / 'lib-common.sh'))}\n"
-        "bot_tmux() {\n"
-        "  [ \"$1\" = svc.manager ] && [ \"$2\" = display-message ] &&\n"
-        "    [ \"$3\" = -p ] && [ \"$4\" = -t ] && [ \"$5\" = =manager: ] || return 2\n"
-        "  mktemp \"$CLAUDLOBBY_ROOT/fingerprint.XXXXXXXX\" >/dev/null\n"
-        "  printf '%s' '100-200'\n"
-        "}\n"
-        "bot_tmux_send() {\n"
-        "  [ \"$2\" = =manager: ] || return 2\n"
-        "  [ ! -e \"$CLAUDLOBBY_ROOT/manager-fails\" ] || { echo 'secret-token' >&2; return 1; }\n"
-        "  if [ -e \"$CLAUDLOBBY_ROOT/manager-hold\" ]; then\n"
-        "    touch \"$CLAUDLOBBY_ROOT/manager-entered\"\n"
-        "    while [ -e \"$CLAUDLOBBY_ROOT/manager-hold\" ]; do sleep 0.02; done\n"
-        "  fi\n"
-        "  printf '%s\\n' \"$3\" >> \"$CLAUDLOBBY_ROOT/manager-capture\"\n"
-        "}\n"
-    )
+    # Use the real pane worker with a private input box. The process identity
+    # probe and every keystroke must stay on the selected manager's server.
+    tmux = fake_tmux_input_box(native / "tmux", tmp_path / "input")
+    tmux.write_text(tmux.read_text().replace('case "$1" in', r'''
+[ "$1" = display-message ] && [ "$2" = -p ] && {
+    [ "$3 $4" = "-t =manager:" ] || exit 2
+    mktemp "$CLAUDLOBBY_ROOT/fingerprint.XXXXXXXX" >/dev/null
+    echo 100-200
+    exit 0
+}
+[ "$2 $3" = "-t =manager:" ] || exit 2
+if [ "$1" = send-keys ]; then
+    [ ! -e "$CLAUDLOBBY_ROOT/manager-fails" ] || { echo 'secret-token' >&2; exit 1; }
+    if [ -e "$CLAUDLOBBY_ROOT/manager-hold" ]; then
+        touch "$CLAUDLOBBY_ROOT/manager-entered"
+        while [ -e "$CLAUDLOBBY_ROOT/manager-hold" ]; do sleep 0.02; done
+    fi
+    if [ "${@: -1}" = Enter ]; then
+        printf '%s\n' "$(cat "$S")" >> "$CLAUDLOBBY_ROOT/manager-capture"
+    fi
+fi
+case "$1" in''').replace('shift 2', '{ [ "$2" = svc.manager ] || exit 2; shift 2; }'))
+    monkeypatch.setattr(alerts, "_PATH", f"{native}:{alerts._PATH}")
     (native / "tg-post.sh").write_text(
         "#!/bin/bash\n"
         "[ ! -e \"$CLAUDLOBBY_ROOT/telegram-fails\" ] || { echo 'secret-token' >&2; exit 3; }\n"

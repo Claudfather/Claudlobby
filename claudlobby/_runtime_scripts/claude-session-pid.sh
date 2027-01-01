@@ -39,45 +39,10 @@
 
 set -uo pipefail
 
-MAX_HOPS=32
 
 usage() {
     sed -n '3,40p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
-}
-
-# Walk up the ancestry and return the nearest Claude Code process.
-# Ancestors only, so this is a parent-child link and never a namespace scan.
-resolve_session_pid() {
-    local p="$1" hops=0 comm args ppid
-
-    while [ -n "$p" ] && [ "$p" != "0" ] && [ "$p" != "1" ]; do
-        hops=$((hops + 1))
-        [ "$hops" -gt "$MAX_HOPS" ] && return 1
-
-        comm=$(ps -o comm= -p "$p" 2>/dev/null) || return 1
-        [ -z "$comm" ] && return 1
-
-        # Linux reports a bare name here, macOS reports a full path.
-        case "${comm##*/}" in
-            claude) printf '%s\n' "$p"; return 0 ;;
-        esac
-
-        # Installs that exec the CLI through a runtime show up as node or
-        # similar, so fall back to the argv of THIS ANCESTOR. Still
-        # session-scoped: nothing outside the caller ancestry is ever examined.
-        args=$(ps -o args= -p "$p" 2>/dev/null)
-        case "$args" in
-            claude|claude\ *|*/claude|*/claude\ *)
-                printf '%s\n' "$p"; return 0 ;;
-        esac
-
-        ppid=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d '[:space:]')
-        [ "$ppid" = "$p" ] && return 1
-        p="$ppid"
-    done
-
-    return 1
 }
 
 mode="--pid"
@@ -101,7 +66,7 @@ if ! case "$start" in ''|*[!0-9]*) false ;; *) true ;; esac; then
     exit 2
 fi
 
-if ! session_pid=$(resolve_session_pid "$start"); then
+if ! session_pid=$(python3 -I -S "$(dirname "$0")/../standalone/supervisor_caller.py" "$start"); then
     printf 'claude-session-pid.sh: no Claude Code process in the ancestry of pid %s — ' "$start" >&2
     printf 'not reporting a process-table guess. See Claudlobby #1525.\n' >&2
     printf 'unknown\n'

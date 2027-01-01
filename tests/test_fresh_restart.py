@@ -152,17 +152,24 @@ def _provider_starts(monkeypatch, worker):
     """Report each pane's process start, as the Linux observer does (the shared fake
     reports pids only), and run the readiness wait's confirm door while the receipt is
     pending: the real wait polls it until the ceiling, then returns 3 (#2748)."""
-    from claudlobby import resources, supervision_inventory
+    from claudlobby import supervision_inventory
+    from claudlobby.standalone import resources
     native, call = worker.native, worker.native.call
     bot_dir = worker.root / "runtime/bots/worker"
     door = SimpleNamespace(root=worker.root, directory=bot_dir, label="com.example.worker",
                            tmpdir=worker.private_tmpdir, action="confirm")
 
+    observe = native.native_session
+
+    def with_start(*args, **kwargs):
+        pane = observe(*args, **kwargs)
+        if kwargs.get("process_start"):
+            return pane._replace(start=f"Linux:{1000 + pane.pid}:{_DOMAIN}")
+        return pane
+    monkeypatch.setattr(native, "native_session", with_start)
+
     def observed(function, *args, timeout=30):
         result = call(function, *args, timeout=timeout)
-        if function == "svc_bot_native_session" and args[3:] == ("", "start"):
-            start = f"Linux:{1000 + native.native_pid}:{_DOMAIN}"
-            return subprocess.CompletedProcess(result.args, 0, result.stdout.rstrip("\n") + "\t" + start + "\n", "")
         if function == "svc_activation_bot_ready" and native_session.read(bot_dir)["pending"]:
             with monkeypatch.context() as scoped:
                 scoped.setattr(resources, "get_resources", lambda: native.package)

@@ -99,15 +99,16 @@ LOCAL_WRAPPERS = {
     RS + "keepalive.sh": {"_compact_carry_end": 1},
 }
 # A writer call whose type is a variable, keyed (file, writer, the argument as
-# written): the pattern that reads, from the script itself, every value the
-# variable takes, and those values. The list is checked against the script,
-# never trusted: bot-vitals reads its type from the Python it embeds, which
-# hands each type to evt()...
+# written). Check the listed values against the producer. lib-common forwards
+# the pane worker's send events. The other scripts produce their own values.
 VARIABLE_TYPES = {
+    (RS + "lib-common.sh", "emit_fleet_event", '"$event"'):
+        ("claudlobby/standalone/pane_send.py", r'\bemit\("(send_[a-z_]+)"',
+         {"send_blind", "send_blind_recovered", "send_miss", "send_retry", "send_unlocked", "send_unsubmitted"}),
     (RS + "bot-vitals.sh", "emit_fleet_event", '"$_etype"'):
-        (r"\bevt\('([a-z][a-z0-9_]*)'", {"tool_call"}),
+        (None, r"\bevt\('([a-z][a-z0-9_]*)'", {"tool_call"}),
     (RS + "host-health-check.sh", "emit_failure_alert", '"$KEY"'):
-        (r'\bKEY="([a-z][a-z0-9_]*)"', {"host_health", "undervoltage", "storage_stall"}),
+        (None, r'\bKEY="([a-z][a-z0-9_]*)"', {"host_health", "undervoltage", "storage_stall"}),
 }
 # ...or the writers that hand their own caller's type through. Their calls are
 # scanned too, so the type is checked where it is written as a literal.
@@ -289,13 +290,13 @@ def test_every_variable_type_is_listed():
 
 
 def test_the_listed_values_are_registered_and_the_forwarders_are_scanned():
-    for (where, _name, _arg), (pattern, values) in VARIABLE_TYPES.items():
+    for (where, _name, _arg), (producer, pattern, values) in VARIABLE_TYPES.items():
         unknown = values - SYSTEM_EVENT_SEVERITY.keys()
         assert not unknown, (where, unknown)
         # The values the script gives the variable, read from the script. None
         # read is a pattern that stopped matching, so it fails rather than
         # passing on an empty set.
-        taken = set(re.findall(pattern, _code(_text(REPO / where))))
+        taken = set(re.findall(pattern, _code(_text(REPO / (producer or where)))))
         assert taken, (where, "the pattern reads no value from the script", pattern)
         assert taken == values, (where, "values the script takes vs the list", taken ^ values)
     for (where, _name, _arg), forwarders in FORWARDED_TYPES.items():

@@ -54,7 +54,7 @@ def _systemd_environment(fields: dict) -> dict:
 
 
 def _git_family(files, definition, *, destination, scope, phase, fleet, bot, enroll):
-    from .installation import parse_git_unit_argv
+    from .standalone.installation import parse_git_unit_argv
     admission = parse_git_unit_argv(definition["ProgramArguments"])
     stem, directory = definition["Label"], definition["WorkingDirectory"]
     if (admission.unit != stem or admission.phase != phase
@@ -190,7 +190,7 @@ def job_units(files: dict[str, tuple[bytes, int]], *, destination: Path, scope: 
 
 def validate_git_units(units: list[dict], installation) -> None:
     """Validate committed native bindings without a release or current source reads."""
-    from .installation import parse_git_unit_argv
+    from .standalone.installation import parse_git_unit_argv
     fields = {"source", "scope", "phase", "working_directory", "environment", "fleet", "bot",
               "enroll", "admission", "service", "platform", "sha256", "mode"}
     if not isinstance(units, list):
@@ -324,7 +324,7 @@ def current_git_declarations(snapshot: dict, platform: str,
     writes a missing file again: such a file is put in there by its path, with what
     the publication recorded of it, and does not refuse. A changed one still does.
     """
-    from .installation import Installation
+    from .standalone.installation import Installation
     if platform not in {"Linux", "Darwin"}:
         raise PlanError("unsupported supervision platform")
     installation = Installation(Path(snapshot["installation"]), Path(snapshot["data_root"]))
@@ -357,7 +357,7 @@ def staged_git_declarations(snapshot, rendered, platform):
     """Read exact pending unit bytes without requiring their live destination."""
     if platform not in {"Linux", "Darwin"}:
         raise PlanError("unsupported supervision platform")
-    from .installation import Installation
+    from .standalone.installation import Installation
     installation = Installation(Path(snapshot["installation"]), Path(snapshot["data_root"]))
     validate_git_units(snapshot["units"], installation)
     if (rendered.data_root != installation.data_root or rendered.revision != snapshot["revision"]

@@ -22,7 +22,7 @@ from ..message_observation import (MessageObservation as OwnerMessageObservation
                                    MessageScopeMismatch, observe_message)
 from ..operation_context import bind_task_context
 from ..request_queries import read_request
-from ..resources import PackageResources
+from ..standalone.resources import PackageResources
 from ..runtime_admission import mutation_admission
 from .owner_service import admitted_action, check_action_process, action_runtime_identity, action_runtime_matches
 from .ids import read_host_uid

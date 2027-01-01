@@ -19,7 +19,7 @@ import pytest
 
 from claudlobby import bot_operations, native_session
 from claudlobby.__main__ import main
-from claudlobby.supervision_runtime import RuntimeEvidenceError
+from claudlobby.standalone.supervision_runtime import RuntimeEvidenceError
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401
 from tests.test_bot_operations import LEFT_BEHIND, _worker_cli, stop_leaves_processes
 

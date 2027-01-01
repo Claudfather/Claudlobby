@@ -5,7 +5,6 @@ unit in or takes it away, so off means that the unit is gone and stays gone."""
 import json
 import os
 import plistlib
-import shlex
 import subprocess
 from contextlib import nullcontext
 from pathlib import Path
@@ -14,7 +13,9 @@ from types import SimpleNamespace
 import pytest
 
 from claudlobby import (composer, config_staging, git_update as updater, host_job_operations, nothing_to_do, update_entry,
-                        update_job, update_operation)
+                        update_operation)
+from claudlobby.standalone import update_job
+from claudlobby.standalone.supervisor import ExecStart, JobEffect, PropertyRead, SupervisorRefused, UnitState
 from claudlobby.__main__ import main
 from claudlobby.config import load_all_host_jobs, load_host_jobs
 from claudlobby.config_plan import PlanError
@@ -82,10 +83,11 @@ def test_nobody_starts_it_by_hand(tmp_path):
 
 
 class Computer:
-    """A Linux user manager. The verbs are supervisor.sh's own, with a made-up `systemctl` under them, and a look
-    answers what follows from the files."""
+    """A Linux user manager using the systemd adapter and a simulated systemctl on either OS."""
 
-    def __init__(self, root, installation=None):
+    def __init__(self, root, monkeypatch, installation=None):
+        from claudlobby.standalone.supervisor_systemd import Systemd
+        monkeypatch.setattr("claudlobby.standalone.supervisor.select", Systemd)
         self.installation, self.units = installation or _source_installation(root), root / "units"
         self.updater = self.installation.bin / "claudlobby-update"
         if installation is None:
@@ -100,39 +102,46 @@ class Computer:
         self.adapter = Adapter(source_package(), runner=self._run)
 
     def _run(self, command, **kwargs):
-        log, broken, units = (shlex.quote(str(path)) for path in (self.log, self.broken, self.units))
-        command[2] = f"""uname() {{ printf 'Linux\\n'; }}
-systemctl() {{
-    printf '%s\\n' "$*" >> {log}
-    [ ! -e {broken} ] || return 1
-    case "$2" in
-        enable) mkdir -p {units}/default.target.wants && ln -sf {units}/"$3" {units}/default.target.wants/"$3" ;;
-        disable) rm -f {units}/default.target.wants/"$4" ;;
-    esac
-}}
-""" + command[2]
-        return subprocess.run(command, **kwargs)
+        assert command[:2] == ["systemctl", "--user"]
+        with self.log.open("a") as log:
+            print(*command[1:], file=log)
+        if self.broken.exists():
+            return subprocess.CompletedProcess(command, 1, "", "")
+        if command[2] == "enable":
+            self.wanted.parent.mkdir(exist_ok=True)
+            self.wanted.unlink(missing_ok=True)
+            self.wanted.symlink_to(self.units / command[3])
+        elif command[2] == "disable":
+            (self.wanted.parent / command[4]).unlink(missing_ok=True)
+        return subprocess.CompletedProcess(command, 0, "", "")
 
-    def call(self, function, *args, timeout):
-        return self.adapter.call(function, *args, timeout=timeout)
+    def set_restart_notice(self, file, target, *, on):
+        return self.adapter.set_restart_notice(file, target, on=on)
 
-    def read(self, function, *args):
+    def catalog(self):
+        return f"manager\tLinux\ndirectory\t{self.units}\n"
+
+    def update_job_exec(self, file, target):
+        return ExecStart(str(self.updater), (str(self.updater), self.job.word), False)
+
+    def unit_state(self, file, target):
+        if not self.job.installed.exists():
+            return UnitState("not-found", "not-found", "inactive")
+        return UnitState("enabled" if self.wanted.is_symlink() else "disabled", "loaded", "inactive")
+
+    def properties(self, target):
+        assert target == self.job.target
         there = self.job.installed.is_file()
         enrollment = "enabled" if self.wanted.is_symlink() else "disabled"
         argv = [str(self.updater), self.job.word]
-        if function == "svc_inventory_catalog":
-            return f"manager\tLinux\ndirectory\t{self.units}\n"
-        if function == "svc_update_job_exec":
-            return json.dumps({"type": "a(sasbttttuii)", "data": [[argv[0], argv, False, 0, 0, 0, 0, 0, 0, 0]]})
-        if function == "svc_inventory_state":
-            return f"{enrollment} loaded inactive" if there else "not-found not-found inactive"
-        assert function == "svc_inventory_properties"
-        return "\n".join(f"{key}={value}" for key, value in {
+        props = "\n".join(f"{key}={value}" for key, value in {
             "Id": self.job.target, "LoadState": "loaded" if there else "not-found", "ActiveState": "inactive",
             "UnitFileState": enrollment if there else "", "FragmentPath": self.job.installed if there else "",
             "DropInPaths": "", "NeedDaemonReload": "no", "Triggers": "", "TriggeredBy": "",
             "WorkingDirectory": self.installation.directory if there else "", "Environment": "",
             "ExecStart": f"{{ path={argv[0]} ; argv[]={' '.join(argv)} ; }}" if there else ""}.items())
+
+        return PropertyRead(0, props, "")
 
     def set(self, on):
         return update_job.set_restart_notice(self.installation, self, self.units, on=on)
@@ -152,8 +161,8 @@ systemctl() {{
 
 
 @pytest.fixture
-def computer(tmp_path):
-    return Computer(tmp_path)
+def computer(tmp_path, monkeypatch):
+    return Computer(tmp_path, monkeypatch)
 
 
 def test_on_puts_the_unit_in_for_the_next_start_of_the_computer(computer):
@@ -182,14 +191,14 @@ def test_a_cut_after_writing_the_file_leaves_a_disabled_unit_to_reconcile(comput
 def test_lost_reply_after_the_native_change_never_repeats_it(computer, monkeypatch, on):
     computer.set(not on)
     computer.told()
-    call = computer.call
+    change = computer.set_restart_notice
 
     def lose_reply(*args, **kwargs):
-        assert call(*args, **kwargs).returncode == 0
-        return SimpleNamespace(returncode=3)
+        assert change(*args, **kwargs).outcome == ("enabled" if on else "removed")
+        return JobEffect(True, None)
 
     with monkeypatch.context() as patch:
-        patch.setattr(computer, "call", lose_reply)
+        patch.setattr(computer, "set_restart_notice", lose_reply)
         with pytest.raises(UpdateError, match="outcome unknown"):
             computer.set(on)
     assert computer.told() and computer.observe() is on
@@ -200,8 +209,8 @@ def test_lost_reply_after_the_native_change_never_repeats_it(computer, monkeypat
 @pytest.mark.parametrize("on", [True, False])
 def test_an_acknowledgement_without_the_effect_is_incomplete(computer, monkeypatch, on):
     computer.set(not on)
-    acknowledged = SimpleNamespace(returncode=0, stdout="enabled" if on else "removed")
-    monkeypatch.setattr(computer, "call", lambda *_args, **_kwargs: acknowledged)
+    acknowledged = JobEffect(True, "enabled" if on else "removed")
+    monkeypatch.setattr(computer, "set_restart_notice", lambda *_args, **_kwargs: acknowledged)
     with pytest.raises(UpdateError, match="did not reach"):
         computer.set(on)
     assert computer.observe() is (None if on else True)
@@ -219,24 +228,22 @@ def test_software_never_repairs_late_notice_drift(computer, on):
 @pytest.mark.parametrize("state", ["enabled-runtime", "enabled"])
 def test_unproved_or_changing_enablement_never_licenses_removal(computer, monkeypatch, state):
     update_job._publish_missing(computer.job.installed, computer.job.content)
-    read = computer.read
+    properties = computer.properties
 
-    def conflicting(function, *args):
-        answer = read(function, *args)
-        if function == "svc_inventory_properties" or state == "enabled-runtime":
-            return answer.replace("disabled", state)
-        return answer
+    def conflicting(target):
+        answer = properties(target)
+        return answer._replace(stdout=answer.stdout.replace("disabled", state))
 
-    monkeypatch.setattr(computer, "read", conflicting)
+    monkeypatch.setattr(computer, "properties", conflicting)
+    if state == "enabled-runtime":
+        monkeypatch.setattr(computer, "unit_state", lambda *_: UnitState(state, "loaded", "inactive"))
     with pytest.raises(UpdateError, match="enablement"):
         computer.set(False)
     assert computer.files() and computer.told() == []
 
 
 def test_a_missing_file_does_not_prove_the_job_is_gone(computer, monkeypatch):
-    read = computer.read
-    monkeypatch.setattr(computer, "read", lambda function, *args: (
-        "enabled loaded inactive" if function == "svc_inventory_state" else read(function, *args)))
+    monkeypatch.setattr(computer, "unit_state", lambda *_: UnitState("enabled", "loaded", "inactive"))
     with pytest.raises(UpdateError, match="absence"):
         computer.set(False)
     assert computer.told() == []
@@ -250,22 +257,22 @@ def test_launchd_needs_the_right_loaded_registration_and_no_disabled_override(co
                                            install_directory=computer.units, word=update_job.RESTART_NOTICE)
     update_job._publish_missing(job.installed, job.content)
     source = {**plistlib.loads(job.content), "EnvironmentVariables": {}}
-    answers = {
-        "svc_inventory_catalog": f"manager\tDarwin\ndomain\t{domain}\ndirectory\t{computer.units}\nPID\tStatus\tLabel\n",
-        "svc_inventory_disabled": "\tdisabled services = {\n\t}\n",
-        "svc_inventory_state": "unchanged unloaded inactive",
-    }
-    monkeypatch.setattr(computer, "read", lambda function, *args: answers[function])
+    listing = f"manager\tDarwin\ndomain\t{domain}\ndirectory\t{computer.units}\nPID\tStatus\tLabel\n"
+    disabled = {}
+    state = UnitState("unchanged", "unloaded", "inactive")
+    monkeypatch.setattr(computer, "catalog", lambda: listing)
+    monkeypatch.setattr(computer, "disabled", lambda _: disabled, raising=False)
+    monkeypatch.setattr(computer, "unit_state", lambda *_: state)
     assert computer.observe() is None
-    answers["svc_inventory_catalog"] += f"-\t0\t{job.installed.stem}\n"
-    answers["svc_inventory_state"] = "unchanged loaded inactive"
-    printed = observed_print(job.target, source, job.installed, active=False)
-    answers["svc_inventory_properties"] = printed.replace("gui/501 [", domain + " [")
+    listing += f"-\t0\t{job.installed.stem}\n"
+    state = UnitState("unchanged", "loaded", "inactive")
+    printed = observed_print(job.target, source, job.installed, active=False).replace("gui/501 [", domain + " [")
+    monkeypatch.setattr(computer, "properties", lambda _: PropertyRead(0, printed, ""))
     assert computer.observe() is True
-    answers["svc_inventory_properties"] = answers["svc_inventory_properties"].replace(job.word, "_run")
+    printed = printed.replace(job.word, "_run")
     with pytest.raises(UpdateError, match="verified"):
         computer.set(False)
-    answers["svc_inventory_disabled"] = f'\tdisabled services = {{\n\t\t"{job.installed.stem}" => disabled\n\t}}\n'
+    disabled[job.installed.stem] = "disabled"
     with pytest.raises(UpdateError, match="disabled native override"):
         computer.set(True)
     assert job.installed.read_bytes() == job.content and computer.told() == []
@@ -306,8 +313,8 @@ def test_what_the_service_manager_refused_is_done_by_the_next_update(computer):
     assert computer.set(False) == "off" and not computer.files()
 
 
-@pytest.mark.parametrize("verb", ["svc_restart_notice_enable_exact", "svc_restart_notice_remove_exact"])
-def test_its_verbs_touch_no_other_unit(computer, tmp_path, verb):
+@pytest.mark.parametrize("on", [False, True])
+def test_its_verbs_touch_no_other_unit(computer, tmp_path, on):
     own = update_job.update_job_definition(computer.installation, manager="Linux", domain="",
                                            install_directory=computer.units)
     own.installed.write_bytes(own.content)
@@ -315,41 +322,38 @@ def test_its_verbs_touch_no_other_unit(computer, tmp_path, verb):
     elsewhere.write_bytes(computer.job.content)
     computer.job.installed.symlink_to(elsewhere)
     for job in (own, computer.job):
-        assert computer.call(verb, job.installed, job.target, timeout=30).returncode == 3
+        with pytest.raises(SupervisorRefused):
+            computer.set_restart_notice(job.installed, job.target, on=on)
         assert job.installed.exists()
     assert computer.told() == []
 
 
-@pytest.mark.parametrize("loaded", [False, True])
-def test_on_a_mac_the_agent_is_taken_in_once_and_taken_out(tmp_path, loaded):
-    label, domain = "com.claudlobby.update.restart.0123456789abcdef", f"gui/{os.getuid()}"
-    file, known, log = tmp_path / f"{label}.plist", tmp_path / "loaded", tmp_path / "told"
+@pytest.mark.parametrize("manager,loaded", [("Linux", False), ("Darwin", False), ("Darwin", True)])
+def test_restart_notice_matches_the_recorded_manager_calls(tmp_path, monkeypatch, manager, loaded):
+    import sys
+    from tests.test_supervisor_same_result import FIXTURE, GUI, setup_manager, trace
+
+    records = json.loads((FIXTURE / "restart-notice.json").read_text())
+    label = "com.claudlobby.update.restart.0123456789abcdef"
+    file = tmp_path / (label + (".service" if manager == "Linux" else ".plist"))
     file.write_text("fixture")
-    if loaded:
-        known.touch()
-
-    def run(command, **kwargs):
-        command[2] = f"""uname() {{ printf 'Darwin\\n'; }}
-launchctl() {{
-    case "$1" in
-        manageruid) printf '%s\\n' {os.getuid()} ;;
-        managername) printf 'Aqua\\n' ;;
-        list) printf 'PID\\tStatus\\tLabel\\n'; [ ! -e {shlex.quote(str(known))} ] || printf -- '-\\t0\\t{label}\\n' ;;
-        *) printf '%s\\n' "$*" >> {shlex.quote(str(log))} ;;
-    esac
-}}
-""" + command[2]
-        return subprocess.run(command, **kwargs)
-
-    def asked(verb):
-        log.unlink(missing_ok=True)
-        done = Adapter(source_package(), runner=run).call(verb, file, f"{domain}/{label}")
-        return done.stdout, log.read_text().splitlines() if log.exists() else []
-
-    assert asked("svc_restart_notice_enable_exact") == ("enabled\n", [] if loaded else [f"bootstrap {domain} {file}"])
-    assert file.exists()
-    assert asked("svc_restart_notice_remove_exact") == ("removed\n", [f"bootout {domain}/{label}"] if loaded else [])
-    assert not file.exists()
+    if manager == "Linux":
+        target = file.name
+        state = {"daemon-reload": "", "enable": "", "disable": ""}
+    else:
+        target = f"gui/501/{label}"
+        listing = "PID Status Label\n" + (f"- 0 {label}\n" if loaded else "")
+        state = {**GUI, "list": listing, "bootstrap": "", "bootout": ""}
+    monkeypatch.setattr(sys, "platform", manager.lower())
+    monkeypatch.setenv("PATH", str(tmp_path))
+    adapter = Adapter(source_package())
+    for on in (True, False):
+        setup_manager(tmp_path, state)
+        expected = records[f"{manager}-{loaded}-{on}"]
+        result = adapter.set_restart_notice(file, target, on=on)
+        assert expected["status"] == 0 and result.outcome == expected["stdout"].strip()
+        assert file.exists() == expected["file_present"] == on
+        assert [[word.replace(str(tmp_path), "{root}") for word in cmd] for cmd in trace(tmp_path)] == expected["argv"]
 
 
 # --- the update that carries it out -----------------------------------------------------

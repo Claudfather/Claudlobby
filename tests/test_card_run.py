@@ -115,6 +115,8 @@ def whole(run, monkeypatch):
     stand-in records. Without a settled configuration at admission, a run checks the started computer itself."""
     import pwd
     from claudlobby import context
+    # Bind the console's real OwnerAccess before dispatch imports it with the fixture's stand-in.
+    from claudlobby.commands import host_owner  # noqa: F401
     from claudlobby.commands import owner_setup_consent
     from claudlobby.plane import owner_access, owner_source
     root = run.root / ".local/share/claudlobby-browser/data"
@@ -198,7 +200,7 @@ def _team(state):
 
 
 def _link(run, monkeypatch):
-    from claudlobby import installation
+    from claudlobby.standalone import installation
     from claudlobby.plane import provider_signin
     monkeypatch.setattr(provider_signin, "environment_linked", lambda root: False)
     monkeypatch.setattr(provider_signin, "signin_running", lambda root: False)

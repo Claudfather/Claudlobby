@@ -61,7 +61,7 @@ def website_basis(store, rec, current, package):
     from claudlobby import config, config_evidence as evidence, config_staging as staging
     from claudlobby.config_plan import _digest, read_rendered
     from claudlobby.git_update import _WEBSITE_PREDECESSOR
-    from claudlobby.update_job import observe_restart_notice
+    from claudlobby.standalone.update_job import observe_restart_notice
     from claudlobby.supervision_inventory import Adapter
     import yaml
 
@@ -104,7 +104,7 @@ def original(store, rec, current, package):
     from claudlobby.active_config import context_from_plan, snapshot_from_plan
     from claudlobby.config_plan import _digest, path_state, read_rendered
     from claudlobby.git_update import _FIRST_UPGRADE_PREDECESSOR
-    from claudlobby.update_job import observe_restart_notice
+    from claudlobby.standalone.update_job import observe_restart_notice
     from claudlobby.supervision_inventory import Adapter
     import yaml
 
@@ -181,7 +181,7 @@ def original(store, rec, current, package):
     )
     # Earlier renders record the published link. Capture what that exact
     # live link points to now, as the compositor does for mutable directories.
-    from claudlobby.installation import mount_destination
+    from claudlobby.standalone.installation import mount_destination
 
     mounts = {}
     for context in contexts:
@@ -241,7 +241,7 @@ def require_release(source, target):
 def verify_closed_worker(store, rec, request, target, adapter):
     """Reconcile a failed unit after the original request finished closing. Never start a worker."""
     from claudlobby import git_update as u
-    from claudlobby.update_job import observe_restart_notice
+    from claudlobby.standalone.update_job import observe_restart_notice
 
     closed = u._read_closed(store.state, request) or {}
     require(
@@ -286,9 +286,10 @@ def main():
     source = Path(__file__).resolve(strict=True).parents[1]
     require_release(source, args.target)
     sys.path.insert(0, str(source))
-    from claudlobby import installation, git_update as u, config_staging as staging
+    from claudlobby import git_update as u, config_staging as staging
+    from claudlobby.standalone import installation
     from claudlobby.active_config import read_current_config
-    from claudlobby.resources import get_resources
+    from claudlobby.standalone.resources import get_resources
     from claudlobby.config_plan import ConfigPlanBuilder
     from claudlobby.update_entry import _render_paths
 

@@ -26,7 +26,7 @@ import sys
 
 from . import answers_to_send
 from .dotenv import KEY_FILES
-from .installation import _sync_directory
+from .standalone.installation import _sync_directory
 from .stop_record import replace_json
 
 FOLDER = "state/left"

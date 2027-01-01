@@ -5,7 +5,7 @@ and removed data/.held on every BUSY tick; fleet-pulse paged only a .held newer 
 the last tool call (#2071). So a box holding a delivery whose Enter did not take, on
 a bot that kept working, raised nothing, while the send path refused every later
 message into it. keepalive now reads the box on every tick with the send path's own
-test (pane_is_held or pane_box_end_held, on the whole capture): data/.held keeps the
+test (on the whole capture): data/.held keeps the
 epoch the box was first seen holding text and goes once the box is empty, with
 data/.held-turn beside it while a turn is running. fleet-pulse pages input_held once
 the hold passes OBSERVABILITY_INPUT_HELD_THRESHOLD, whatever the tool calls, and 0
@@ -17,9 +17,9 @@ stub: tg-post.sh) against a throwaway plane. No key goes into a live pane.
 from __future__ import annotations
 
 import os
-import subprocess
 import time
 
+from claudlobby.standalone.pane_state import classify
 from tests.test_activity_stuck_no_turn import _age, _rig, _show
 from tests.test_fleet_pulse_events_plane import (
     _await,
@@ -29,7 +29,7 @@ from tests.test_fleet_pulse_events_plane import (
     needs_tmux,
 )
 from tests.test_fleet_pulse_usage_limit import _events
-from tests.test_keepalive_usage_limit import FIXTURES, LIB
+from tests.test_keepalive_usage_limit import FIXTURES
 
 MIN = 60
 HOUR = 3600
@@ -119,7 +119,7 @@ def test_a_hold_keeps_its_start_while_a_turn_begins_and_ends(tmp_path):
 
 def test_a_box_taller_than_the_pane_is_held_on_a_working_bot(tmp_path):
     """No prompt line in view, so no HELD verdict from the last ten lines; the
-    send path refuses on the box's bottom edge (pane_box_end_held), and so does
+    send path refuses on the box's bottom edge, and so does
     the tick's read. A turn above such a box is out of view: no .held-turn."""
     r = _rig(tmp_path)
     _working(r)
@@ -151,42 +151,18 @@ def test_a_capture_that_fails_changes_neither_marker(tmp_path):
     assert r.data(".held").stat().st_mtime == stamp
 
 
-_SEND_PATH = r"""
-. "$1/lib-common.sh" >/dev/null 2>&1
-set +e +u
-shift
-for f in "$@"; do
-    t=$(cat "$f")
-    h=-; b=-
-    if pane_is_held "$t" || pane_box_end_held "$t"; then h=held; fi
-    if pane_is_busy "$t"; then b=busy; fi
-    printf '%s %s %s\n' "${f##*/}" "$h" "$b"
-done
-"""
-
-
 def test_every_pane_fixture_is_held_exactly_where_the_send_path_refuses(tmp_path):
     """Parity: on every pane fixture the tick's .held is the send path's
-    held refusal (pane_send_verified's pane_is_held or pane_box_end_held on
-    the whole capture), and .held-turn is that and a running turn on screen.
+    held refusal on the whole capture, and .held-turn is that and a running turn on screen.
     Every HELD verdict leaves .held, so the marker never reads less than the
     verdict did. These ticks make no tool call; the tests above show a tick
     whose tool-call marker decides BUSY reads the same box."""
     frames = sorted(FIXTURES.glob("*.txt"))
     assert len(frames) >= 50, len(frames)
-    oracle = subprocess.run(
-        ["bash", "-c", _SEND_PATH, "send-path", str(LIB), *map(str, frames)],
-        capture_output=True,
-        text=True,
-        timeout=120,
-        env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": str(tmp_path)},
-    )
-    assert oracle.returncode == 0, oracle.stderr
     want = {}
-    for line in oracle.stdout.splitlines():
-        name, held, busy = line.split()
-        want[name] = (held == "held", held == "held" and busy == "busy")
-    assert len(want) == len(frames), oracle.stdout
+    for frame in frames:
+        state = classify(frame.read_text())
+        want[frame.name] = (state.held, state.held and state.busy)
     r = _rig(tmp_path)
     got, verdict_held = {}, []
     for frame in frames:

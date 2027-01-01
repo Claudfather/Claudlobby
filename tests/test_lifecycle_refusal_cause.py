@@ -106,7 +106,7 @@ def _native_inventory(worker, monkeypatch, failure=None):
                      "ExecStart": "{ path=/bin/true ; argv[]=/bin/true ; }"}
             return subprocess.CompletedProcess(
                 [function], 0, "".join(f"{key}={value}\n" for key, value in props.items()), "")
-        if function == "svc_bot_session_observe" and failure == "session":
+        if function == "session_state" and failure == "session":
             native.calls.append(function)
             return subprocess.CompletedProcess([function], 1, "", "")
         return serve(function, *args, timeout=timeout)
@@ -294,6 +294,19 @@ def test_each_door_names_a_generated_unit_that_differs_from_its_committed_config
     # Without --json the same message is the first line on stderr.
     assert main(["--root", str(worker.root), *DRIFT_COMMANDS[command]]) == expected_rc
     assert capsys.readouterr().err.splitlines()[0] == body["error"]["message"]
+
+
+def test_start_points_to_config_apply_without_changing_the_installed_copy(cold, monkeypatch, capsys):
+    worker = _worker_cli(cold, monkeypatch, capsys)
+    source = worker.root / "runtime/bots/worker/com.example.worker.service"
+    installed = worker.host.directory / source.name
+    content = installed.read_bytes()
+    source.unlink()
+    refused = worker.call("bot", "start", "worker", expected=4)
+    assert refused["data"]["drift"] == [{"path": str(source), "state": "missing"}]
+    hint = refused["error"]["hint"]
+    assert hint == "Run claudlobby config apply: it puts a missing file back as it was published"
+    assert installed.read_bytes() == content and worker.native.actions == []
 
 
 @pytest.mark.parametrize("command", ["bot start", "fleet stop", "bot session"])

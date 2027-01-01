@@ -18,7 +18,7 @@ import stat
 import sys
 import tempfile
 
-from .installation import mount_destination
+from .standalone.installation import mount_destination
 from .runtime_versions import CONFIG_PLAN_VERSION
 
 # Pin each ancestor without requiring permission to list it.

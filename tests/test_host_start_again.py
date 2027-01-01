@@ -560,7 +560,7 @@ def test_a_service_that_runs_without_its_file_is_stopped_too(tmp_path, monkeypat
 @pytest.mark.parametrize("both", [True, False])
 def test_a_start_cut_off_while_the_updaters_job_was_put_in_place_is_removed(tmp_path, monkeypatch, both):
     """The job's file is there and the record doesn't name it yet. Only that file, as the updater writes it."""
-    from claudlobby import installation as layout, update_job
+    from claudlobby.standalone import installation as layout, update_job
     module, home, family, outer = world(tmp_path, monkeypatch)
     written_start(family)
     units = home / UNITS

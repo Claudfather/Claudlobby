@@ -28,7 +28,6 @@ from tests.package_fixtures import git_package, source_package
 from claudlobby.paths import Paths
 
 REPO = Path(__file__).resolve().parent.parent
-LIB = REPO / "claudlobby/_runtime_scripts"
 
 # Reserved for what the platform genuinely withholds — a launchctl binary that
 # does not exist off Darwin. The reason names `launchctl` specifically rather
@@ -47,18 +46,6 @@ needs_launchctl = pytest.mark.skipif(
 
 
 # --- runs everywhere: pure POSIX / portable stdlib ---------------------------
-
-
-def test_launchd_bot_enroller_is_executable():
-    """The most basic thing no test asserted about the launchd path.
-
-    A `stat` needs no launchd. If this enroller loses its exec bit, macOS
-    supervision breaks — and that is detectable from Linux, so it is checked
-    from Linux.
-    """
-    enroller = LIB / "install-bot.sh"
-    assert enroller.is_file(), f"{enroller} missing"
-    assert enroller.stat().st_mode & 0o111, f"{enroller} is not executable"
 
 
 def test_composed_plist_is_structurally_valid(tmp_path):

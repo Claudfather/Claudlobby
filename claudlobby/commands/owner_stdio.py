@@ -272,7 +272,7 @@ class OwnerStdio:
                                   or re.fullmatch(r"[0-9a-f]{64}", value["binding_sha256"]) is None)):
             raise StdioRefused()
         if value["finish_setup"] is not None:
-            from ..installation import _setup_binding, InstallationError
+            from ..standalone.installation import _setup_binding, InstallationError
             try:
                 if type(value["finish_setup"]) is not list:
                     raise InstallationError("invalid completion")
@@ -605,7 +605,7 @@ def _updater_at_work(root):
     from pathlib import Path
     from ..git_update import _pending, read_update
     from ..plane.owner_setup import lease_held
-    from ..resources import _installation
+    from ..standalone.resources import _installation
     try:
         # Not by resolve_paths: that asks Git, and the updater may be moving the checkout just now.
         return lease_held(Path(root) / "state/update.lock") is True and _pending(read_update(_installation(None)))

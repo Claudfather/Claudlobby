@@ -39,7 +39,7 @@ def test_the_operator_check_of_config_apply_reads_on_past_a_missing_file_alone(c
     root, _installation, _rendered, host = current_runtime
     _operator_reads(monkeypatch, host.snapshot)
     monkeypatch.setattr(supervision_inventory, "Adapter", lambda _package: SimpleNamespace(
-        read=lambda _name: "catalog", call=lambda *_args, **_kwargs: SimpleNamespace(returncode=0, stdout="0\n")))
+        catalog=lambda: "catalog", caller_statuses=lambda caller, pairs, **kwargs: (0,)))
     monkeypatch.setattr(supervision_inventory, "_catalog", lambda _text: ("Linux", "", [], set(), {}))
     reads = []
 
@@ -93,7 +93,7 @@ def test_the_service_managers_own_copy_answers_for_a_missing_file(tmp_path, mana
     source.unlink()
 
     def collect(file=gone):
-        return collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package, runner=obs.runner,
+        return collect_enrollment(obs.root, tuple(obs.declarations), adapter=obs.adapter(),
                                   absent={str(source): file} if file else None).require_complete()
 
     with pytest.raises(InventoryError, match=name):
@@ -137,11 +137,11 @@ def test_a_timer_whose_service_file_is_missing_is_still_ours(tmp_path):  # noqa:
     source = obs.declarations[0].source
     absent = {str(source): AbsentSource(hashlib.sha256(source.read_bytes()).hexdigest(), 0o644)}
     source.unlink()
-    read = collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package, runner=obs.runner, absent=absent)
+    read = collect_enrollment(obs.root, tuple(obs.declarations), adapter=obs.adapter(), absent=absent)
     assert [unit.target for unit in read.require_complete().units] == ["alpha.watch.service", "alpha.watch.timer"]
     service.write_bytes(service.read_bytes() + b"# by hand\n")
     with pytest.raises(InventoryError, match="is another version"):
-        collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package, runner=obs.runner,
+        collect_enrollment(obs.root, tuple(obs.declarations), adapter=obs.adapter(),
                            absent=absent).require_complete()
 
 

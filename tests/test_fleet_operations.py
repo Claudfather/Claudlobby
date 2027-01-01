@@ -1,5 +1,6 @@
 """Selected fleet sweeps retain serial outcomes and read native state without repair."""
 
+from tests.package_fixtures import RecordedQuiet
 from pathlib import Path
 from types import SimpleNamespace
 import os
@@ -13,7 +14,7 @@ from claudlobby import fleet_operations as fleet
 from claudlobby import fleet_pulse
 from claudlobby.bot_operations import BotLifecycleError, BotLifecycleResult
 from claudlobby.config import FleetPulseConfig
-from claudlobby.installation import Installation
+from claudlobby.standalone.installation import Installation
 from claudlobby.runtime_admission import GitCurrentRuntime
 from tests.ingest_listener import short_socket_dir
 
@@ -301,16 +302,15 @@ def test_reconcile_keeps_enrollment_and_private_session_distinct(tmp_path, monke
         require_complete=lambda: SimpleNamespace(units=units)))
     class Native:
         package = destination.paths.package
-        def read(self, function):
-            assert function == "svc_inventory_catalog"
+        def catalog(self):
             return f"manager\tLinux\ndirectory\t{tmp_path}\n"
-        def call(self, function, bot_dir, label, tmux_dir, installed, target):
-            assert function == "svc_bot_session_observe" and bot_dir == tmp_path
+        def session_state(self, bot_dir, label, tmux_dir, installed, target):
+            assert bot_dir == tmp_path
             assert installed == str(tmp_path / (next(expected_bots) + ".service"))
             assert target.endswith(".service")
             # The selected fixture's spec is per-bot in production; this seam
             # returns each observation in the same stable sweep order.
-            return subprocess.CompletedProcess([], 0, next(sessions) + "\n", "")
+            return next(sessions)
     sessions = iter(observed[bot][2] for bot in ("worker-a", "worker-b", "manager"))
     expected_bots = iter(("worker-a", "worker-b", "manager"))
     result = fleet.reconcile_fleet(root=tmp_path, fleet="example", adapter=Native())
@@ -323,6 +323,22 @@ def test_reconcile_keeps_enrollment_and_private_session_distinct(tmp_path, monke
     expected_bots = iter(("worker-a",))
     one = fleet.reconcile_fleet(root=tmp_path, fleet="example", bot="worker-a", adapter=Native())
     assert [(row.bot, row.state) for row in one.bots] == [("worker-a", "unsupervised_down")]
+
+    from claudlobby import context
+    from claudlobby.commands import fleet_runtime
+    sessions = iter(("ready", "absent", "ready"))
+    expected_bots = iter(("worker-a", "worker-b", "manager"))
+    read = fleet.reconcile_fleet
+    monkeypatch.setattr(fleet, "reconcile_fleet", lambda **kw: read(**kw, adapter=Native()))
+    monkeypatch.setattr(context, "resolve_paths", lambda **kw: SimpleNamespace(root=tmp_path))
+    result = fleet_runtime.dispatch(SimpleNamespace(public_command="fleet.reconcile", seed=False,
+                                                   root=tmp_path, fleet="example"))
+    import shlex
+    command = result.data["bots"][0]["repair"]
+    assert shlex.split(command) == ["claudlobby", "--root", str(tmp_path), "--fleet", "example",
+                                    "bot", "start", "worker-a", "--adopt"]
+    assert command in result.lines[0]
+    assert all("repair" not in row for row in result.data["bots"][1:])
 
 
 def test_reconcile_reads_a_cleanly_stopped_session_absent_only_by_the_quiet_proof(tmp_path, monkeypatch):
@@ -347,16 +363,15 @@ def test_reconcile_reads_a_cleanly_stopped_session_absent_only_by_the_quiet_proo
     native = {"session": "unknown", "quiet": (0, "inactive\tno-cgroup-witness\n")}
     calls = []
 
-    class Native:
+    class Native(RecordedQuiet):
         package = destination.paths.package
 
-        def read(self, function):
-            assert function == "svc_inventory_catalog"
+        def catalog(self):
             return f"manager\tLinux\ndirectory\t{tmp_path}\n"
 
         def call(self, function, *args, timeout=30):
             calls.append(function)
-            if function == "svc_bot_session_observe":
+            if function == "session_state":
                 return subprocess.CompletedProcess([], 0, native["session"] + "\n", "")
             assert function == "svc_activation_quiet"
             assert args[:2] == (tmp_path / "worker-a.service", "worker-a.service")
@@ -371,7 +386,7 @@ def test_reconcile_reads_a_cleanly_stopped_session_absent_only_by_the_quiet_proo
 
     try:
         assert session() == ("absent", "unsupervised_down")
-        assert calls == ["svc_bot_session_observe", "svc_activation_quiet"]
+        assert calls == ["session_state", "svc_activation_quiet"]
         assert stale.exists()  # the proof never removes the socket file
         native["quiet"] = (3, "")  # the unit still active, or its session still exiting
         assert session() == ("unknown", "indeterminate")
@@ -384,7 +399,7 @@ def test_reconcile_reads_a_cleanly_stopped_session_absent_only_by_the_quiet_proo
         for observed in ("ready", "absent"):  # a definite observation needs no proof
             native["session"] = observed
             session()
-            assert calls == ["svc_bot_session_observe"]
+            assert calls == ["session_state"]
     finally:
         shutil.rmtree(tmux_dir, ignore_errors=True)
 
@@ -411,15 +426,15 @@ def test_reconcile_reads_a_recorded_stop_as_stopped(tmp_path, monkeypatch):
              for bot in observed]
     monkeypatch.setattr(fleet, "collect_enrollment", lambda *_a, **_k: SimpleNamespace(
         require_complete=lambda: SimpleNamespace(units=units)))
-    class Native:
+    class Native(RecordedQuiet):
         package = destination.paths.package
-        def read(self, function):
+        def catalog(self):
             return f"manager\tLinux\ndirectory\t{tmp_path}\n"
         def call(self, function, *args, timeout=30):
             if function == "svc_activation_quiet":
                 # the quiet proof fails, so an unknown session stays unknown (#2227)
                 return subprocess.CompletedProcess([], 3, "", "")
-            assert function == "svc_bot_session_observe"
+            assert function == "session_state"
             return subprocess.CompletedProcess([], 0, observed[args[0].name][1] + "\n", "")
     result = fleet.reconcile_fleet(root=tmp_path, fleet="example", adapter=Native())
     assert [(row.bot, row.enrolled, row.session, row.state) for row in result.bots] == [
@@ -482,10 +497,17 @@ from tests.test_git_composition import candidate  # noqa: F401
 from tests.test_bot_operations import git_bot_binding  # noqa: F401
 
 
-class _GitStoppedNative:
+class _GitStoppedNative(RecordedQuiet):
     def __init__(self, case):
         self.package, self.directory, self.calls = case.adapter.package, case.directory, []
         self.foreign = False
+
+    def properties(self, *names, timeout=30):
+        from claudlobby.standalone.supervisor import PropertyRead
+        return PropertyRead(0, self.read("svc_inventory_properties", *names), "")
+
+    def catalog(self):
+        return self.read("svc_inventory_catalog")
 
     def read(self, function, *args):
         self.calls.append((function, args))
@@ -501,7 +523,7 @@ class _GitStoppedNative:
         self.calls.append((function, args))
         if function == 'svc_bot_unit_owned_by':
             return subprocess.CompletedProcess([], 1 if self.foreign else 0, '', '')
-        assert function == 'svc_bot_session_observe'
+        assert function == 'session_state'
         return subprocess.CompletedProcess([], 0, 'absent\n', '')
 
 
@@ -602,10 +624,10 @@ def test_reconcile_reads_a_bot_an_update_is_bringing_back_as_restarting(tmp_path
 
     class Native:
         package = destination.paths.package
-        def read(self, function):
+        def catalog(self):
             return f"manager\tLinux\ndirectory\t{tmp_path}\n"
-        def call(self, function, *args):
-            return subprocess.CompletedProcess([], 0, next(sessions) + "\n", "")
+        def session_state(self, *args):
+            return next(sessions)
     monkeypatch.setattr(fleet.planned_restart, "active", lambda bot_dir, root: {"by": "update"})
     result = fleet.reconcile_fleet(root=tmp_path, fleet="example", adapter=Native())
     # Parked or unit gone, a bot coming back on its own is neither down nor missing; a ready one stays healthy.

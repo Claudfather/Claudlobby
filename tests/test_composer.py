@@ -25,7 +25,7 @@ from claudlobby.config import (
     ToolPermissionsConfig,
     load_fleet,
 )
-from claudlobby.installation import _SWAP_WAIT_S
+from claudlobby.standalone.installation import _SWAP_WAIT_S
 from claudlobby.path_audit import ExternalDecl
 from tests.conftest import _write_exec, call_script_fn, constructed_env, git_isolation_env, install_real_template
 from claudlobby.composer import (

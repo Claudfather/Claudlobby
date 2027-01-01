@@ -253,11 +253,14 @@ def deliver_held(root: Path, package, consumed=None, checkpoint=None, *, resolve
     tell an uncertain first one apart. Returns the fleets' delivered and undelivered
     recipients, keyed by selected fleet. An updater supplies a consumed mapping so
     it can save the outcomes and notice counts before removing the queue entries.
+    A busy request pauses the drain before a delivery attempt, preserving order.
     """
     from .application_messages import _alert_tiers
+    from .git_update import UpdateError
     from .message_operations import send_message
     from .message_payload import MessageBody
     from .request_queries import read_request
+    from .request_receipts import ReceiptBusy
 
     send = send_message if send is None else send
     report: dict[str, dict[str, list[str]]] = {}
@@ -294,7 +297,10 @@ def deliver_held(root: Path, package, consumed=None, checkpoint=None, *, resolve
                     # whether or not this updater is interrupted before its next save.
                     receipt = read_request(Path(root), item["fleet_uid"], item["request_id"])
                     delivered = _confirmed_retry(receipt, attempt)
-        except Exception as exc:  # One held message never stops the others.
+        except ReceiptBusy as exc:
+            # The sender may still be committing or withdrawing this hold.
+            raise UpdateError("held message request is busy, continue the same update") from exc
+        except Exception as exc:
             print(f"held-messages: one held message was not delivered ({type(exc).__name__})",
                   file=sys.stderr, flush=True)
         status = "delivered" if delivered else "undelivered"

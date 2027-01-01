@@ -273,7 +273,7 @@ def message_owner(active, monkeypatch):
 def test_owner_grant_preview_binds_git_configuration_without_a_fake_release(message_owner):
     from dataclasses import replace
     from claudlobby.command_result import CommandFailure
-    from claudlobby.installation import Installation
+    from claudlobby.standalone.installation import Installation
     from claudlobby.runtime_admission import GitCurrentRuntime
 
     store, _host, owner, ctx = message_owner
@@ -819,8 +819,8 @@ def test_feedback_console_refuses_owner_or_generation_replacement(message_owner,
 
 
 def test_fresh_initialize_is_explicit_git_and_cancel_leaves_no_identity(tmp_path, monkeypatch):
-    from claudlobby import resources
-    from claudlobby.installation import Installation
+    from claudlobby.standalone import resources
+    from claudlobby.standalone.installation import Installation
     store = OwnerAccess(tmp_path)
     terminal(monkeypatch, iter(["INITIALIZE\n"]))
     assert call(store, "initialize") == 6  # Existing missing-identity behavior.

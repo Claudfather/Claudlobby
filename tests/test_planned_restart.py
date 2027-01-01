@@ -231,7 +231,7 @@ def test_interrupted_drain_never_spends_a_second_attempt(estate, monkeypatch, ou
     assert not planned_restart.held(root)
 
 
-@pytest.mark.parametrize("cut", ["after-send", "save", "unlink", "after-unlink",
+@pytest.mark.parametrize("cut", ["busy", "after-send", "save", "unlink", "after-unlink",
                                  "reservation", "observation", "observation-cut"])
 def test_continue_preserves_the_drain_counts_before_notifying(estate, monkeypatch, cut):
     from claudlobby import update_operation
@@ -304,7 +304,17 @@ def test_continue_preserves_the_drain_counts_before_notifying(estate, monkeypatc
         if cut == "save":
             patch.setattr(store, "save", save)
         patch.setattr(type(first), "unlink", remove)
-        if cut == "observation":
+        if cut == "busy":
+            from claudlobby.git_update import UpdateError
+            from claudlobby.request_receipts import locked_request
+
+            # The sender has accepted the hold but has not released its request yet.
+            with locked_request(root, route.selected_fleet_uid, sent[0].request_id):
+                with pytest.raises(UpdateError, match="held message request"):
+                    update_operation.restore_operation(store, adapter)
+                assert first.exists() and second.exists() and not calls and not notices
+                assert not store.load().get("restart_drain")
+        elif cut == "observation":
             update_operation.restore_operation(store, adapter)
         else:
             with pytest.raises((Cut, OSError)):

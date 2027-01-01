@@ -1362,26 +1362,9 @@ epoch_to_iso_utc() {
 
 # --- tmux helpers ------------------------------------------------------------
 
-# Strip control chars and escape sequences dangerous in tmux send-keys.
-# Mirrors the clean() policy in dispatch-task.sh so the dispatch ledger
-# records what the worker receives — widen both together (parity test:
-# tests/test_claudron_query_wedge.py fixed-point case).
+# Use the same wire text for dispatch, the CLI and alert details.
 sanitize_tmux_input() {
-    local input="$1" _esc
-    # Strip whole plain-CSI sequences FIRST — once the ESC byte is converted
-    # below, only the printable remainder ("[31m") would be left to leak into
-    # the sent text. Other escape families (OSC, charset, private-marker CSI)
-    # still degrade to space + printable residue; controls are neutralized
-    # either way. Literal ESC byte via printf: BSD sed has no \x escapes.
-    _esc=$(printf '\033')
-    input=$(printf '%s' "$input" | sed "s/${_esc}\[[0-9;]*[a-zA-Z]//g")
-    # The two substitutions must stay separate: the outer capture swallows
-    # the newline BSD sed appends to an unterminated last line.
-    # Two-operand tr -s: controls become spaces rather than being deleted
-    # (deletion merges words across newlines: "do x<NL>then" -> "do xthen"),
-    # and the resulting runs squeeze to one space.
-    input=$(printf '%s' "$input" | tr -s '\000-\037\177' ' ')
-    printf '%s' "$input"
+    printf '%s' "$1" | python3 -I -S "$_LIB_COMMON_DIR/../standalone/pane_send.py" sanitize
 }
 
 # Derive tmux session name from bot directory basename (always lowercase).
@@ -2149,7 +2132,7 @@ bridge_fence_write() {
 #                                                       the whole wait
 #   the tmux pair is given, and the window waits at  -> first_use: return 1 at
 #   one of Claude's first-use screens                  once, as it does not get
-#   (pane_first_use)                                   past one by itself
+#   (window_first_use)                                   past one by itself
 #   the tmux pair is given and the session is gone  -> "crashed": return 2,
 #                                                       at once, ahead of the
 #                                                       poll
@@ -2735,7 +2718,7 @@ bot_subreaper_lost() {
 # emit_fleet_event <type> <source> [data_json] [bot_dir] [bot_id]
 # Record one fleet event on the plane — the ONE door behind fleet-pulse /
 # code-audit-sweep's checks, the keepalive tick's transitions, the vitals hook,
-# _tmux_send_miss below and every other claudlobby/_runtime_scripts/ breadcrumb. Best-effort: never
+# send_miss and every other runtime breadcrumb. Best-effort: never
 # fails the caller, because startup/observability paths must not abort on a
 # record. Identity: explicit bot_dir/bot_id win, else ambient $BOT_DIR/$BOT_ID.
 # An explicitly EMPTY bot_dir ("") forces the FLEET-level anchor (bot "fleet")
@@ -2846,103 +2829,19 @@ fleet_event_recorded() {
     return 1
 }
 
-# _tmux_send_miss <session> <socket> <reason>
-# Emit a send_miss event to the plane, attributed to the caller bot (best-effort), plus a
-# stderr breadcrumb, so a dropped cross-socket send becomes observable instead
-# of silently swallowed. Internal to bot_tmux_send. The sending bot is the
-# event's top-level "bot", resolved by emit_fleet_event from BOT_DIR / BOT_ID.
-_tmux_send_miss() {
-    local session="$1" socket="$2" reason="$3"
-    local data
-    data=$(printf '{"socket":"%s","session":"%s","reason":"%s"}' \
-        "$(json_escape "$socket")" "$(json_escape "$session")" "$reason")
-    emit_fleet_event send_miss dispatch "$data"
-}
-
 # bot_tmux_send <peer_socket> <session> <text>
-# The ONE safe cross-socket send. Prechecks that <session> exists on
-# <peer_socket>, sanitizes (sanitize_tmux_input), then hands off to
-# pane_send_verified for the settle / Enter / verify-retry. On a miss — empty
-# socket, or session absent
-# on that socket — it emits a send_miss event + stderr breadcrumb and returns
-# non-zero, replacing the old silent `|| true` at every cross-socket call site.
-# Residual TOCTOU (the session dying between precheck and send) surfaces as a
-# non-zero send-keys exit, logged best-effort by the caller, never swallowed.
+# The worker sanitizes once and computes the wire proof from the same bytes
+# that it sends, before adding the Plane trailer. No payload round trip here.
 bot_tmux_send() {
     local peer_socket="${1?Usage: bot_tmux_send <peer_socket> <session> <text>}"
     local session="${2:?Usage: bot_tmux_send <peer_socket> <session> <text>}"
     local text="${3:?Usage: bot_tmux_send <peer_socket> <session> <text>}"
 
-    if [ -z "$peer_socket" ]; then
-        _tmux_send_miss "$session" "$peer_socket" "no-socket"
-        echo "bot_tmux_send: no socket resolved for session '$session' — send dropped (logged)" >&2
-        return 1
-    fi
-    if ! bot_tmux "$peer_socket" has-session -t "$session" 2>/dev/null; then
-        _tmux_send_miss "$session" "$peer_socket" "no-session"
-        echo "bot_tmux_send: session '$session' not found on socket '$peer_socket' — send dropped (logged)" >&2
-        return 1
-    fi
-    local safe
-    safe=$(sanitize_tmux_input "$text")
-    # chunk P (#1501): the plane routing trailer. When the emitting door set
-    # PLANE_MSG_ID (dispatch-task, report-back, briefing-trigger -- the doors
-    # that emit a plane communication and send through tmux), append it as
-    # a marker on its OWN final line, AFTER sanitize (so sanitize cannot strip
-    # the marker) and BEFORE pane_send_verified (so chunk O chunks the whole
-    # payload byte-safe and the marker rides the LAST chunk -- surviving the
-    # head loss that was #1493's measured failure). The receiver's
-    # UserPromptSubmit hook (plane-dispatch-in.sh) recognises the marker,
-    # strips it plus any `set +H; ` prefix, and records the byte length + sha256
-    # of the message it actually got, keyed to <msg_id> -- which the delivery
-    # JOIN compares to the sender's WIRE proof (fold F1), recorded just below.
-    # GRAMMAR-GUARDED (a minted msg id only), so a stray env value can never
-    # inject a newline or a stray marker glyph into the payload. A send with no
-    # PLANE_MSG_ID (a raw human prompt, a keepalive /reload) carries no trailer
-    # and is an untracked prompt by design.
-    #
-    # fold F1 -- the delivery-JOIN wire proof. The receiver used to be compared
-    # against body_sha256 (the RAW logical message), but the wire passes the
-    # payload through sanitize_tmux_input, so a multi-line / tabbed / double-
-    # spaced dispatch read TRUNCATED or ALTERED though fully delivered. Instead,
-    # record the sha256 + byte length of the EXACT bytes going on the wire for
-    # the message proper -- `safe`, AFTER sanitize and BEFORE the trailer -- and
-    # the delivery JOIN compares the receiver's arrival (which is those same
-    # bytes) against THIS. body_sha256 is UNCHANGED and untouched here.
-    PLANE_WIRE_SHA256=""; PLANE_WIRE_BYTES=""
-    local _plane_msg_pat='^msg_[0-9a-f]{32}$'
-    if [ -n "${PLANE_MSG_ID:-}" ]; then
-        # F6 (fold): the bash `=~ $` anchor matches BEFORE a trailing newline, so
-        # a value ending in a newline would pass the pattern and inject one into
-        # the payload -- reject any embedded newline outright (defense in depth;
-        # not reachable via the mint).
-        if [[ "$PLANE_MSG_ID" =~ $_plane_msg_pat ]] && [[ "$PLANE_MSG_ID" != *$'\n'* ]]; then
-            # The proof over the pre-trailer wire bytes. Exposed as globals for an
-            # IN-SHELL caller (report-back) and, when PLANE_WIRE_OUT is set,
-            # written there for a caller across the dispatch.sh subprocess
-            # boundary (dispatch-task / briefing / the task CLI). A sha-less host
-            # records the trailer but no proof, and the JOIN then stays at
-            # unconfirmed rather than fabricating a verdict.
-            PLANE_WIRE_SHA256=$(sha256_prefixed "$safe" 2>/dev/null || true)
-            if [ -n "$PLANE_WIRE_SHA256" ]; then
-                PLANE_WIRE_BYTES=$(printf '%s' "$safe" | wc -c)
-                PLANE_WIRE_BYTES=$((PLANE_WIRE_BYTES))
-                if [ -n "${PLANE_WIRE_OUT:-}" ]; then
-                    printf 'sha=%s\nbytes=%s\n' "$PLANE_WIRE_SHA256" "$PLANE_WIRE_BYTES" \
-                        > "$PLANE_WIRE_OUT" 2>/dev/null || true
-                fi
-            fi
-            safe="$safe"$'\n'"⟦plane:${PLANE_MSG_ID}⟧"
-        else
-            echo "bot_tmux_send: PLANE_MSG_ID '$PLANE_MSG_ID' is not a minted id -- no plane trailer appended" >&2
-        fi
-    fi
     local rc=0
-    pane_send_verified "$peer_socket" "$session" "$safe" || rc=$?
+    PLANE_WIRE_SHA256="" PLANE_WIRE_BYTES="" _PANE_SEND_WHY=""
+    _pane_send_payload "$peer_socket" "$session" "$text" dispatch || rc=$?
     if [ "$rc" -eq 4 ]; then
-        # The proof was prepared before admission, but no bytes crossed the
-        # pane. Clear it here: the locked helper runs in a subshell and cannot
-        # reset these caller globals or their cross-process output itself.
+        # No bytes crossed the pane. Clear both copies of the prepared proof.
         PLANE_WIRE_SHA256=""; PLANE_WIRE_BYTES=""
         if [ -n "${PLANE_WIRE_OUT:-}" ]; then
             : > "$PLANE_WIRE_OUT" 2>/dev/null || true
@@ -3026,257 +2925,12 @@ _PANE_SEND_SETTLE_DEFAULT=0.3
 # shape this whole chunk exists to end.
 _PANE_SEND_CHUNK_BYTES_DEFAULT=400
 _PANE_SEND_CHUNK_SETTLE_DEFAULT=0.15
-# The 64 UTF-8 continuation bytes (0x80-0xBF) as one literal string — the
-# membership set the splitter tests a candidate boundary byte against. Built
-# once at source time with `printf -v` (no fork, no subshell) because the split
-# runs on every send on every bot.
+# The continuation bytes used by _utf8_head.
 printf -v _PANE_UTF8_CONT \
     '\x80\x81\x82\x83\x84\x85\x86\x87\x88\x89\x8a\x8b\x8c\x8d\x8e\x8f\x90\x91\x92\x93\x94\x95\x96\x97\x98\x99\x9a\x9b\x9c\x9d\x9e\x9f\xa0\xa1\xa2\xa3\xa4\xa5\xa6\xa7\xa8\xa9\xaa\xab\xac\xad\xae\xaf\xb0\xb1\xb2\xb3\xb4\xb5\xb6\xb7\xb8\xb9\xba\xbb\xbc\xbd\xbe\xbf'
 
-# _pane_split_bytes <text> <max_bytes>
-# Fill the array _PANE_CHUNKS (and _PANE_CHUNK_N with its length) with byte
-# slices of <text>, each at most <max_bytes> bytes, whose concatenation is
-# <text> byte for byte.
-#
-# BYTES, not characters, and that is the whole difficulty. The queue this dodges
-# counts bytes, so the cap has to be a byte cap — but bash's ${#s} and ${s:i:n}
-# count CHARACTERS under a UTF-8 locale, so a naive slice would cap the wrong
-# unit and, worse, `${s:i:n}` would silently re-encode. `local LC_ALL=C` puts
-# both operators back on bytes for the duration of this function only (measured
-# in bash 3.2: the same string reads 13 outside and 17 inside). The locale stays
-# local so the send loop below, and tmux with it, runs under the caller's.
-#
-# A byte cap can land INSIDE a multibyte character, and dispatch bodies carry em
-# dashes, arrows and checkmarks routinely. So the boundary is backed off while
-# the byte that would START the next chunk is a continuation byte — at most 3
-# times, the longest continuation run a valid UTF-8 character has. Still a
-# continuation byte after three: the input is not valid UTF-8, no boundary
-# exists to find, and the cap is honoured rather than the search running on. The
-# `len > 1` guard keeps progress guaranteed for any cap, including one smaller
-# than a single character.
-#
-# NO TWO ADJACENT CHUNKS ARE EVER BYTE-IDENTICAL, and that rule is a measured
-# recipient-side defect rather than tidiness (chunk O fold, F2). Measured on
-# `claude 2.1.263` / macOS: two identical 900-byte blocks of ORDINARY numbered
-# text — not a degenerate one-character filler — arrived 900 bytes SHORT, one
-# whole block gone out of the middle; 1200 identical bytes followed by a varied
-# tail arrived whole; thirty identical 60-byte lines whose phase did not align
-# with the cap arrived whole. So the trigger is exactly `chunk[i] == chunk[i-1]`,
-# which any repeated region whose period divides the cap and starts on a chunk
-# boundary reaches — 31 identical 60-byte log lines is enough, and a dispatch
-# quoting a log or a table gets there without trying.
-#
-# The remedy is the cheapest one that cannot recur: when the chunk just cut
-# equals the one before it, cut one byte shorter and back off again. One
-# decrement settles it for good — equality requires equal LENGTHS, so a shorter
-# chunk cannot match its predecessor — and a wholly degenerate payload simply
-# alternates 900/899. `len > 1` still floors it, so a cap of 1 (no shipped
-# configuration has one) keeps its stated bound: adjacent 1-byte chunks may
-# repeat, because the alternative is no progress at all.
-#
-# Pure builtins — no fork per chunk, no python, no iconv. This is on every
-# dispatch, every boot, every bot, including the Pi. The rule costs one string
-# compare per chunk and nothing at all on the single-chunk sends that are most
-# of them.
-_pane_split_bytes() {
-    local LC_ALL=C
-    local text="$1" max="$2"
-    local total=${#text} i=0 len back c lim chunk prev=""
-    # Cleared, not just re-counted: entries past _PANE_CHUNK_N would otherwise
-    # hold a previous payload's bytes for the life of the shell, and keepalive's
-    # is a long one.
-    _PANE_CHUNKS=()
-    _PANE_CHUNK_N=0
-    if [ "$total" -eq 0 ]; then
-        # An empty payload is still one send. Returning zero chunks would make
-        # the caller send NOTHING, turning an empty dispatch into a silent no-op.
-        _PANE_CHUNKS[0]=""
-        _PANE_CHUNK_N=1
-        return 0
-    fi
-    while [ "$i" -lt "$total" ]; do
-        # `lim` is the cap THIS boundary is allowed, and it is what the
-        # invalid-UTF-8 fallback honours rather than `max` — otherwise the
-        # identical-chunk retry below would hand back the byte it just gave up
-        # and loop for ever on a payload that is both degenerate and not UTF-8.
-        lim=$max
-        while :; do
-            len=$lim
-            if [ $((i + len)) -lt "$total" ]; then
-                back=0
-                c=${text:$((i + len)):1}
-                while [ "$len" -gt 1 ] && [ "$back" -lt 3 ]; do
-                    case "$_PANE_UTF8_CONT" in *"$c"*) ;; *) break ;; esac
-                    len=$((len - 1))
-                    back=$((back + 1))
-                    c=${text:$((i + len)):1}
-                done
-                # Three back-offs and still mid-character: not valid UTF-8.
-                # Honour the cap rather than walking backwards through the
-                # whole chunk.
-                case "$_PANE_UTF8_CONT" in *"$c"*) len=$lim ;; esac
-            fi
-            chunk=${text:i:len}
-            # The F2 rule. Only an EQUAL chunk retries, and it retries once:
-            # `lim` strictly decreases, so the next candidate is shorter than
-            # `prev` and cannot match it. This codes around a `claude` TUI quirk
-            # (two byte-identical adjacent chunks lose one), so it is pinned to a
-            # binary that moves: harness/send-size-probe.sh --filler ident2 is the
-            # re-measurement instrument (#1493); re-run it on a claude-major bump.
-            [ "$chunk" = "$prev" ] && [ "$len" -gt 1 ] || break
-            lim=$((len - 1))
-        done
-        _PANE_CHUNKS[$_PANE_CHUNK_N]=$chunk
-        _PANE_CHUNK_N=$((_PANE_CHUNK_N + 1))
-        prev=$chunk
-        i=$((i + len))
-    done
-}
-
-# _pane_send_keys_arg <chunk>
-# Set _PANE_SEND_ARG to the argument that makes tmux type <chunk> VERBATIM.
-#
-# ONE rule, and it is a measurement rather than a precaution. tmux parses its
-# argv as a COMMAND LIST, so a `;` that ENDS an argument is a command separator
-# and not a character. Measured against tmux 3.6a on a real pane running `cat`:
-# `A;` arrived as `A`, `B;;` as `B;`, and a lone `;` as nothing at all — at rc
-# 0, silently, so no caller could ever have noticed. Reproduced end to end, a
-# 2100-byte payload whose byte 900 was a `;` arrived 2099 bytes long.
-#
-# The single-send era hid nearly all of it: only the payload's LAST byte was
-# ever at risk. Chunking moves the exposure to every boundary — 0.15% of the
-# boundaries this repository's own prose produces, and higher for a dispatch
-# quoting shell or JS, where `;` is a line ending.
-#
-# The repair is the escape tmux itself unescapes: drop the trailing `;` and
-# append `\;`. Round trips measured on that same pane — `A\;` -> `A;`,
-# `a;\;` -> `a;;`, `\;` -> `;`, and `a\\;` -> `a\;`, so a payload whose last two
-# bytes are a BACKSLASH and a semicolon round-trips as well, which the raw send
-# did NOT (it arrived `a;`, the backslash eaten). A backslash anywhere else is
-# already literal (`a\;b` and `a\b` both arrived unchanged), so nothing else is
-# touched. The escaped argument is one byte longer than the chunk; at the 900
-# cap that is 901 bytes on the wire, still ~120 under the 1024 the pty holds.
-#
-# Sets a global rather than printing its answer: this runs per chunk on every
-# dispatch, every boot, every bot, and a command substitution would fork for it.
-_pane_send_keys_arg() {
-    _PANE_SEND_ARG="$1"
-    case "$_PANE_SEND_ARG" in
-        *\;) _PANE_SEND_ARG="${_PANE_SEND_ARG%\;}\\;" ;;
-    esac
-}
-
-# Drop the payload the last split left resident. _PANE_CHUNKS has to be a global
-# — bash 3.2 has no way to hand an array back — so without this the bytes of the
-# last thing a bot sent stay live for the whole life of the shell, and
-# keepalive's is a shell that runs for the life of the host.
-_pane_forget_chunks() {
-    unset _PANE_CHUNKS
-    _PANE_CHUNK_N=0
-}
-
-# _pane_send_partial <session> <idx> <n>
-# A chunk failed mid-payload (chunk O fold, F6): <idx> chunks are already typed,
-# no Enter has gone, and the residue sits in the input box where the NEXT send
-# will concatenate onto it.
-#
-# Disclosed, never repaired here. The obvious clear is a `C-c`, and a second
-# Ctrl-C in Claude Code EXITS the session — a failure path that can kill a bot
-# is worse than the residue it tidies. The verify/recovery path above already
-# owns what happens next; this rung owns the record, which the residue otherwise
-# leaves nowhere at all.
-#
-# send_miss, not a new event name: the send did NOT land, which is exactly what
-# fleet-pulse's escalation reads that event to mean. send_retry is the opposite
-# case — the payload reached the pane and only the Enter was swallowed — and
-# blurring the two would misroute both.
-_pane_send_partial() {
-    local LC_ALL=C
-    local session="$1" idx="$2" n="$3"
-    local k=0 bytes=0
-    while [ "$k" -lt "$idx" ]; do
-        bytes=$((bytes + ${#_PANE_CHUNKS[$k]}))
-        k=$((k + 1))
-    done
-    printf 'pane_send: chunk %s of %s failed -- %s bytes left unsubmitted in the box\n' \
-        "$((idx + 1))" "$n" "$bytes" >&2
-    emit_fleet_event send_miss dispatch \
-        "$(printf '{"session":"%s","reason":"chunk-send-failed","partial":"%s/%s","unsubmitted_bytes":%s}' \
-            "$(json_escape "$session")" "$((idx + 1))" "$n" "$bytes")"
-}
-
-# _pane_send_payload <socket> <session> <text>
-# The keystroke half of a send: <text> into the pane, chunked, no Enter. The one
-# home for it, so pane_send_verified and the repair path below cannot diverge on
-# how a payload reaches a pty.
-#
-# `-l --` on every chunk. `-l` is load-bearing on its own, independent of the
-# chunking: without it tmux looks the argument up as a KEY NAME first, so a
-# chunk that happens to spell one ("Enter", "Space", "BSpace") would be sent as
-# that key instead of as its characters — a hazard the single-send shape hid
-# only because a whole dispatch never spells a key name, and one that slicing a
-# payload into 900-byte pieces does not create but does make thinkable. `--`
-# ends option parsing so a chunk beginning with `-` is text, not a flag. Byte
-# transparency of the pair was verified against tmux 3.6a on a real pane
-# (backslashes, quotes, `$`, backticks and multibyte all round-tripped identical).
-_pane_send_payload() {
-    local socket="$1" session="$2" text="$3"
-    local max="${PANE_SEND_CHUNK_BYTES:-$_PANE_SEND_CHUNK_BYTES_DEFAULT}"
-    # A malformed knob falls back to the default rather than aborting a send:
-    # this runs inside startup and watchdog paths, and a typo in an env file
-    # must not be able to strand a bot.
-    case "$max" in ''|*[!0-9]*) max=$_PANE_SEND_CHUNK_BYTES_DEFAULT ;; esac
-    max=$((10#$max))
-    if [ "$max" -le 0 ]; then
-        # The pre-#1493 shape, including the absent -l. The probe's control arm
-        # has to exercise the primitive as production ran it; a control that
-        # differs anywhere is measuring something else.
-        #
-        # ONE deliberate difference (chunk O fold, F1): the trailing-`;` guard
-        # applies here too. The pre-fix primitive had that bug on the payload's
-        # LAST byte, and leaving it in would make the control measure a `;` as
-        # well as the pty queue — two mechanisms, one number.
-        #
-        # An off switch says so out loud (F8). PANE_SEND_CHUNK_BYTES reaches a
-        # bot through `fleet.yaml env:` -> bot.conf, so a fleet can restore the
-        # pre-fix send without meaning to; a silent no-op is how a disarmed door
-        # reads as a broken one.
-        printf 'pane_send: chunking OFF (PANE_SEND_CHUNK_BYTES=0) -- sends over 1 KB can lose their head on macOS\n' >&2
-        _pane_send_keys_arg "$text"
-        bot_tmux "$socket" send-keys -t "$session" "$_PANE_SEND_ARG"
-        return $?
-    fi
-    _pane_split_bytes "$text" "$max"
-    local idx=0
-    local settle="${PANE_SEND_CHUNK_SETTLE_S:-$_PANE_SEND_CHUNK_SETTLE_DEFAULT}"
-    # Validated for the same reason the cap is, and one direction further: a
-    # `sleep` that rejects its argument returns non-zero, and `[ ] || sleep` is
-    # a compound whose failure ABORTS the caller under set -e — so a typo in an
-    # env file would strand a bot half way through a payload rather than merely
-    # mistiming it. Digits with at most one decimal point; anything else is the
-    # default.
-    case "$settle" in
-        ''|*[!0-9.]*|*.*.*|.) settle="$_PANE_SEND_CHUNK_SETTLE_DEFAULT" ;;
-    esac
-    while [ "$idx" -lt "$_PANE_CHUNK_N" ]; do
-        # Between chunks only. A single-chunk payload — every send under the cap,
-        # which is most of them — pays nothing at all for this. It is half the
-        # mechanism, not a garnish: the cap keeps a chunk from FILLING the pty
-        # queue and this is what gives the reader time to empty it, so
-        # tests/test_pane_send_verified.sh counts the calls (a mutant that
-        # deleted this line passed the whole suite before it did).
-        [ "$idx" -eq 0 ] || sleep "$settle"
-        _pane_send_keys_arg "${_PANE_CHUNKS[$idx]}"
-        if ! bot_tmux "$socket" send-keys -t "$session" -l -- "$_PANE_SEND_ARG"; then
-            _pane_send_partial "$session" "$idx" "$_PANE_CHUNK_N"
-            _pane_forget_chunks
-            return 1
-        fi
-        idx=$((idx + 1))
-    done
-    _pane_forget_chunks
-    return 0
-}
+# The caller holds the recipient lock through typing, verification and Enter.
+# On partial failure only the failed index, total and byte count cross back.
 # Verify budget: how long to let the input box clear on its own before
 # concluding the Enter was swallowed, as a poll interval x a tick count (both
 # named, so the resulting budget is readable here rather than only derivable
@@ -3313,30 +2967,6 @@ _PANE_SEND_SHOWN_TICKS_DEFAULT=50
 # with a message queued or not, and four Enters piled up behind a stopped TUI
 # and read together submitted the text once (2 of 2 idle, 1 of 1 mid-turn).
 _PANE_SEND_ENTER_TRIES_DEFAULT=4
-# A send past a few hundred characters is rendered as a collapsed placeholder
-# instead of the literal text, so no text probe can see an unsubmitted large
-# payload. Matching the placeholder is what lets a stuck dispatch — the failure
-# this helper exists for — be detected at all.
-#
-# Claude Code writes "[Pasted text #N]", or "[Pasted text #N +M lines]" when the
-# block has line breaks ("+1 line" for one). The box wraps it as it wraps words,
-# so its readers drop every blank first and one drawn over two rows reads as one
-# on a single row (#3309). The marker is its start; the pattern is the whole of
-# it, M as group 2, with bracket expressions because awk -v eats backslashes.
-_PANE_PASTE_COLLAPSE_MARKER='[Pastedtext'
-_PANE_PASTE_CHIP_RE='[[]Pastedtext#[0-9]+([+]([0-9]+)lines?)?[]]'
-# RETIRED (#1082). This was a fixed-length prefix meant to dodge the input box's
-# wrapping — "a probe beyond this straddles a wrap point and cannot match any
-# single rendered line". The reasoning was right and the remedy could not work:
-# the box WORD-wraps, so the first rendered line is a variable length that can
-# fall BELOW any constant chosen here. Measured at 55 chars against this 60, on a
-# payload sitting plainly in the box. A constant cannot track a moving wrap point.
-#
-# pane_shows_payload now reverses the containment and takes the FULL payload, so
-# there is nothing left to truncate. Kept as a tombstone rather than deleted
-# silently: the next person to hit a wrap problem should find out that a prefix
-# probe was tried and why it failed, not reinvent it.
-
 # Readiness budget: how long to wait for the TUI to draw its input box before
 # sending into it (#860). Sized off the measured draw, not a guess — a
 # production-shaped bot (plugins + MCP servers + channels) takes 10-19s to
@@ -3350,8 +2980,7 @@ _PANE_PASTE_CHIP_RE='[[]Pastedtext#[0-9]+([+]([0-9]+)lines?)?[]]'
 # gate: a send is only ever LOST into a pane whose TUI has not drawn, and the
 # only caller that injects into a possibly-undrawn TUI is start-bot on a cold
 # boot. Every other caller of pane_send_verified — report-back/dispatch via
-# bot_tmux_send, keepalive's reload, bot handoff via pre-stop-handoff.sh
-# --explicit — targets an already running bot whose box exists by definition,
+# bot_tmux_send and keepalive’s reload — targets an already running bot whose box exists by definition,
 # so for them the wait is pure downside: an empty capture (a stubbed tmux, a
 # session dying mid-send) is indistinguishable from pre-draw, and waiting it
 # out would block a worker's report-back for the whole budget. Measured the
@@ -3360,7 +2989,7 @@ _PANE_PASTE_CHIP_RE='[[]Pastedtext#[0-9]+([+]([0-9]+)lines?)?[]]'
 _PANE_READY_POLL_S=0.5
 _PANE_READY_TICKS_BOOT=90
 
-# Readiness verdicts — what pane_await_input_box observed BEFORE the send. A
+# Readiness verdicts — what the pane reader observed BEFORE the send. A
 # glyph-less pane has two causes with opposite correct responses (mid-turn,
 # where retrying would inject into a working session, and box-never-drawn,
 # where the payload is gone and only a resend recovers it), and a capture cannot
@@ -3386,61 +3015,12 @@ _PANE_READY_TICKS_BOOT=90
 _PANE_RECOVER_TICKS_DEFAULT=60
 
 _PANE_BOX_DRAWN='drawn'            # glyph seen before sending — the box existed
-_PANE_BOX_NEVER='never-drawn'      # armed, polled the whole budget, pane stayed empty
-_PANE_BOX_UNVERIFIED='unverified'  # armed but unclassifiable (content without a glyph, or capture failed)
-_PANE_BOX_UNWAITED='unwaited'      # wait not armed — no observation, so no opinion
-# Prompt-glyph anchor. Alternation rather than a [>❯] bracket expression so the
-# multibyte glyph stays one literal byte sequence under any locale — byte-safe by
-# construction rather than by luck. _IDLE_PATTERN_BASE below spells it the same
-# way, for the same reason (#2072).
-_PANE_INPUT_GLYPH_RE='^[[:space:]]*(>|❯)'
-# The top border of an input box taller than the pane. Claude Code keeps the
-# box's last rows in view and draws "↑ N more" inside its top border, at the
-# left (the session label sits at the right); the hidden rows above include the
-# prompt line. Matched under LC_ALL=C as bytes: the group keeps the rule
-# glyph's three bytes together (no interval: mawk has none).
-_HELD_MARK_RE='^(─)+ ↑ [0-9]+ more '
-
-# pane_input_region <pane_text>
-# The input-box slice of a captured pane on stdout: the last prompt-glyph line
-# through the end of the capture.
-#
-# Anchored to the glyph rather than taken at a fixed tail depth because the
-# number of lines BELOW the input line is variable — box border, hint line and
-# mode footer at rest, more while an agent tree is drawn — so no fixed depth
-# reaches the input line in every state. A depth padded for the worst case
-# instead reaches UP into the transcript, where a cleanly-submitted command is
-# still visible, and would re-fire Enter at an already-idle prompt.
-#
-# Empty output when the pane has no prompt glyph at all. That alone does not
-# mean nothing sits unsubmitted: a box taller than the pane has lost its prompt
-# line, and the send reads that box's bottom edge instead
-# (pane_box_end_shows_payload, #2669).
-#
-# One awk pass, not grep|tail|cut to find the anchor plus a second serialization
-# through sed to re-slice the same text: this runs per poll tick, and the
-# cold-start bottleneck is CPU, not IO (documentation/runbooks/audit-cold-start-timing.md)
-# — forks here land while every bot on the box is starting at once.
+# The boot sampler reads the last prompt through the bottom of the pane.
+# Actual sends inspect the box and any offscreen prompt tail in one call.
 pane_input_region() {
-    printf '%s\n' "$1" | awk -v re="$_PANE_INPUT_GLYPH_RE" '
-        { line[NR] = $0; if ($0 ~ re) last = NR }
-        END { if (last) for (i = last; i <= NR; i++) print line[i] }'
+    printf '%s' "$1" | python3 -I -S "$_LIB_COMMON_DIR/../standalone/pane_state.py" region
 }
 
-# pane_holds_unsubmitted <pane_text> <probe>
-# Returns 0 when the input box still holds an unsubmitted payload: <probe> is
-# visible inside it, or the box shows the collapsed-paste placeholder.
-#
-# Positive evidence only. A cleanly-submitted send leaves the box empty and
-# matches neither, and a send that was QUEUED against a busy pane leaves only
-# the TUI's own hint text there, which matches neither either — so the retry
-# cannot fire on a send that actually landed.
-# The same predicate as pane_shows_payload, narrowed to the input region: "is it
-# still pending" is "is it visible" asked of the box alone. Delegating rather than
-# repeating the match keeps one home for what counts as the payload — the literal
-# text or the collapsed-paste placeholder — so the two can never disagree about it.
-# An empty box is asked first (_pane_box_is_empty): it holds nothing, whatever its
-# hint or the lines under it say.
 # ── #1236 verify-tick instrumentation ────────────────────────────────────────
 # INSTRUMENT ONLY. Nothing below changes a single decision pane_send_verified
 # makes; it records why the decision came out the way it did.
@@ -3449,7 +3029,7 @@ pane_input_region() {
 # where pane_holds_unsubmitted returned false -- production had zero send_retry
 # across 19 stranded bots, and the sampler reproduced it at ~1-in-3 under load
 # -- and nobody knew WHY the predicate returned false. Three candidates: render
-# lag at tick 1, the _PANE_MIN_VISIBLE_MATCH floor, chrome the stripper misses.
+# lag at tick 1, the visible text length floor, chrome the stripper misses.
 # Its run could not tell them apart: clean boots read the same empty box at
 # tick 1 as held ones. The mechanism came from a reproduction instead: a busy
 # TUI that reads the text and its Enter in one read keeps the Enter as an
@@ -3465,558 +3045,27 @@ pane_input_region() {
 # exactly the one being measured. The tick loop already captures the pane, so
 # the trace reuses that frame rather than adding a capture-pane fork per tick.
 
-# _pane_trace_candidate <pane_text> <payload>
-# Which of the three candidates explains this frame, as one token.
-#
-# Mirrors pane_shows_payload step for step, and tests/test_pane_verify_trace.sh
-# asserts the two never disagree across the whole pane-fixture corpus -- a
-# reconstruction that drifts from the decision it explains is worse than none.
-#
-#   no-region      no prompt glyph at all: the box is not drawn yet
-#   empty-box      glyph present, nothing or only a hint after it
-#   below-floor    text present, ALL of it under the floor
-#   not-substring  text at or over the floor, none of it part of the payload
-#   held           the predicate sees the payload
-#
-# empty-box is split from below-floor deliberately. The floor candidate is about
-# a PARTIALLY painted box being skipped; a box with nothing in it is not that,
-# it is either render lag or a genuine submit. Folding them together would blur
-# the exact two the instrument exists to separate.
+# The offline trace and the live decision use the same input-box observation.
+# Recording a tick below still writes only its original bytes.
 _pane_trace_candidate() {
-    local pane="$1" payload="$2" region line stripped floor first="" seen_first=0
-    region=$(pane_input_region "$pane")
-    if [ -z "$region" ]; then
-        # A box taller than the pane, read as pane_holds_unsubmitted reads it (#2669).
-        if [ -n "$payload" ] && pane_box_end_shows_payload "$pane" "$payload"; then
-            printf 'held'
-        else
-            printf 'no-region'
-        fi
-        return 0
-    fi
-    if _pane_box_is_empty "$region" "$payload"; then printf 'empty-box'; return 0; fi
-    if _pane_shows_paste "$region"; then printf 'held'; return 0; fi
-    [ -n "$payload" ] || { printf 'no-payload'; return 0; }
-    floor=$_PANE_MIN_VISIBLE_MATCH
-    [ "${#payload}" -lt "$floor" ] && floor=${#payload}
-    # HELD is decided exactly as pane_shows_payload decides it -- any line at or
-    # over the floor that is part of the payload. That equivalence is asserted
-    # over the whole fixture corpus and must not drift.
-    while IFS= read -r line; do
-        stripped=$(_pane_strip_chrome "$line")
-        if [ "$seen_first" -eq 0 ]; then first="$stripped"; seen_first=1; fi
-        if [ "${#stripped}" -ge "$floor" ]; then
-            case "$payload" in *"$stripped"*) printf 'held'; return 0 ;; esac
-        fi
-    done <<EOF
-$region
-EOF
-    # NOT held. Which candidate is judged on the INPUT LINE, not on the region,
-    # and that is a correction the first real strand forced. The region runs
-    # from the glyph line to the bottom of the pane, so it always also contains
-    # the box border and the mode footer -- measured at 80 and 77 chars on a
-    # real stranded boot. Both clear the 12-char floor and neither is part of
-    # any payload, so judging on the region made `not-substring` fire on every
-    # not-held frame and swallow the empty-box case underneath it. Chrome that
-    # is ALWAYS present cannot discriminate anything; only the line the payload
-    # would occupy can. The trace retains the raw frame for an independent
-    # reading when this rule gets it wrong.
-    if [ -z "$first" ]; then printf 'empty-box'
-    elif [ "${#first}" -lt "$floor" ]; then printf 'below-floor'
-    else printf 'not-substring'; fi
-    return 0
+    printf '%s\0%s' "$1" "$2" | python3 -I -S "$_LIB_COMMON_DIR/../standalone/pane_state.py" pending
 }
 
-# _pane_verify_trace <tick> <box> <pane_text> <payload>
-# Record one verify tick. Always rc 0 -- a tracer that could fail is a tracer
-# that can change an outcome.
-#
-# TWO printf REDIRECTS AND NOTHING ELSE, and that is the entire design. The
-# first version of this did the strip/floor/substring analysis inline and cost
-# **202ms per tick against a 200ms poll interval** -- measured, not feared. It
-# more than doubled the tick period, on the exact hot path whose timing is the
-# thing under suspicion. Running the control with that in place would have shown
-# the strand suppressed and implicated timing, when the instrument caused it.
-#
-# So the tick does the cheapest thing that loses no information: dump the raw
-# frame, as the look got it from pane_capture. Derive any fields offline from
-# those bytes. No forks, no subshells,
-# no command substitution: those are what cost the 202ms.
-_pane_verify_trace() {
-    [ -n "${PANE_VERIFY_TRACE:-}" ] || return 0
-    printf '%s' "$3" > "$PANE_VERIFY_TRACE/tick-$1.pane" 2>/dev/null
-    printf '%s\t%s\n' "$1" "$2" >> "$PANE_VERIFY_TRACE/ticks.tsv" 2>/dev/null
-    return 0
-}
-
+# A matching wrapped line or paste in the box warrants another look after Enter.
+# Failure to read the box is neither a positive match nor proof of submission.
 pane_holds_unsubmitted() {
-    local region
-    region=$(pane_input_region "$1")
-    # No prompt line in view: a box taller than the pane (#2669).
-    [ -n "$region" ] || { pane_box_end_shows_payload "$1" "$2"; return; }
-    _pane_box_is_empty "$region" "$2" && return 1
-    pane_shows_payload "$region" "$2"
+    local result
+    result=$(_pane_trace_candidate "$1" "$2") || return 2
+    [ "$result" = held ]
 }
 
-# pane_await_input_box <socket> <session>
-# Block until the pane has an input box to receive keystrokes, bounded, and echo
-# what was observed: drawn / never-drawn / unverified / unwaited (see the verdict
-# constants above). Always rc 0 — the verdict is the return value, and a caller
-# that cannot proceed is not this function to decide.
-#
-# Echoing a verdict rather than returning a bare pass/fail is the point. "Budget
-# expired" and "never looked" and "looked and could not tell" are three different
-# states, and collapsing them to rc 1 is what made the original gate a single
-# predicate: the verify downstream needs to know WHICH, because it is the only
-# thing that can disambiguate a glyph-less pane later.
-#
-# The box's ABSENCE is the readiness signal, and it is the only signal that
-# means one thing. Measured on real boots rather than inferred: before the TUI
-# renders, the pane is EMPTY — not glyph-less-with-content, zero bytes — and
-# once drawn it keeps its box in every state, mid-turn included (the input
-# region stayed constant across a 30s streaming turn). So a pane with no prompt
-# glyph has not drawn yet, and a busy pane still has one, which is why gating
-# here cannot stall a dispatch to a working bot.
-#
-# Two other discriminators were measured and rejected: classify_pane, because a
-# box holding text reads UNKNOWN rather than IDLE (pane_is_idle wants the glyph
-# at end-of-line); and "glyph-less and not busy", because a real thinking pane
-# can lack the esc-to-interrupt affordance, so that gate would have injected a
-# payload into a working session — a worse failure than the one being fixed.
-#
-# Captures BEFORE sleeping, so an already-drawn pane pays one capture and no
-# latency. A capture failure ends the wait rather than burning the budget on a
-# dead pane: the send below is best-effort and owns that outcome.
+# Only startup arms the pre-draw wait. Routine sends pay no process or wait.
 pane_await_input_box() {
-    local socket="$1" session="$2" pane tick=0
-    # Default 0 (no wait). Boot injectors arm it UNCONDITIONALLY — an inherited
-    # override is IGNORED on the boot path (start-bot.sh:371,381 assign
-    # PANE_READY_TICKS=$_PANE_READY_TICKS_BOOT rather than `${PANE_READY_TICKS:-...}`,
-    # so the `:-` convention one screen up does NOT hold there). Exporting this
-    # knob and measuring no change means the knob never moved, not that the wait
-    # does not matter — the manufactured-null class (#1084, #1109). #1115 tracks
-    # making the boot sites honour an override; when it lands, this reads "arm it
-    # as a default" and the two call sites are the thing to re-check.
-    # The other overridable pane knobs (PANE_READY_POLL_S, PANE_SEND_SETTLE_S,
-    # PANE_SEND_VERIFY_TICKS, PANE_RECOVER_TICKS, and #1236's PANE_SEND_SHOWN_TICKS
-    # and PANE_SEND_ENTER_TRIES)
-    # have NO such defeat site: swept
-    # 2026-08-08, start-bot.sh is the only PRODUCTION caller that assigns a PANE_*
-    # knob, and it assigns only this one. Harnesses do set the others
-    # (validate-bot-change.sh:54, tests/) — that is a caller choosing a value,
-    # which is the override convention working rather than being defeated. #1117.
     local ticks="${PANE_READY_TICKS:-0}"
-    [ "$ticks" -gt 0 ] || { printf '%s\n' "$_PANE_BOX_UNWAITED"; return 0; }
-    while [ "$tick" -lt "$ticks" ]; do
-        pane=$(trap - ERR; bot_tmux "$socket" capture-pane -t "$session" -p 2>/dev/null) \
-            || { printf '%s\n' "$_PANE_BOX_UNVERIFIED"; return 0; }
-        # Ready on a glyph — the box exists, send into it. Matches the glyph SSOT
-        # directly rather than through pane_input_region: the question here is
-        # only "is there a box", not "what is in it", and slicing the region
-        # costs an awk buffer-and-reslice per tick (measured ~26% more than the
-        # grep) for a substring nothing reads. Same style as pane_is_idle.
-        # Blankness first, with a builtin, because it is the answer on every
-        # waiting tick and a blank pane cannot hold a glyph. The grep and the
-        # tr-pipeline below are 5 forks that a pre-draw pane never needed; this
-        # ordering spends 0 on the common case. Measured on this host: ~2.7ms of
-        # fork per waiting tick removed, ~0.5s of CPU across an 8-bot cold boot.
-        case "$pane" in
-            *[![:space:]]*) ;;
-            *)  tick=$((tick + 1))
-                sleep "${PANE_READY_POLL_S:-$_PANE_READY_POLL_S}"
-                continue ;;
-        esac
-        printf '%s\n' "$pane" | grep -qE "$_PANE_INPUT_GLYPH_RE" \
-            && { printf '%s\n' "$_PANE_BOX_DRAWN"; return 0; }
-        # Content, but no glyph. Waiting is only ever right while the pane looks
-        # un-rendered — pre-draw is EMPTY, measured at zero bytes until the TUI
-        # paints — so this is usually something that will never grow a box: a
-        # shell, a crashed session, a non-TUI command. Sitting out the budget on
-        # one buys nothing and costs the caller everything (see the opt-in note on
-        # _PANE_READY_TICKS_BOOT), so the wait ends here.
-        #
-        # But "usually" is not "always", and an earlier cut of this gate asserted
-        # the certain form — that such a pane is definitionally not a TUI. It
-        # cannot know that: a TUI caught mid-paint has content and no glyph yet,
-        # and one capture cannot separate it from a dead shell. Hence UNVERIFIED
-        # rather than drawn — stop blocking, but do not claim a box was confirmed.
-        printf '%s\n' "$_PANE_BOX_UNVERIFIED"
-        return 0
-    done
-    printf '%s\n' "$_PANE_BOX_NEVER"
-}
-
-# pane_shows_payload <text> <probe>
-# Returns 0 when <text> shows the payload: the probe itself, or the collapsed-paste
-# placeholder. The one definition of "the payload is visible here" — pane_holds_
-# unsubmitted asks it of the input region, the recovery path asks it of the whole
-# frame, and the difference between them is only which slice is handed in.
-#
-# Asked of a whole capture it means "did this ever arrive", because a submitted
-# payload leaves the box and is echoed into the transcript above it. Asked of the
-# region alone it means "is this still pending".
-#
-# The collapse marker counts: a payload past the paste threshold renders as
-# [Pasted text #N] and its literal text appears nowhere, so matching on text alone
-# would read a landed paste as a vanished one.
-# _PANE_MIN_VISIBLE_MATCH — floor on how much rendered text may vouch for a
-# payload. REVERSED containment needs one, and it is load-bearing rather than
-# tidy: the empty string is a substring of every payload, so an EMPTY box would
-# otherwise read as HELD and fire a ghost Enter into an idle pane — the exact
-# failure the positive-evidence-only rule exists to prevent. Floored at the
-# payload length for short sends, so `/reload` still vouches for itself.
-_PANE_MIN_VISIBLE_MATCH=12
-
-# _pane_strip_chrome <rendered_line>
-# The rendered line with the renderer's own decoration removed, so what is left
-# is candidate payload text.
-#
-# The separator the TUI puts after the prompt glyph is U+00A0 NON-BREAKING SPACE,
-# not an ASCII space — and `[[:space:]]` does not match it. That cost a real
-# regression here: reversed containment on an unstripped line kept a leading NBSP
-# and stopped being a substring of the payload, so a plainly-held `/claudna:session
-# resume --auto` read as NOT held. The old forward containment never noticed,
-# because searching WITHIN a line tolerates leading chrome; asking whether the
-# line is part of the payload does not.
-#
-# Parameter expansion rather than sed: bash 3.2 is the shebang target, portable
-# NBSP handling in sed differs across BSD and GNU, and this runs per rendered
-# line on the send-verify hot path.
-_pane_strip_chrome() {
-    local s="$1" nbsp
-    nbsp=$(printf '\302\240')
-    while :; do
-        case "$s" in
-            ' '*|"$(printf '\t')"*) s="${s#?}" ;;
-            "$nbsp"*)               s="${s#"$nbsp"}" ;;
-            '❯'*)                   s="${s#❯}" ;;
-            '>'*)                   s="${s#>}" ;;
-            *) break ;;
-        esac
-    done
-    while :; do
-        case "$s" in
-            *' '|*"$(printf '\t')") s="${s%?}" ;;
-            *"$nbsp")               s="${s%"$nbsp"}" ;;
-            *) break ;;
-        esac
-    done
-    printf '%s' "$s"
-}
-
-# _pane_shows_paste <text>
-# Returns 0 when <text> shows a paste placeholder, on one row or wrapped over
-# two. The awk reads all of its input, so it cannot close the pipe on a long
-# capture and have pipefail turn a match into a miss (#2428). Text without a
-# "[", such as the empty box a submit leaves, pays no fork.
-_pane_shows_paste() {
-    case "$1" in *'['*) ;; *) return 1 ;; esac
-    printf '%s\n' "$1" | LC_ALL=C awk -v marker="$_PANE_PASTE_COLLAPSE_MARKER" '
-        { gsub(/[ \t\r]/, ""); gsub("\302\240", ""); text = text $0 }
-        END { exit (index(text, marker) ? 0 : 1) }'
-}
-
-# _pane_box_is_empty <region> <payload>
-# Returns 0 when the input box (pane_input_region's output) is empty: its line
-# holds only a hint, which pane_capture prints as Try "...", or nothing at all
-# with the rule under the box right below it. Such a box shows no payload,
-# whatever its hint or the lines under it say.
-#
-# The box's rule starts in column 0 and the rows typed into a box are indented,
-# so a payload that begins with a blank line, or a rule of its own, is no empty
-# box. A region that begins with an indented row begins inside a payload, where a
-# wrap put the prompt sign, so it is never an empty box (as _held_box_region reads
-# it). A payload that itself begins with Try " looks like a hint here, so for it
-# only a bare box is empty, and the rest is compared as any text is. No fork:
-# this runs on every look of every send.
-_pane_box_is_empty() {
-    local text="${1%%$'\n'*}"
-    text="${text//$'\302\240'/ }"
-    case "$text" in [[:space:]]*) return 1 ;; esac
-    case "$text" in '❯'*) text="${text#❯}" ;; *) text="${text#>}" ;; esac
-    text="${text#"${text%%[![:space:]]*}"}"
-    case "$text" in
-        '') case "${1#*$'\n'}" in '─'*) return 0 ;; esac ;;
-        'Try "'*'"') case "${2#"${2%%[![:space:]]*}"}" in 'Try "'*) ;; *) return 0 ;; esac ;;
-    esac
-    return 1
-}
-
-pane_shows_payload() {
-    # REVERSED CONTAINMENT (#1082). The old test asked "is the whole probe
-    # visible on some single line" — and `grep -F` matches within ONE line while
-    # the input box WORD-WRAPS, so the first rendered line is a variable length
-    # that can fall below the probe. Measured: a 151-char payload wraps at 55
-    # chars, the 60-char probe straddles the break, and the predicate reports
-    # NOT-HELD for a payload sitting plainly in the box. pane_send_verified then
-    # reads that as a clean send and never retries (a live dispatch was lost this
-    # way). The `_PANE_PROBE_MAX_CHARS` cap was introduced to dodge exactly this
-    # and does not, because it is a constant and the wrap point is not.
-    #
-    # So ask the question the other way round: is what is VISIBLE part of our
-    # payload? Every rendered slice of a held payload — a wrapped line, or an
-    # interior window when the box is taller than the pane — is a CONTIGUOUS
-    # SUBSTRING of it by construction. That property holds no matter where the
-    # renderer breaks, which is why this survives a moving wrap point where a
-    # fixed-length probe cannot.
-    #
-    # Callers pass the FULL payload, not a prefix: a prefix would still fail the
-    # interior-window case, since a window past the opening is a substring of the
-    # payload but not of its first N characters.
-    local pane="$1" payload="$2" floor line stripped
-    # Collapsed paste — the box shows a placeholder INSTEAD of any payload text,
-    # so no containment test of either direction can see it. Checked first.
-    _pane_shows_paste "$pane" && return 0
-    [ -n "$payload" ] || return 1
-    floor=$_PANE_MIN_VISIBLE_MATCH
-    [ "${#payload}" -lt "$floor" ] && floor=${#payload}
-    # The lines are split off in the shell. A here-document can need a file (see
-    # first_bot_with_conf_any_fleet), and with no room for one a payload still in
-    # the box read as submitted, so no retry Enter was pressed.
-    while [ -n "$pane" ]; do
-        line=${pane%%$'\n'*}
-        pane=${pane:$((${#line} + 1))}
-        stripped=$(_pane_strip_chrome "$line")
-        [ "${#stripped}" -ge "$floor" ] || continue
-        # Quoted inside the pattern so glob metacharacters in the rendering are
-        # literal, not wildcards.
-        case "$payload" in *"$stripped"*) return 0 ;; esac
-    done
-    return 1
-}
-
-# pane_shows_payload_end <region> <payload>
-# Returns 0 when the input region shows the END of the payload: its last
-# non-blank characters, in order, or the collapsed-paste placeholder. The gate
-# before the Enter asks this (#1236).
-#
-# The placeholder counts because a TUI that read the chunks together, past its
-# paste threshold, draws only "[Pasted text #N" and never the bytes. Its bound:
-# a TUI that framed only the FIRST chunks and has not yet read the rest draws
-# the same placeholder, and an Enter then can still meet the unread tail.
-#
-# "Some part is visible", which pane_shows_payload answers, is not enough there.
-# A payload sent in chunks can have its first chunk drawn while the last is still
-# unread, and an Enter sent then is read together with that last chunk, so the
-# TUI keeps the CR as typed text: the hold the gate exists to prevent. Only the
-# END being drawn shows that every keystroke has been read.
-#
-# Blanks (space, tab, CR, LF, NBSP) are dropped on both sides before comparing,
-# so where the box wraps, at a space or inside a word, its continuation indent,
-# and the NBSP after the glyph cannot change the answer. The tail compared is
-# _PANE_MIN_VISIBLE_MATCH bytes, or the whole payload when shorter: long enough
-# that an empty box, the placeholder hint or the chrome under the box does not
-# match by chance. One awk pass, under LC_ALL=C so it compares bytes on every
-# platform; it runs on every poll tick of every send. The payload reaches awk
-# through the environment, because -v would expand its backslashes.
-pane_shows_payload_end() {
-    printf '%s\n' "$1" | _PANE_PROBE="$2" LC_ALL=C awk \
-        -v floor="$_PANE_MIN_VISIBLE_MATCH" -v marker="$_PANE_PASTE_COLLAPSE_MARKER" '
-        function squeeze(s) { gsub(/[ \t\r\n]/, "", s); gsub("\302\240", "", s); return s }
-        { box = box $0 }
-        END {
-            b = squeeze(box)
-            if (index(b, marker)) exit 0
-            p = squeeze(ENVIRON["_PANE_PROBE"]); n = length(p)
-            if (n == 0) exit 1
-            k = (n < floor) ? n : floor
-            exit (index(b, substr(p, n - k + 1)) ? 0 : 1)
-        }'
-}
-
-# pane_box_end_shows_payload <pane_text> <payload>
-# Returns 0 when an input box whose prompt line has scrolled out of the pane
-# shows the END of the payload on its last lines, right above the rule drawn
-# under the box (#2669). The gate before the Enter and the verify after it ask
-# this when pane_input_region finds no prompt line.
-#
-# A box taller than the pane loses its top: Claude Code draws in the alternate
-# screen, so the rows above the pane are gone, prompt line included. Measured at
-# 80x24 with the one-prompt bootstrap (23 lines and more): what stays in view is
-# the box's last lines, then its bottom rule and the footer.
-#
-# It answers only for a capture with NO prompt-glyph line (a capture with one is
-# pane_input_region's), and only at the box's bottom edge: the payload's last
-# characters, or its paste placeholder, must END the text above the first rule,
-# where pane_shows_payload_end accepts them anywhere in the region. That anchor
-# stands in for the glyph. Text that merely contains the payload's end, such as a
-# transcript above a dialog's rule, has other lines between that end and the
-# rule. The tail and the blanks are pane_shows_payload_end's. A box under a
-# "↑ N more" border is read from that border down (_pane_box_end).
-#
-# The placeholder counts because Claude Code folds the last chunks of a long
-# message into one while the box shows the chunks before it as text; without it
-# the Enter was withheld and the message stayed in the box (#3309). Fewer than
-# _PANE_MIN_VISIBLE_MATCH last characters drawn after it are the end too. It
-# names no message, so in every stretch of text before a placeholder the last
-# _PANE_MIN_VISIBLE_MATCH bytes must be in this payload: a box that ends in
-# another message's text and placeholder does not show this one's end. A box
-# that shows placeholders and no text counts. The bound is
-# pane_shows_payload_end's: later chunks that are still unread are not seen.
-pane_box_end_shows_payload() {
-    [ -n "$2" ] || return 1
-    _pane_box_end "$1" "$2"
-}
-
-# pane_box_end_held <pane_text>
-# Returns 0 when an input box whose prompt line has scrolled out of the pane
-# holds text: no prompt-glyph line (or a "↑ N more" border below every prompt
-# line at column 0), a rule, and text above it. A send types nothing into such
-# a box (rc 4), as into one pane_is_held reads as held: the box end would show
-# the new payload's end, and its Enter would submit the text already there
-# with it.
-pane_box_end_held() {
-    _pane_box_end "$1" ""
-}
-
-# _pane_box_end <pane_text> <payload>
-# The two predicates above in one awk pass, under LC_ALL=C: the glyph (U+276F)
-# and the rule (U+2500, alone on its line, as _held_box_squeezed reads it) are
-# matched as bytes. An empty <payload> asks only whether the box holds text, a
-# placeholder included.
-# A "↑ N more" border (_HELD_MARK_RE) starts the box afresh: a glyph-like line
-# above it is transcript and one inside it is a row of the box's text, so
-# neither counts, and a pure rule above it is not the box's. A prompt line at
-# column 0 below the border makes the border transcript: the box is that
-# prompt's, pane_input_region's to read.
-_pane_box_end() {
-    printf '%s\n' "$1" | _PANE_PROBE="$2" LC_ALL=C awk \
-        -v re="$_PANE_INPUT_GLYPH_RE" -v mark="$_HELD_MARK_RE" \
-        -v chip="$_PANE_PASTE_CHIP_RE" -v floor="$_PANE_MIN_VISIBLE_MATCH" '
-        function squeeze(s) { gsub(/[ \t\r\n]/, "", s); gsub("\302\240", "", s); return s }
-        $0 ~ mark { mk = 1; glyph = 0; rule = 0; box = ""; next }
-        mk && /^(\342\235\257|>)/ { mk = 0; glyph = 1 }
-        !mk && $0 ~ re { glyph = 1 }
-        rule { next }
-        { t = $0; gsub("\342\224\200", "", t)
-          if (t ~ /^[ \t]*$/ && $0 ~ /\342\224\200/) rule = NR; else box = box $0 }
-        END {
-            if (glyph || !rule) exit 1
-            b = squeeze(box); m = length(b)
-            if (m == 0) exit 1
-            p = squeeze(ENVIRON["_PANE_PROBE"]); n = length(p)
-            if (n == 0) exit 0
-            k = (n < floor) ? n : floor
-            if (m >= k && substr(b, m - k + 1) == substr(p, n - k + 1)) exit 0
-            while (match(b, chip)) {
-                seen = 1; t = substr(b, 1, RSTART - 1); b = substr(b, RSTART + RLENGTH)
-                if (length(t) > floor) t = substr(t, length(t) - floor + 1)
-                if (t != "" && !index(p, t)) exit 1
-            }
-            exit ((seen && b == substr(p, n - length(b) + 1)) ? 0 : 1)
-        }'
-}
-
-# _pane_leave_mode <socket> <target>
-# A pane in a tmux mode (copy mode) gives every key to the mode's key table, not
-# to the program in it, so a payload or an Enter sent into one is lost (#3301).
-# One read of "#{pane_in_mode} #{session_attached}", then:
-#   rc 1  the pane could not be read
-#   rc 0  in no mode, or it was in one with no client attached and a cancel left it
-#   rc 4  still in a mode: the reason is on stdout, and nothing was sent past a
-#         cancel. `recipient-copy-mode`: a client is attached, so someone may be
-#         reading the pane and nothing is sent; `recipient-mode-not-left`: the
-#         cancel did not leave the mode, or the read after it failed.
-# #{pane_in_mode} counts the modes stacked on the pane (a tree chooser opened
-# over copy mode reads 2), so any count above 0 is a mode. One cancel exits at
-# most the top one, so a pane with two stays in a mode and is refused.
-# Called only by the locked send body and the repair look,
-# which run under the recipient's send lock, so the cancel is a locked keystroke.
-_pane_leave_mode() {
-    local socket="$1" target="$2" look mode attached
-    look=$(trap - ERR; bot_tmux "$socket" display-message -p -t "$target" '#{pane_in_mode} #{session_attached}' 2>/dev/null) || return 1
-    # Split in the shell. A here-string can need a file (see first_bot_with_conf_any_fleet),
-    # and with no room for one the payload was typed and its Enter not pressed.
-    mode=${look%% *} attached=${look#* }
-    case "$mode" in 0) return 0 ;; ''|*[!0-9]*) return 1 ;; esac
-    case "$attached" in ''|*[!0-9]*) return 1 ;; esac
-    if [ "$attached" -gt 0 ]; then
-        printf 'recipient-copy-mode'
-        return 4
-    fi
-    bot_tmux "$socket" send-keys -t "$target" -X cancel >/dev/null 2>&1 || true
-    mode=$(trap - ERR; bot_tmux "$socket" display-message -p -t "$target" '#{pane_in_mode}' 2>/dev/null) || mode=
-    [ "$mode" = 0 ] && return 0
-    printf 'recipient-mode-not-left'
-    return 4
-}
-
-# _pane_await_payload_shown <socket> <session> <text> <box> <repair>
-# The gate between the keystrokes and the Enter (#1236): poll until the input
-# box shows the END of the payload (pane_shows_payload_end). rc 0 = shown, so
-# the Enter may go; rc 1 = not shown within the budget, rc 2 = the pane could
-# not be read, and for both the Enter must be withheld. An empty box shows
-# nothing: neither its hint nor the lines under it count (_pane_box_is_empty).
-#
-# Why the Enter waits. A TUI that has not yet read the keystrokes reads them and
-# the Enter in ONE read, and Claude Code keeps that CR in the box as an invisible
-# character: the prompt sits there held, and the next Enter only strips the CR
-# and stops for review ("Removed 1 invisible character"); the one after that
-# sends. Reproduced live, 20 of 20. A longer fixed settle does not prevent it,
-# since a busy TUI can outlast any fixed wait; the drawn text is the one
-# evidence that the keystrokes have been read. It is also what makes the verify
-# after the Enter mean something: an empty box proves a submit only once the
-# payload has been seen in it.
-#
-# A box that never drew before the send (#860) gets the longer recovery budget
-# and the repair that path has always had. Pre-draw is not a swallowed Enter:
-# the keystrokes went to a TUI that did not exist yet, so there is nothing in
-# the box to submit. When the box appears with the payload nowhere in the frame,
-# the payload is typed again, once, recorded, and the wait goes on for IT to
-# show; anywhere in the frame means it did arrive, and typing it again would
-# double it. <repair> 0 turns that off (PANE_SEND_VERIFY_TICKS=0: no automatic
-# repair of any kind).
-_pane_await_payload_shown() {
-    local socket="$1" session="$2" text="$3" box="$4" repair="$5"
-    local tick=0 pane region ticks default
-    # One read site per knob, in the ${KNOB:-$CONSTANT} form the boot-strand
-    # sampler's recorder walks to name the value a boot ran with.
-    if [ "$box" = "$_PANE_BOX_NEVER" ]; then
-        ticks="${PANE_RECOVER_TICKS:-$_PANE_RECOVER_TICKS_DEFAULT}"
-        default="$_PANE_RECOVER_TICKS_DEFAULT"
-    else
-        ticks="${PANE_SEND_SHOWN_TICKS:-$_PANE_SEND_SHOWN_TICKS_DEFAULT}"
-        default="$_PANE_SEND_SHOWN_TICKS_DEFAULT"
-    fi
-    # A malformed budget falls back to the default rather than stranding a send.
-    case "$ticks" in ''|*[!0-9]*) ticks="$default" ;; esac
-    while [ "$tick" -lt "$ticks" ]; do
-        [ "$tick" -eq 0 ] || sleep "$_PANE_VERIFY_POLL_S"
-        tick=$((tick + 1))
-        pane=$(trap - ERR; pane_capture "$socket" "$session" 2>/dev/null) || return 2
-        # No box at all (a blank pane has not drawn yet): nothing to rule on,
-        # keep waiting. Blankness by builtin first, as pane_await_input_box
-        # does, so a pre-draw wait pays for its capture alone.
-        case "$pane" in *[![:space:]]*) ;; *) continue ;; esac
-        region=$(pane_input_region "$pane")
-        if [ -z "$region" ]; then
-            # No prompt line in view: a box taller than the pane (#2669).
-            pane_box_end_shows_payload "$pane" "$text" && return 0
-            continue
-        fi
-        if ! _pane_box_is_empty "$region" "$text" && pane_shows_payload_end "$region" "$text"; then
-            return 0
-        fi
-        # The pre-draw repair is ruled ONCE, on the first frame with a box, as
-        # it was when it ran after the Enter: the whole-frame scan costs forks
-        # per line, and the same frame keeps giving the same answer.
-        if [ "$repair" = 1 ] && [ "$box" = "$_PANE_BOX_NEVER" ]; then
-            repair=0
-            # #3301: a pane in a mode would lose the resend too, so it is not sent.
-            if ! pane_shows_payload "$pane" "$text" &&
-                _pane_leave_mode "$socket" "$session" >/dev/null; then
-                # Recorded, because a repair nobody can see is how the pre-draw
-                # loss stayed invisible through two fix attempts.
-                emit_fleet_event send_blind_recovered dispatch \
-                    "$(printf '{"session":"%s","reason":"resent-after-box-drew","box":"%s"}' \
-                        "$(json_escape "$session")" "$_PANE_BOX_NEVER")"
-                # Chunked exactly as the first send was (#1493); a resend in one
-                # write would repair a pre-draw loss by committing a 1 KB one.
-                _pane_send_payload "$socket" "$session" "$text" 2>/dev/null || return 1
-            fi
-        fi
-    done
-    return 1
+    if ! [ "$ticks" -gt 0 ] 2>/dev/null; then printf 'unwaited\n'; return 0; fi
+    if [ -z "$1" ] && [ -n "${FLEET_NAME:-}" ]; then printf 'unverified\n'; return 0; fi
+    python3 -I -S "$_LIB_COMMON_DIR/../standalone/pane_send.py" wait-box "$_TMUX_BIN" "$1" "$2" \
+        "$ticks" "${PANE_READY_POLL_S:-$_PANE_READY_POLL_S}" 9<&- || printf 'unverified\n'
 }
 
 # --- the per-recipient send lock (#2036) --------------------------------------
@@ -4035,14 +3084,13 @@ _pane_await_payload_shown() {
 # other injectors name it bare. Two names that sanitize alike share a lock and
 # only wait for each other; nothing is corrupted by that.
 #
-# THE LOCK IS THE KERNEL'S, through python's fcntl, because macOS has no
-# flock(1). The locked work runs in a subshell that opens the pane's lock file on
+# Python holds the lock for messages and keys. When a watchdog operation
+# spans several calls, the shell opens the same lock file on
 # fd 9; a python child flock(2)s that open file and exits. The lock stays with
 # the open file, so it is held exactly as long as the subshell, or a child still
 # holding fd 9, lives: a return, a failure, set -e, SIGTERM and SIGKILL all
 # release it, with no trap and no stale-holder recovery, since the kernel does
-# the releasing. Measured cost on the Pi at load ~15: ~54 ms per send (the python
-# start), against a send whose own settle and first verify tick are 0.5 s.
+# the releasing.
 #
 # A HELD LOCK IS WAITED FOR, BOUNDED, AND NEVER SENT PAST. A sender that cannot
 # get the lock within PANE_SEND_LOCK_WAIT_S (60 s) sends NOTHING: it names the
@@ -4061,33 +3109,8 @@ _pane_await_payload_shown() {
 # Nothing in this file opens fd 9, and plane_emit_bounded closes it for the emit
 # it backgrounds, so an emit orphaned by a killed sender cannot keep a pane locked.
 _PANE_SEND_LOCK_WAIT_DEFAULT=60
-# The lock program, argv <fd> <wait seconds> <holder record>. rc 0: held, and
-# the record written into the lock file for a refused sender to name (best
-# effort: a record that cannot be written, on a full disk say, is diagnostic
-# only and must not turn a held lock into an unlocked send). rc 75:
-# another sender still held it at the deadline. Any other rc: no lock could be
-# taken. LOCK_NB polled every 20 ms rather than a blocking flock under an alarm,
-# so no signal can land between taking the lock and cancelling the timer; the
-# price is at most 20 ms of latency on a contended send.
-_PANE_SEND_LOCK_PY='# pane-send-lock (#2036)
-import fcntl, os, sys, time
-fd, wait, info = int(sys.argv[1]), float(sys.argv[2]), sys.argv[3]
-deadline = time.monotonic() + wait
-while True:
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        break
-    except BlockingIOError:
-        if time.monotonic() >= deadline:
-            sys.exit(75)
-        time.sleep(0.02)
-rec = "pid=%d since=%s %s\n" % (os.getppid(), time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), info)
-try:
-    os.ftruncate(fd, 0)
-    os.pwrite(fd, rec.encode("utf-8", "replace"), 0)
-except OSError:
-    pass
-'
+# standalone/pane_lock.py takes the inherited descriptor, leaving the
+# caller holding the lock. It returns 75 only for contention at the deadline.
 
 # _pane_send_lock_file <socket> <target>
 # Set _PANE_SEND_LOCK_FILE to the recipient's lock file, under
@@ -4158,7 +3181,7 @@ _pane_with_send_lock() {
         elif ! { exec 9<>"$file"; } 2>/dev/null; then
             why="cannot open $file"
         else
-            python3 -I -S -c "$_PANE_SEND_LOCK_PY" 9 "$wait" \
+            python3 -I -S "$_LIB_COMMON_DIR/../standalone/pane_lock.py" 9 "$wait" \
                 "bot=${BOT_ID:-${BOT_NAME:-?}} door=${0##*/} what=$what" || rc=$?
             if [ "$rc" -eq 0 ]; then
                 "$@" || exit $?
@@ -4166,9 +3189,7 @@ _pane_with_send_lock() {
             fi
             if [ "$rc" -eq 75 ]; then
                 IFS= read -r holder <&9 || true
-                # A look types nothing (supervisor.sh, svc_stop_look): no send was missed.
-                [ "$what" = look ] ||
-                    _pane_send_lock_refused "$what" "$socket" "$session" "$wait" "$holder"
+                _pane_send_lock_refused "$what" "$socket" "$session" "$wait" "$holder"
                 exit 75
             fi
             why="the lock helper failed (rc $rc)"
@@ -4189,8 +3210,7 @@ pane_send_key() {
     local socket="${1?Usage: pane_send_key <socket> <session> <key> [what]}"
     local session="${2:?Usage: pane_send_key <socket> <session> <key> [what]}"
     local key="${3:?Usage: pane_send_key <socket> <session> <key> [what]}"
-    _pane_with_send_lock "${4:-key}" "${PANE_SEND_LOCK_WAIT_S:-}" "$socket" "$session" \
-        bot_tmux "$socket" send-keys -t "$session" "$key" || return $?
+    _pane_send_payload "$socket" "$session" "$key" press "${4:-key}"
 }
 
 # pane_send_verified <socket> <session> <text>
@@ -4212,7 +3232,7 @@ pane_send_key() {
 # proves the input box already holds text: no new payload or Enter is sent, and
 # the existing input is left untouched. It returns 4 too, typing nothing, when
 # that capture shows a menu (pane_is_menu), which would read the keystrokes as
-# choices, or one of Claude's first-use screens (pane_first_use), which reads an
+# choices, or one of Claude's first-use screens (window_first_use), which reads an
 # Enter the same way; and when the capture, or the look at the pane's mode after
 # it, failed twice, one tick apart, since nobody knows then what the keystrokes
 # would meet. A capture of a blank screen is no failure. With
@@ -4239,33 +3259,11 @@ pane_send_verified() {
     local socket="${1?Usage: pane_send_verified <socket> <session> <text>}"
     local session="${2:?Usage: pane_send_verified <socket> <session> <text>}"
     local text="${3:?Usage: pane_send_verified <socket> <session> <text>}"
-    # #2036: the WHOLE send, from the wait for a box to the last verify tick and
-    # any repair, holds the recipient's send lock, so no other sender's
-    # keystrokes can land between our chunks, or between them and our Enter.
-    local rc=0
     _PANE_SEND_WHY=""
-    _pane_with_send_lock payload "${PANE_SEND_LOCK_WAIT_S:-}" "$socket" "$session" \
-        _pane_send_numbered "$socket" "$session" "$text" || rc=$?
-    if [ "$rc" -ge 100 ] && [ -n "${_PANE_SEND_REFUSALS[$((rc - 100))]:-}" ]; then
-        _PANE_SEND_WHY="${_PANE_SEND_REFUSALS[$((rc - 100))]}" rc=4
-    fi
-    return "$rc"
+    _pane_send_payload "$socket" "$session" "$text"
 }
 
-# Why a send typed nothing (rc 4), for its caller, which need not look again. The
-# send runs in the lock's subshell, and only a number leaves that one: there a 4
-# becomes 100 and the reason's place in this list.
 _PANE_SEND_WHY=""
-_PANE_SEND_REFUSALS=(recipient-stopping recipient-unreadable recipient-busy recipient-first-use recipient-input-held recipient-menu-open recipient-copy-mode recipient-mode-not-left)
-_pane_send_numbered() {
-    local rc=0 place
-    _pane_send_verified_locked "$@" || rc=$?
-    [ "$rc" -eq 4 ] || return "$rc"
-    for place in "${!_PANE_SEND_REFUSALS[@]}"; do
-        [ "${_PANE_SEND_REFUSALS[$place]}" != "$_PANE_SEND_WHY" ] || return $((100 + place))
-    done
-    return 4
-}
 
 # _pane_send_refuse <session> <reason>: says and records why the send types
 # nothing. An idle-only sender's own request records a pane that was busy or could
@@ -4278,13 +3276,6 @@ _pane_send_refuse() {
                "$(printf '{"session":"%s","reason":"%s"}' "$(json_escape "$1")" "$2")" ;;
     esac
     printf 'pane_send: %s; no payload or Enter was sent\n' "$2" >&2
-}
-
-# _pane_send_not_entered <session> <reason>: the payload is typed, and no Enter follows.
-_pane_send_not_entered() {
-    emit_fleet_event send_unsubmitted dispatch \
-        "$(printf '{"session":"%s","reason":"%s"}' "$(json_escape "$1")" "$2")"
-    printf 'pane_send: %s; payload typed, Enter not pressed\n' "$2" >&2
 }
 
 # stop_is_waiting <socket>
@@ -4332,266 +3323,61 @@ bot_left_alone() {
     epoch_to_iso_utc "$until"
 }
 
-# _pane_send_verified_locked <socket> <session> <text>
-# The send itself, run by pane_send_verified with the recipient's send lock
-# held. Never call it directly: without the lock it is the #2036 interleave.
+# Compaction and carry-on check the pane and record their work under the
+# watchdog lock. The same sender must use that lock without taking it twice.
 _pane_send_verified_locked() {
-    local socket="$1" session="$2" text="$3"
-    # The FULL payload, never a prefix (#1082). Reversed containment asks whether
-    # what is rendered is part of what we sent, and a rendered interior window is
-    # a substring of the payload but NOT of its first N characters — so truncating
-    # here would silently reintroduce half the bug.
-    local probe="$text"
-
-    # A bot that is stopping takes nothing new: it would start another step, and the
-    # stop would never come. Asked under this lock, which the stop's own look takes
-    # after it is on record, so no send slips in behind that look. PANE_SEND_ACCEPTED=1
-    # is for a message the bot was already owed (message_transport.send).
-    if [ "${PANE_SEND_ACCEPTED:-}" != 1 ] && stop_is_waiting "$socket"; then
-        _pane_send_refuse "$session" recipient-stopping
-        return 4
-    fi
-
-    # Wait for a box to send into (#860). A pre-draw send is lost outright: the
-    # keystrokes reach a TUI that does not exist yet. Best-effort — a pane that
-    # never draws still gets the payload, because refusing to send would trade a
-    # lost prompt for a stuck start-bot, and the wait for it to show below gives
-    # that send its repair. The miss is recorded, since the whole reason this
-    # shipped undetected is that a lost send left no evidence anywhere.
-    local box
-    box=$(pane_await_input_box "$socket" "$session")
-    if [ "$box" = "$_PANE_BOX_NEVER" ]; then
-        emit_fleet_event send_blind dispatch \
-            "$(printf '{"session":"%s","reason":"input-box-never-drawn","box":"%s"}' \
-                "$(json_escape "$session")" "$box")"
-    fi
-
-    # A previous send may have typed text but withheld its Enter. Appending a
-    # new payload would submit both as one prompt. Inspect after readiness and
-    # under the same recipient lock as the write; never clear or submit the hold.
-    # A look that fails is taken once more, a tick later. When that one fails too,
-    # text or a menu may be there unseen, so nothing is typed, whoever sends.
-    local before
-    if ! before=$(trap - ERR; pane_capture "$socket" "$session" 2>/dev/null); then
-        sleep "$_PANE_VERIFY_POLL_S"
-        if ! before=$(trap - ERR; pane_capture "$socket" "$session" 2>/dev/null); then
-            _pane_send_refuse "$session" recipient-unreadable
-            return 4
-        fi
-    fi
-    # PANE_SEND_IDLE_ONLY=1 (see above): this capture is the last look before
-    # the first keystroke. The sender looked before it waited for a compaction
-    # and for this lock, and a turn can start in those waits, as when the
-    # previous holder's Enter starts one. Busy is asked first, as that look
-    # asks it. A turn that starts while the payload is typed is not caught.
-    if [ "${PANE_SEND_IDLE_ONLY:-}" = 1 ] && pane_is_busy "$before"; then
-        _pane_send_refuse "$session" recipient-busy
-        return 4
-    fi
-    # Before the two below: the text style reads as held text, the security notes as neither.
-    if pane_first_use "$before" >/dev/null; then
-        _pane_send_refuse "$session" recipient-first-use
-        return 4
-    fi
-    if pane_is_held "$before" || pane_box_end_held "$before"; then
-        _pane_send_refuse "$session" recipient-input-held
-        return 4
-    fi
-    # A menu takes typed keys as choices (pane_is_menu), so nothing goes into
-    # one: not the payload, whose digits or line feed could choose an option by
-    # its position, and not an Enter.
-    if pane_is_menu "$before"; then
-        _pane_send_refuse "$session" recipient-menu-open
-        return 4
-    fi
-    # #3301: a pane in a tmux mode (copy mode) takes the payload as key bindings.
-    # Left first when no client is attached; with one attached, or when the mode
-    # stays, nothing is typed. A look that fails is taken once more and then
-    # refused, as the capture above.
-    local mode_rc=0 mode_why
-    mode_why=$(trap - ERR; _pane_leave_mode "$socket" "$session") || mode_rc=$?
-    if [ "$mode_rc" -eq 1 ]; then
-        sleep "$_PANE_VERIFY_POLL_S"
-        mode_rc=0
-        mode_why=$(trap - ERR; _pane_leave_mode "$socket" "$session") || mode_rc=$?
-    fi
-    if [ "$mode_rc" -ne 0 ]; then
-        [ "$mode_rc" -ne 1 ] || mode_why=recipient-unreadable
-        _pane_send_refuse "$session" "$mode_why"
-        return 4
-    fi
-
-    # #1236: arm the trace BEFORE the send, so the one mkdir this costs happens
-    # outside the window whose timing is under investigation.
-    if [ -n "${PANE_VERIFY_TRACE:-}" ]; then
-        mkdir -p "$PANE_VERIFY_TRACE" 2>/dev/null || true
-        printf '%s' "$probe" > "$PANE_VERIFY_TRACE/payload" 2>/dev/null || true
-    fi
-    local tick=0 pane repair=1 shown=0 unread=0
-    local ticks="${PANE_SEND_VERIFY_TICKS:-$_PANE_SEND_VERIFY_TICKS_DEFAULT}"
-    case "$ticks" in ''|*[!0-9]*) ticks=$_PANE_SEND_VERIFY_TICKS_DEFAULT ;; esac
-    ticks=$((10#$ticks))
-    # A zero budget means "do not verify", not "skip straight to the blind
-    # resend": it turns off every automatic repair, the retry Enters below and
-    # the pre-draw resend in the wait alike. Without this the knob would invert,
-    # buying an operator who set it to 0 a ghost Enter into an idle pane.
-    [ "$ticks" -gt 0 ] || repair=0
-    _pane_send_payload "$socket" "$session" "$text" || return 1
-    sleep "${PANE_SEND_SETTLE_S:-$_PANE_SEND_SETTLE_DEFAULT}"
-    # The Enter goes only once the box shows the payload (#1236; see
-    # _pane_await_payload_shown), with the verify on or off: the CR is kept
-    # whoever presses the Enter. Withheld otherwise, never sent blind, since a
-    # blind Enter is read with the unread text and becomes the hold. Recorded
-    # apart from send_miss: the keystrokes were sent, and may still land.
-    _pane_await_payload_shown "$socket" "$session" "$text" "$box" "$repair" || shown=$?
-    if [ "$shown" -eq 2 ]; then
-        _pane_send_not_entered "$session" recipient-unreadable
-        return 3
-    elif [ "$shown" -ne 0 ]; then
-        emit_fleet_event send_unsubmitted dispatch \
-            "$(printf '{"session":"%s","reason":"payload-not-shown","box":"%s"}' \
-                "$(json_escape "$session")" "$box")"
-        printf 'pane_send: %s never showed the typed payload, so the Enter was withheld and nothing was submitted; the text may still arrive in its box, unsubmitted\n' "$session" >&2
-        return 3
-    fi
-    # #3301: the pane may have entered a tmux mode since the payload was typed.
-    mode_rc=0
-    mode_why=$(trap - ERR; _pane_leave_mode "$socket" "$session") || mode_rc=$?
-    if [ "$mode_rc" -ne 0 ]; then
-        [ "$mode_rc" -ne 1 ] || mode_why=recipient-unreadable
-        _pane_send_not_entered "$session" "$mode_why"
-        return 3
-    fi
-    bot_tmux "$socket" send-keys -t "$session" Enter || return 1
-
-    [ "$ticks" -gt 0 ] || return 0
-    local enters=1 limit="$ticks"
-    local tries="${PANE_SEND_ENTER_TRIES:-$_PANE_SEND_ENTER_TRIES_DEFAULT}"
-    case "$tries" in ''|*[!0-9]*) tries="$_PANE_SEND_ENTER_TRIES_DEFAULT" ;; esac
-    while :; do
-        while [ "$tick" -lt "$limit" ]; do
-            sleep "$_PANE_VERIFY_POLL_S"
-            tick=$((tick + 1))
-            # A look that fails is no answer, so the next tick looks again.
-            pane=$(trap - ERR; pane_capture "$socket" "$session" 2>/dev/null) || { unread=1; continue; }
-            unread=0
-            # #1236: record the tick before deciding, so the tracer sits outside
-            # the decision entirely and cannot contribute to it.
-            # The knob is tested at the CALL SITE, not only inside the tracer, and
-            # that is measured rather than stylistic: bash copies arguments by
-            # value, so calling it with the ~2KB pane costs 57us per tick even when
-            # it returns immediately. Guarding here drops that to a single
-            # parameter test. This primitive is on every dispatch, every boot,
-            # every bot, so a per-tick cost that buys nothing is a fleet-wide tax.
-            [ -z "${PANE_VERIFY_TRACE:-}" ] ||
-                _pane_verify_trace "$tick" "$box" "$pane" "$probe"
-            # Seen, then gone: the submit (#1236). The wait above saw the payload in
-            # the box before the Enter, so its absence now proves an Enter took it,
-            # whatever the readiness verdict was. That verdict used to stand in for
-            # the sighting (drawn, unwaited and unverified all counted an empty box
-            # as a submit), and under load the first frame after the Enter could
-            # predate the text, so a prompt the TUI then held was reported clean
-            # (a busy TUI that reads the text and its Enter in one read keeps the
-            # Enter as an invisible character: 20 of 20 holds in a reproduction,
-            # 0 of 4 controls). A message queued
-            # behind a running turn counts as gone too: the box then shows only the
-            # TUI's "Press up to edit queued messages" hint.
-            pane_holds_unsubmitted "$pane" "$probe" || return 0
-        done
-        if [ "$unread" = 1 ]; then
-            printf 'pane_send: %s could not be read after the Enter, so whether it took the text is not known\n' "$session" >&2
-            return 0
-        fi
-        [ "$enters" -lt "$tries" ] || break
-        # Still in the box after a whole window: that Enter did not submit it.
-        # Press another, then give it a window of its own.
-        #
-        # Emit each retry, because a silent retry is how this verify shipped dead
-        # for so long: with nothing in the ledger, "the retry never fires" and
-        # "the retry cannot fire" look identical from outside. Distinct from
-        # send_miss -- the send DID reach the pane, so this must not read as a
-        # dropped dispatch to fleet-pulse's escalation.
-        mode_rc=0
-        mode_why=$(trap - ERR; _pane_leave_mode "$socket" "$session") || mode_rc=$?
-        if [ "$mode_rc" -ne 0 ]; then
-            [ "$mode_rc" -ne 1 ] || mode_why=recipient-unreadable
-            _pane_send_not_entered "$session" "$mode_why"
-            return 3
-        fi
-        enters=$((enters + 1))
-        emit_fleet_event send_retry dispatch \
-            "$(printf '{"session":"%s","reason":"enter-swallowed","enter":%s}' \
-                "$(json_escape "$session")" "$enters")"
-        bot_tmux "$socket" send-keys -t "$session" Enter 2>/dev/null || true
-        limit=$((limit + ticks))
-    done
-    # The payload outlasted every Enter. Never counted as a submit: it sits in
-    # the box, unsubmitted, which is what the caller must be told.
-    emit_fleet_event send_unsubmitted dispatch \
-        "$(printf '{"session":"%s","reason":"payload-still-in-box","enters":%s}' \
-            "$(json_escape "$session")" "$enters")"
-    printf 'pane_send: %s still showed the payload after every Enter (%s in all), so it was not submitted; it is in the box, unsubmitted\n' "$session" "$enters" >&2
-    return 3
+    _pane_send_payload "$1" "$2" "$3" submit-locked
 }
 
-# Base idle-detection regex — single source of truth for keepalive.sh
-# classify_pane and fleet-pulse pane_is_idle. Operators extend at runtime
-# via KEEPALIVE_IDLE_PATTERNS (appended by both consumers).
-#
-# Prompt glyph pattern: (>|❯).{0,3}$ matches the glyph near end of line
-# with up to 3 trailing chars.  Claude Code's TUI puts a non-breaking space
-# (U+00A0) after ❯ which \s doesn't match — .{0,3}$ handles it plus any
-# other minor decoration.  The short suffix cap avoids false positives on
-# lines where > appears mid-content.  An alternation, never a [>❯] bracket
-# (#2072): with no UTF-8 locale a bracket takes each byte of ❯ for itself, and
-# its first byte also starts a box border's last ─, so every line that ends in a
-# border read as a prompt, and a bordered frame as idle.
-_IDLE_PATTERN_BASE='((>|❯).{0,3}$|Remote Control act|Enter.*to close|Yes\/No|Allow|Deny|y\/n\b|\$\s*$)'
-
-# pane_is_idle <pane_text>
-# Returns 0 if the pane is at a prompt / waiting-for-input, 1 otherwise.
-# Read by keepalive's classify_pane, by pane_compact_ready and by supervisor.sh's
-# idle check. Operators extend via KEEPALIVE_IDLE_PATTERNS.
-pane_is_idle() {
-    local text="$1"
-    local _idle_pattern="$_IDLE_PATTERN_BASE"
-    if [ -n "${KEEPALIVE_IDLE_PATTERNS:-}" ]; then
-        _idle_pattern="$_idle_pattern|$KEEPALIVE_IDLE_PATTERNS"
+_pane_send_payload() {
+    local socket="$1" session="$2" text="$3" operation="${4:-submit}"
+    # Dispatch records a missing peer in the same worker that checks its session.
+    if [ "$operation" != dispatch ] && [ -z "$socket" ] && [ -n "${FLEET_NAME:-}" ]; then
+        printf 'pane_send: refusing an empty fleet socket\n' >&2
+        return 1
     fi
-    # Never a pipe into grep (#2428, #2863). grep -q exits at its first match; the
-    # pane lines still to be written then met a closed pipe, and under pipefail
-    # that failure read the match as a miss: an idle screen read as not idle. A
-    # process substitution's status is never asked, but the trap of
-    # install_error_trap runs in it too. Under systemd, which ignores SIGPIPE,
-    # printf fails there instead of dying, so `|| true`: without it a screen that
-    # was read right left a script_error (#1707). Not a here-string either: it
-    # can need a file (see first_bot_with_conf_any_fleet).
-    grep -qE "$_idle_pattern" < <(printf '%s\n' "$text" 2>/dev/null || true)
+    local event data result=1
+    if [ "$operation" = press ]; then
+        set -- "$5"
+    else
+        local ticks="${PANE_SEND_VERIFY_TICKS:-$_PANE_SEND_VERIFY_TICKS_DEFAULT}"
+        local tries="${PANE_SEND_ENTER_TRIES:-$_PANE_SEND_ENTER_TRIES_DEFAULT}"
+        local shown="${PANE_SEND_SHOWN_TICKS:-$_PANE_SEND_SHOWN_TICKS_DEFAULT}"
+        local recovery="${PANE_RECOVER_TICKS:-$_PANE_RECOVER_TICKS_DEFAULT}"
+        case "$shown" in ''|*[!0-9]*) shown=$_PANE_SEND_SHOWN_TICKS_DEFAULT ;; esac
+        case "$recovery" in ''|*[!0-9]*) recovery=$_PANE_RECOVER_TICKS_DEFAULT ;; esac
+        case "$ticks" in ''|*[!0-9]*) ticks=$_PANE_SEND_VERIFY_TICKS_DEFAULT ;; esac
+        case "$tries" in ''|*[!0-9]*) tries=$_PANE_SEND_ENTER_TRIES_DEFAULT ;; esac
+        set -- "${PANE_SEND_CHUNK_BYTES:-$_PANE_SEND_CHUNK_BYTES_DEFAULT}" \
+            "${PANE_SEND_CHUNK_SETTLE_S:-$_PANE_SEND_CHUNK_SETTLE_DEFAULT}" "${PANE_SEND_SETTLE_S:-$_PANE_SEND_SETTLE_DEFAULT}" \
+            "$shown" "$recovery" "$ticks" "$tries" "$_PANE_VERIFY_POLL_S" "${PANE_VERIFY_TRACE:-}"
+    fi
+
+    # Python checks the stop record under the recipient lock. Read the
+    # refusal reason directly so callers never have to look at the pane again.
+    while read -r event data; do
+        case "$event" in
+            result) result=$data ;;
+            wire)
+                PLANE_WIRE_SHA256=${data% *}
+                PLANE_WIRE_BYTES=${data##* }
+                if [ -n "${PLANE_WIRE_OUT:-}" ]; then
+                    printf 'sha=%s\nbytes=%s\n' "$PLANE_WIRE_SHA256" "$PLANE_WIRE_BYTES" \
+                        > "$PLANE_WIRE_OUT" 2>/dev/null || true
+                fi ;;
+            refused) _pane_send_refuse "$session" "$data" ;;
+            send_*) emit_fleet_event "$event" dispatch "$data" ;;
+        esac
+    done < <(export PANE_SEND_IDLE_ONLY="${PANE_SEND_IDLE_ONLY:-0}" KEEPALIVE_BUSY_PATTERNS="${KEEPALIVE_BUSY_PATTERNS:-}"
+        export PANE_READY_TICKS="${PANE_READY_TICKS:-0}" PANE_READY_POLL_S="${PANE_READY_POLL_S:-$_PANE_READY_POLL_S}"
+        export CLAUDLOBBY_ROOT="${CLAUDLOBBY_ROOT:-.}" PANE_SEND_ACCEPTED="${PANE_SEND_ACCEPTED:-}"
+        export PLANE_MSG_ID="${PLANE_MSG_ID:-}"
+        export PANE_SEND_LOCK_WAIT_S="${PANE_SEND_LOCK_WAIT_S:-}" PANE_SEND_LOCK_DIR="${PANE_SEND_LOCK_DIR:-}"
+        export PANE_LOCK_OWNER="bot=${BOT_ID:-${BOT_NAME:-?}} door=${0##*/}"
+        exec python3 -I -S "$_LIB_COMMON_DIR/../standalone/pane_send.py" "$operation" \
+            "$_TMUX_BIN" "$socket" "$session" "$@" < <(printf '%s' "$text"))
+    return "$result"
 }
-
-# Base busy-detection regex — single source of truth for keepalive.sh
-# classify_pane and every "should I inject keystrokes?" consumer
-# (bot-sweep-cron). "esc to interrupt" is drawn in some active turns, not all:
-# Claude Code 2.1.285 draws it in few (1 of 7 running turns on the live panes,
-# 2026-10-03), so pane_is_busy also reads the activity line below. The churning
-# verb lists (Thinking/Running/…) that consumers previously grepped silently
-# degrade on UI changes and must not reappear (gate: tests/test_busy_ssot.py).
-# Operators extend at runtime via KEEPALIVE_BUSY_PATTERNS.
-_BUSY_PATTERN_BASE='[Ee]sc to interrupt'
-
-# A running turn's activity line, the sign of one that 2.1.285 does draw (#2105
-# review): at the start of the line one glyph and a space, then one word and an
-# ellipsis, then the line's end or a parenthesis. The parenthesis opens with the
-# elapsed time, or with a word, as while the turn runs its hooks (#2130):
-#   ✻ Transmogrifying…          ● Misting… (58m 4s · ↓ 299.7k tokens · …)
-#   ● Combobulating… (running PreToolUse hooks… 0/6 · 17m 50s · ↓ 67.1k tokens · …)
-# Its shape, never its verb. Not this shape: a finished turn's summary (no
-# ellipsis: ✻ Sautéed for 12s · done 9:59 PM), a transcript line with no glyph
-# (verb-no-esc's "  Thinking…"), and the box's own line, whose glyph is followed
-# by a no-break space. Bytes under LC_ALL=C, so the answer does not move with the
-# locale. It can read a finished turn as busy when the last line drawn is an
-# answer of one word and an ellipsis ("● Checking…"); that errs toward not typing.
-_BUSY_ACTIVITY_LINE_RE=$'^([\xc2-\xdf][\x80-\xbf]|[\xe0-\xef][\x80-\xbf]{2}|[\xf0-\xf4][\x80-\xbf]{3}) +[A-Z][^ (]*\xe2\x80\xa6( \\(|$)'
 
 # Default recency window (seconds) for the data/.last-tool-call liveness
 # marker — one home, consumed by bot_is_busy and keepalive.sh so the two
@@ -4599,246 +3385,61 @@ _BUSY_ACTIVITY_LINE_RE=$'^([\xc2-\xdf][\x80-\xbf]|[\xe0-\xef][\x80-\xbf]{2}|[\xf
 # via KEEPALIVE_ACTIVE_WINDOW_S.
 _ACTIVE_WINDOW_DEFAULT=180
 
-# pane_is_busy <pane_text>
-# Returns 0 if the pane shows an active turn, 1 otherwise. Mirror of
-# pane_is_idle. Operators extend via KEEPALIVE_BUSY_PATTERNS.
+# Built-in activity patterns are shared with CLI sends. Keep operator
+# expressions in their original POSIX dialect. Read through EOF even for a
+# match in line one so that pipefail cannot turn an early close into a miss.
+_pane_extension() {
+    [ -n "$2" ] && printf '%s\n' "$1" | grep -E -e "$2" >/dev/null
+}
+
+pane_is_idle() {
+    _pane_extension "$1" "${KEEPALIVE_IDLE_PATTERNS:-}" ||
+        printf '%s' "$1" | python3 -I -S "$_LIB_COMMON_DIR/../standalone/pane_state.py" idle
+}
+
 pane_is_busy() {
-    local text="$1"
-    local _busy_pattern="$_BUSY_PATTERN_BASE"
-    if [ -n "${KEEPALIVE_BUSY_PATTERNS:-}" ]; then
-        _busy_pattern="$_busy_pattern|$KEEPALIVE_BUSY_PATTERNS"
-    fi
-    # The text comes as in pane_is_idle, and for the same reasons. Behind a pipe
-    # into grep (#2428) a running turn read as not busy.
-    grep -qE "$_busy_pattern" < <(printf '%s\n' "$text" 2>/dev/null || true) && return 0
-    LC_ALL=C grep -qE "$_BUSY_ACTIVITY_LINE_RE" < <(printf '%s\n' "$text" 2>/dev/null || true)
+    _pane_extension "$1" "${KEEPALIVE_BUSY_PATTERNS:-}" ||
+        printf '%s' "$1" | python3 -I -S "$_LIB_COMMON_DIR/../standalone/pane_state.py" busy
 }
 
-# The awk of pane_capture: takes the codes of an attributes capture out, and puts
-# a hint that stands alone in the input box into Try "...".
-_PANE_MARK_HINT_AWK='
-function sgr(codes,   n, i, c, at) {
-    n = split(codes, at, ";")
-    if (!n) faint = inverse = 0
-    for (i = 1; i <= n; i++) {
-        c = at[i]
-        if (c == 38 || c == 48 || c == 58) i += (at[i + 1] == 5 ? 2 : 4) # a colour
-        else if (c == "" || c == 0) faint = inverse = 0
-        else if (c == 2) faint = 1
-        else if (c == 22) faint = 0
-        else if (c == 7) inverse = 1
-        else if (c == 27) inverse = 0
-    }
+# Status and senders share the reader in standalone/pane_state.py. Keep fleet
+# reads on their own socket even when the socket name could not be resolved.
+_pane_run() {
+    local what="$1" socket="$2"; shift 2
+    if [ -z "$socket" ] && [ -n "${FLEET_NAME:-}" ]; then return 1; fi
+    KEEPALIVE_BUSY_PATTERNS="${KEEPALIVE_BUSY_PATTERNS:-}" \
+        python3 -I -S "$_LIB_COMMON_DIR/../standalone/pane_send.py" "$what" "$_TMUX_BIN" "$socket" "$@" 9<&-
 }
-{
-    rest = $0; text = runs = ""
-    gsub(/\033\]8;[^\033]*\033\\/, "", rest) # a link, as tmux 3.4 and later give it
-    do {
-        at = match(rest, /\033\[[0-9;:]*m/); len = RLENGTH
-        part = at ? substr(rest, 1, at - 1) : rest
-        seen = (text ~ glyph); text = text part
-        if (!seen) { faint_sign = faint; part = match(text, glyph) ? substr(text, RLENGTH + 1) : "" }
-        gsub(/\302\240|[ \t]/, "", part)
-        if (part != "") runs = runs (faint ? "f" : ((inverse && length(part) == 1) ? "i" : "t"))
-        if (at) { sgr(substr(rest, at + 2, len - 3)); rest = substr(rest, at + len) }
-    } while (at)
-    if (text ~ /[\016\017\033]/) unknown = 1
-    sub(/ +$/, "", text)
-    line[NR] = text
-    if (text ~ glyph) { box = NR; hint = (!faint_sign && runs ~ /^i?f+$/) }
-}
-END {
-    if (unknown) exit 1
-    if (hint) {
-        match(line[box], glyph "(\302\240|[ \t])*")
-        words = substr(line[box], RLENGTH + 1)
-        if (words !~ /^[0-9][0-9]?\. |\[[A-Za-z. ]* #[0-9]|^Try ".*"$/)
-            line[box] = substr(line[box], 1, RLENGTH) "Try \"" words "\""
-    }
-    for (i = 1; i <= NR; i++) print line[i]
-}'
 
-# pane_capture <socket> <target> [capture-pane flag]...
-# The pane as `capture-pane -p` prints it, with one change: a hint Claude Code
-# draws in the empty input box stands in Try "...", the form pane_is_held knows
-# an empty box by. Every capture whose frame reaches pane_is_held or
-# pane_box_end_held goes through here: a hint whose words no list holds read as
-# typed text, and every message to that pane was refused. So do the looks of a
-# send, before its Enter and after it (_pane_box_is_empty).
-#
-# A hint is faint (SGR 2) and typed text is not, so the last prompt line counts
-# as a hint only when all its text is faint and the prompt sign itself is not;
-# the first character may be the cursor cell (inverse) instead. Where the sign is
-# faint too, the line can be an older prompt: Claude Code dims the conversation
-# behind a dialog. A colour or a grey is not faint. A paste chip is typed text
-# however it is drawn, and a menu option stays as it is. tmux does not repeat an
-# attribute at the start of a line, so the state runs on through the frame. A
-# code the awk does not know, or any failure, gives the plain capture:
-# pane_is_held then goes by the words it lists. That is still a good look at the
-# pane: the rc is not 0 only when the plain capture fails too.
+# Keep the full styled frame for input decisions. If tmux cannot provide
+# attributes or they cannot be interpreted, the reader asks for plain text.
 pane_capture() {
-    local socket="$1" target="$2" frame
-    shift 2
-    # awk reads from a pipe, not a here-string, which can need a file (see
-    # first_bot_with_conf_any_fleet). It reads to the end, so no pipe closes early.
-    if frame=$(trap - ERR; bot_tmux "$socket" capture-pane -t "$target" -p -e "$@") &&
-        frame=$(printf '%s\n' "$frame" | LC_ALL=C awk -v glyph="$_PANE_INPUT_GLYPH_RE" "$_PANE_MARK_HINT_AWK"); then
-        printf '%s\n' "$frame"
-    else
-        bot_tmux "$socket" capture-pane -t "$target" -p "$@"
-    fi
+    _pane_run capture "$@"
 }
 
-# pane_is_held <pane_text>
-# Returns 0 when the input box holds text that was never submitted (#2070):
-# the box's input line (pane_input_region's first line, with the glyph and its
-# padding stripped by _pane_strip_chrome) carries text, and that text is none
-# of the lines Claude Code draws there itself.
-#
-# Positive evidence only, and no length floor. Claude Code puts its own text
-# after the glyph too, and a check keyed on "the glyph line is not empty" (or
-# on a length) reads every one of these as held; the queued-message hint did,
-# on a bot that was mid-turn:
-#   Try "fix typecheck errors"         an empty box's suggestion
-#   Press up to edit queued messages   a message queued behind a running turn
-#   Resend your message to try again   the faint line drawn after an API error (#2986)
-#   Send a message to try again        the same line in newer releases
-#   1. Yes, try it                     a menu's selected option: Enter CHOOSES
-# A menu also offers its own exit below the options ("Esc to cancel").
-# Exit words inside authored text are not chrome. An unnumbered footer is
-# recognized only as an exact line outside the rule below the input box.
-#
-# It says nothing about whether a turn is running, so a caller asks
-# pane_is_busy first; keepalive's classify_pane does. Byte-safe literal patterns
-# and a C-locale footer scan keep the verdict independent of locale. classify_pane
-# asks this before pane_is_idle, whose words can stand in the held text itself.
+# Full captures include the last rows of a box whose prompt has scrolled offscreen.
+# A second word, waiting, means there is enough evidence to tell the operator about a menu.
+pane_input_state() {
+    printf '%s' "$1" | python3 -I -S "$_LIB_COMMON_DIR/../standalone/pane_state.py" input
+}
+
+_pane_prompt() {
+    printf '%s' "$1" | python3 -I -S "$_LIB_COMMON_DIR/../standalone/pane_state.py" prompt
+}
+
 pane_is_held() {
-    local region first
-    region=$(pane_input_region "$1")
-    [ -n "$region" ] || return 1
-    first=$(_pane_strip_chrome "${region%%$'\n'*}")
-    [ -n "$first" ] || return 1
-    case "$first" in
-        'Try "'*'"'|'Press up to edit queued messages'|'Resend your message to try again'|\
-            'Send a message to try again') return 1 ;;
-    esac
-    _pane_region_is_menu "$region" "$first" && return 1
-    return 0
+    local kind
+    kind=$(_pane_prompt "$1") || return 0
+    [ "$kind" = held ]
 }
 
-# pane_is_menu <pane_text>
-# Returns 0 when a menu or dialog holds the input region: Claude Code's
-# usage-limit menu, a permission or safeguards dialog, a picker. A menu reads
-# typed keys as choices, so a digit or a line feed in a payload can choose an
-# option by its position, and the usage-limit menu can list usage credits
-# first. pane_send_verified types nothing while one is open. The evidence is
-# the menu half of pane_is_held, so the two never disagree about a frame.
 pane_is_menu() {
-    local region first
-    region=$(pane_input_region "$1")
-    [ -n "$region" ] || return 1
-    first=$(_pane_strip_chrome "${region%%$'\n'*}")
-    [ -n "$first" ] || return 1
-    _pane_region_is_menu "$region" "$first"
+    [ "$(_pane_prompt "$1")" = menu ]
 }
 
-# _pane_region_is_menu <region> <first>
-# The menu evidence pane_is_held and pane_is_menu share. <region> is
-# pane_input_region's output and <first> its input line with the chrome
-# stripped: a numbered option under the pointer (an Enter CHOOSES it), or the
-# menu's own exit offered as an exact line outside the rule below the box.
-_pane_region_is_menu() {
-    case "$2" in
-        [0-9].\ *|[0-9][0-9].\ *) return 0 ;;
-    esac
-    printf '%s\n' "$1" | LC_ALL=C awk '
-        NR > 1 {
-            line = $0; gsub("\342\224\200", "", line)
-            if (line ~ /^[ \t]*$/ && $0 ~ /\342\224\200/) outside = 1
-            if (outside && $0 ~ /^[ \t]*(Enter to confirm · )?Esc to (cancel|go back)[ \t]*$/) found = 1
-        }
-        END { exit !found }'
-}
-
-# pane_menu_waits <pane_text>
-# Returns 0 when a menu or a question with numbered options waits on the screen. pane_is_menu leans to "menu",
-# so that nothing is typed. This one is there to tell a person, so it asks more: pane_is_menu, and in the whole
-# text the last option under the pointer has its neighbour, the next number below it or the one before above it,
-# and no input box closes (a run of U+2500) below the last option. A rule between two options is the menu's own.
-# So text typed into the box that begins like an option is none, a typed list neither. A list that was sent, on a
-# screen that draws no box, still looks like one: a caller waits for a second look. A menu without numbers is not
-# seen. Byte-safe: the locale changes nothing.
-pane_menu_waits() {
-    pane_is_menu "$1" || return 1
-    printf '%s\n' "$1" | LC_ALL=C awk '
-        function num(s) {
-            sub(/^[ \t]*(\342\235\257)?[ \t]*/, "", s)
-            return s ~ /^[0-9][0-9]?\. / ? s + 0 : 0
-        }
-        { gsub("\302\240", " "); line[NR] = $0; if ($0 ~ /^[ \t]*\342\235\257 +[0-9][0-9]?\. /) at = NR }
-        END {
-            if (!at) exit 1
-            n = num(line[at]); last = at; k = 0
-            for (i = at - 1; i > 0 && !k; i--) k = num(line[i])
-            near = n > 1 && k == n - 1
-            for (i = at + 1; i <= NR; i++) if (k = num(line[i])) {
-                if (k != n + 1) break
-                near = 1; n = k; last = i
-            }
-            for (i = last + 1; i <= NR; i++) if (line[i] ~ /\342\224\200\342\224\200\342\224\200/) exit 1
-            exit !near
-        }'
-}
-
-# pane_first_use <pane_text>
-# Prints text-style, security-notes, trust-folder or outside-files, and returns 0, when
-# the window shows one of the screens that Claude Code can open with, waiting for a key
-# that nobody presses there. The first two show until a person has opened Claude
-# once on the account: `claude auth login` signs in without either. The third asks
-# whether to trust the bot's folder. A start enters it as trusted beforehand, so
-# it shows when that entry could not be made or went missing before Claude read it,
-# or when the folder lies in a git repository: then it asks about the repository.
-# The fourth asks whether the bot's instructions may bring in files from outside its
-# folder. That is a person's to answer, so no start answers it.
-#
-# A conversation can hold the same words, and /theme has the same heading, so
-# they count only as Claude draws them: the heading alone on its line, that of
-# the text style with its own next line, the others with their own last line,
-# and no rule below, as the input box (a run of U+2500) and Claude's panels (a run
-# of U+2594) have one. Asked of windows that almost never show either, so a
-# builtin answers first. Byte-safe: the locale changes nothing.
-pane_first_use() {
-    case "$1" in
-        *'Choose the text style that looks best with your terminal'*) ;;
-        *'Security notes'*'Press Enter to continue'*) ;;
-        *'Trust this '*'enter to confirm'*) ;;
-        *'Allow external CLAUDE.md file imports?'*'enter to confirm'*) ;;
-        *) return 1 ;;
-    esac
-    printf '%s\n' "$1" | LC_ALL=C awk '
-        { line = $0; gsub(/^[ \t]+|[ \t\r]+$/, "", line) }
-        heading && line == "To change this later, run /theme" { screen = "text-style" }
-        { heading = (line == "Choose the text style that looks best with your terminal") }
-        line == "Security notes:" || line == "Security notes" { screen = "security-notes" }
-        line ~ /^Trust this (folder|repository)[^?]*[?]$/ { screen = "trust-folder" }
-        line == "Allow external CLAUDE.md file imports?" { screen = "outside-files" }
-        index(line, "\342\224\200\342\224\200\342\224\200") { screen = "" }
-        index(line, "\342\226\224\342\226\224\342\226\224") { screen = "" }
-        line != "" { last = line }
-        END {
-            if (screen == "security-notes" && index(last, "Press Enter to continue") != 1) screen = ""
-            if ((screen == "trust-folder" || screen == "outside-files") && index(last, "enter to confirm") != 1) screen = ""
-            if (screen == "") exit 1
-            print screen
-        }'
-}
-
-# window_first_use <socket> <session>
-# pane_first_use of the window as it is now.
+# A first-use prompt needs the account owner. A transcript mention does not.
 window_first_use() {
-    local pane
-    pane=$(trap - ERR; bot_tmux "$1" capture-pane -t "$2" -p 2>/dev/null) || return 1
-    pane_first_use "$pane"
+    _pane_run first-use "$1" "$2"
 }
 
 # bot_first_use <bot_dir>
@@ -4883,34 +3484,23 @@ first_use_note() {
     printf 'then %s\n' "$start"
 }
 
-# pane_compact_ready <pane_text>
-# The whole-screen idle test #1053's executor reads before it types /compact
-# (keepalive.sh, compact_tick): on the tick's capture, and again on a capture
-# taken under the pane's send lock just before the keys. Four facts, each a
-# veto, read in this order on the WHOLE screen, never keepalive's last ten
-# lines: no running turn (pane_is_busy; a task list or an agent tree drawn under
-# the activity line pushes it out of those ten lines), no menu or dialog
-# (pane_is_menu), no text in the input box (pane_is_held, pane_box_end_held),
-# and an input prompt (pane_input_region finds the box, and pane_is_idle reads
-# the screen idle). pane_is_idle alone proves nothing: it reads most running
-# turns' screens as idle too, so it is the last leg, after the vetoes.
-#
-# Prints nothing and returns 0 when all four hold. Otherwise prints the first
-# that failed (busy, menu, held, no_prompt) and returns 1, or no_utf8_locale
-# when the host has no UTF-8 locale to read under. The locale is pinned
-# (_pane_utf8_locale), so the answer is the same whatever its caller runs under:
-# keepalive reads under its service manager's locale, and no unit the framework
-# writes sets one.
-pane_compact_ready() {
-    local text="$1" region
+# Check the whole capture once. The compaction tick rechecks under the
+# pane lock before typing. Keep operator expressions in their POSIX locale.
+_pane_watchdog_ready() {
+    local extra="" why
     _pane_utf8_locale || { printf 'no_utf8_locale'; return 1; }
     local -x LC_ALL="$_PANE_UTF8_LOCALE"
-    if pane_is_busy "$text"; then printf 'busy'; return 1; fi
-    if pane_is_menu "$text"; then printf 'menu'; return 1; fi
-    if pane_is_held "$text" || pane_box_end_held "$text"; then printf 'held'; return 1; fi
-    region=$(pane_input_region "$text")
-    if [ -z "$region" ] || ! pane_is_idle "$text"; then printf 'no_prompt'; return 1; fi
-    return 0
+    if _pane_extension "$1" "${KEEPALIVE_BUSY_PATTERNS:-}"; then extra=busy
+    elif _pane_extension "$1" "${KEEPALIVE_IDLE_PATTERNS:-}"; then extra=idle
+    fi
+    why=$(trap - ERR; printf '%s' "$1" |
+        python3 -I -S "$_LIB_COMMON_DIR/../standalone/pane_state.py" "$2" "$extra") || why=held
+    [ -z "$why" ] || { printf '%s' "$why"; return 1; }
+}
+
+# Print the first veto (busy, menu, held, no_prompt) or succeed silently.
+pane_compact_ready() {
+    _pane_watchdog_ready "$1" compact
 }
 
 # _pane_utf8_locale
@@ -4931,180 +3521,16 @@ _pane_utf8_locale() {
     return 1
 }
 
-# pane_at_rest <pane_text>
-# Returns 0 when the bot waits at an empty input box, with or without a
-# suggestion in it. fleet-pulse asks this of pane_capture's frame, where a
-# suggestion reads Try "...", whatever its words are.
-# pane_compact_ready says yes to a bare prompt only, since /compact is typed
-# nowhere else. When no_prompt is all it has against a screen, it has ruled out a
-# running turn, a menu and typed text, and a box that holds a suggestion is at
-# rest too. Two hints are no suggestion, because something is still owed: queued
-# messages, and a message to send again after an API error.
+# The watchdog and fleet pulse accept a suggestion as rest, unlike /compact.
 pane_at_rest() {
-    local why region
-    why=$(trap - ERR; pane_compact_ready "$1") && return 0
-    [ "$why" = no_prompt ] || return 1
-    region=$(pane_input_region "$1")
-    case "${region%%$'\n'*}" in
-        *'Press up to edit queued messages'*|*'Resend your message to try again'*|\
-            *'Send a message to try again'*) return 1 ;;
-        *'Try "'*'"'*) return 0 ;;
-    esac
-    return 1
+    _pane_watchdog_ready "$1" rest >/dev/null
 }
 
-# _held_box_region <pane_text>
-# The input box as held_delivery_match reads it: from the last line whose
-# prompt glyph sits at column 0 to the end of the capture. Claude Code indents
-# every row of the box under its first, so a ">" or a quoted glyph that the
-# wrap puts at the start of a row (a quoted line, a redirect, a diff line)
-# cannot start the box here, as it starts pane_input_region's indented match,
-# which the menus and pickers need (#3041). A box taller than the pane has its
-# first rows, prompt line included, out of view under a "↑ N more" border
-# (_HELD_MARK_RE): the region then starts at that border when it is the lower
-# of the two, so a prompt line in the transcript above cannot start it, and an
-# old border above a box whose prompt line is in view does not either. Empty
-# when neither is in view. Both are matched as bytes under LC_ALL=C.
-_held_box_region() {
-    printf '%s\n' "$1" | LC_ALL=C awk -v mark="$_HELD_MARK_RE" '
-        { line[NR] = $0; if ($0 ~ /^(\342\235\257|>)/ || $0 ~ mark) last = NR }
-        END { if (last) for (i = last; i <= NR; i++) print line[i] }'
-}
-
-# _held_box_squeezed <region>
-# The input box's own text, from _held_box_region's first line (the glyph line;
-# a "↑ N more" border is not text, so the box then starts on the row under it)
-# to the rule drawn under the box, with the glyph and every blank (space, tab,
-# CR, NBSP) removed, so the TUI's wrapping cannot change it. Under LC_ALL=C: the
-# glyph (U+276F) and the rule (U+2500) are matched as bytes on every platform.
-_held_box_squeezed() {
-    printf '%s\n' "$1" | LC_ALL=C awk -v mark="$_HELD_MARK_RE" '
-        function squeeze(t) { gsub(/[ \t\r]/, "", t); gsub("\302\240", "", t); return t }
-        NR == 1 && $0 ~ mark { next }
-        NR == 1 { sub(/^[ \t]*(\342\235\257|>)/, "") }
-        NR > 1 { t = $0; gsub("\342\224\200", "", t)
-                 if (t ~ /^[ \t]*$/ && $0 ~ /\342\224\200/) exit }
-        { out = out squeeze($0) }
-        END { printf "%s", out }'
-}
-
-# held_delivery_match <pane_text> <msg_id> [<before>]
-# Whether the input box holds this one tracked delivery, unsubmitted, in a pane
-# where pane_is_busy sees no running turn and no menu is open, so that an Enter
-# may submit it (#2105). The messaging operation owner asks it before each of its
-# at most two repair Enters, after a receipt wait found no receipt. <before> is
-# what the owner read in the box just before its send (read_box: empty, held or
-# unknown). It reads a capture only; it never sends a key. Prints one verdict; rc
-# 0 only for `text`, `chip` or `tail`.
-#
-#   busy        pane_is_busy sees a running turn: Claude Code queues what is typed
-#   not-held    pane_is_held refuses: an empty box, the queued-message hint, a
-#               menu option (an Enter would CHOOSE it), Esc to cancel or go back
-#               (pane_is_held is asked only when the box's prompt line is in view)
-#   not-shown   pane_shows_payload_end refuses: the box does not show this
-#               message's trailer, the end every tracked wire carries (#1236);
-#               or a box under a "↑ N more" border also hides rows below it
-#               ("↓ N more"), so its end is not in view
-#   glued       text before this message's envelope, a second envelope heading,
-#               or a second message's trailer: an Enter would submit more than
-#               this message. Under a "↑ N more" border, any envelope heading in
-#               view: the hidden rows above it hold text
-#   chips       a paste chip beside other text, or more than one chip, or any
-#               chip under a "↑ N more" border
-#   chip-lines  the chip's "+N lines" is not this wire's newline count (one,
-#               before the trailer) nor one more (the CR a swallowed Enter left)
-#   text        the box starts with a Claudlobby envelope and ends with this
-#               message's trailer, the only trailer in it
-#   chip        the box holds one paste chip and nothing else, and <before> is
-#               empty: a long payload is drawn as "[Pasted text #N +M lines]" and
-#               its text cannot be read, so the chip is this send's or a racing
-#               sender's (Chris's rule: one held message in an idle bot's box),
-#               recorded as a chip match so a misfire is findable
-#   chip-unproven  one chip, but the box was not seen empty before the send
-#               (<before> held, unknown or absent): it may be an earlier paste
-#   tail        the box's first rows are out of view under its "↑ N more"
-#               border, the rows in view end with this message's trailer, the
-#               only trailer and no envelope heading among them, and <before>
-#               is empty: the same one-held-message rule as for a chip
-#   tail-unproven  that box, but it was not seen empty before the send
-#               (<before> held, unknown or absent)
-held_delivery_match() {
-    local pane="$1" msg_id="$2" before="${3:-}" region box trailer rest marked=
-    if pane_is_busy "$pane"; then printf busy; return 1; fi
-    # The box from its own first line, or from the "↑ N more" border of a box
-    # whose first rows are out of view (marked).
-    region=$(_held_box_region "$pane")
-    case "$region" in '❯'*|'>'*|'') ;; *) marked=1 ;; esac
-    # pane_is_held keeps the indented anchor of pane_input_region, where a menu
-    # draws its pointer. A marked box has no prompt line for it to read.
-    if [ -z "$marked" ] && ! pane_is_held "$pane"; then printf not-held; return 1; fi
-    # Repair Enter requires stronger menu exclusion than a new-send refusal.
-    # Even authored exit words are ambiguous here: never choose a dialog.
-    case "$region" in
-        *'Esc to cancel'*|*'Esc to go back'*) printf not-held; return 1 ;;
-    esac
-    box=$(_held_box_squeezed "$region")
-    if [ -n "$marked" ]; then
-        case "$region" in *'↓ '[0-9]*' more'*) printf not-shown; return 1 ;; esac
-        # Before the end test, which lets a chip through.
-        case "$box" in *'[Pastedtext#'*) printf chips; return 1 ;; esac
-    fi
-    trailer="⟦plane:${msg_id}⟧"
-    if ! pane_shows_payload_end "$region" "$trailer"; then printf not-shown; return 1; fi
-    if [ -n "$marked" ]; then
-        case "$box" in
-            *"$trailer") ;;
-            *) printf glued; return 1 ;;
-        esac
-        case "${box%"$trailer"}" in
-            *'⟦plane:'*|*'[Claudlobby'*) printf glued; return 1 ;;
-        esac
-        if [ "$before" = empty ]; then printf tail; return 0; fi
-        printf tail-unproven; return 1
-    fi
-    case "$box" in
-        *'[Pastedtext#'*)
-            rest=$(printf '%s' "$box" | LC_ALL=C sed -nE "s/^$_PANE_PASTE_CHIP_RE\$/=\\2/p")
-            case "$rest" in
-                '') printf chips; return 1 ;;
-                =1|=2) ;;
-                *) printf chip-lines; return 1 ;;
-            esac
-            if [ "$before" = empty ]; then printf chip; return 0; fi
-            printf chip-unproven; return 1 ;;
-    esac
-    case "$box" in
-        '[Claudlobby'*"$trailer") ;;
-        *) printf glued; return 1 ;;
-    esac
-    rest="${box%"$trailer"}"
-    case "${rest#'[Claudlobby'}" in
-        *'⟦plane:'*|*'[Claudlobby'*) printf glued; return 1 ;;
-    esac
-    printf text
-    return 0
-}
-
-# held_later_match <pane_text> [<before>]
-# The look behind keepalive's later press (keepalive.sh, held_press_tick;
-# #3041). keepalive knows no message ID, so the box names one: its text must end
-# with a trailer, and held_delivery_match, given <before>, must read the box as
-# that message's `text` or `tail`. A paste chip never matches, whatever
-# <before> says. Prints "<verdict> <msg_id> <sha>" and returns 0 on a match,
-# <sha> being the squeezed box's sha256_hex32, so two looks can tell the same
-# box from a changed one. Otherwise prints why (no-trailer, or
-# held_delivery_match's verdict) and returns 1. It reads a capture only.
+# A later Enter also requires the visible message ID and a digest of the
+# unwrapped text. The same Python reader judges the original sender's repair.
 held_later_match() {
-    local pane="$1" before="${2:-}" box id verdict
-    box=$(_held_box_squeezed "$(_held_box_region "$pane")")
-    id=$(printf '%s' "$box" | LC_ALL=C sed -nE 's/.*⟦plane:(msg_[0-9a-f]+)⟧$/\1/p')
-    if [ -z "$id" ]; then printf no-trailer; return 1; fi
-    verdict=$(trap - ERR; held_delivery_match "$pane" "$id" "$before") || { printf '%s' "$verdict"; return 1; }
-    case "$verdict" in
-        text|tail) ;;
-        *) printf '%s' "$verdict"; return 1 ;;
-    esac
-    printf '%s %s %s' "$verdict" "$id" "$(sha256_hex32 "$box")"
+    printf '%s' "$1" | KEEPALIVE_BUSY_PATTERNS="${KEEPALIVE_BUSY_PATTERNS:-}" \
+        python3 -I -S "$_LIB_COMMON_DIR/../standalone/pane_send.py" later-match "${2:-}"
 }
 
 # bot_dir_for_session <session> [bots_dir]
@@ -5118,30 +3544,6 @@ bot_dir_for_session() {
     [ -d "$target" ] || return 1
     printf '%s' "$target"
 }
-
-# The host compaction slot's own reader, asked about one bot (#1053, build PR
-# 6): compaction-slot.py's status(), the function behind its `status --json`,
-# so the rule for a live lease stays written once, in the slot. argv: the slot
-# script, the fleet, the bot. One line on stdout, and exit 0, always: `held
-# <seconds left>`, `free`, or `unreadable <why>`. claudlobby/message_transport.py
-# runs the same text with no shell; a test holds the two equal, so change both.
-_COMPACTION_LEASE_PY='# compaction-lease (#1053)
-import importlib.util, sys
-def answer(path, fleet, bot):
-    spec = importlib.util.spec_from_file_location("compaction_slot", path)
-    slot = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(slot)
-    out = slot.status()[1]
-    lease = out.get("lease") or {}
-    if out.get("state") != "held" or (lease.get("fleet"), lease.get("bot")) != (fleet, bot):
-        return "free"
-    left = lease.get("left_s")
-    return "held %.1f" % (left if isinstance(left, (int, float)) else 0.0)
-try:
-    print(answer(*sys.argv[1:4]))
-except Exception as e:
-    print("unreadable %s: %s" % (type(e).__name__, " ".join(str(e).split())[:200]))
-'
 
 # compaction_lease_left <fleet> <bot>
 # Whether a Claude Code compaction is in flight for <fleet>/<bot>, by the host
@@ -5160,7 +3562,7 @@ except Exception as e:
 compaction_lease_left() {
     local fleet="${1:-}" bot="${2:-}" slot="$_LIB_COMMON_DIR/compaction-slot.py" out
     [ -n "$fleet" ] && [ -n "$bot" ] && [ -f "$slot" ] || return 1
-    out=$(python3 -I -S -c "$_COMPACTION_LEASE_PY" "$slot" "$fleet" "$bot" 2>/dev/null || true)
+    out=$(python3 -I -S "$_LIB_COMMON_DIR/../standalone/compaction_lease.py" "$slot" "$fleet" "$bot" 2>/dev/null || true)
     case "$out" in
         'held '*) printf '%s\n' "${out#held }"; return 0 ;;
         free) return 1 ;;
@@ -5191,9 +3593,8 @@ bot_is_busy() {
     if [ -n "$bot_dir" ] && marker_age_within "$bot_dir/data/.last-tool-call" "${KEEPALIVE_ACTIVE_WINDOW_S:-$_ACTIVE_WINDOW_DEFAULT}"; then
         return 0
     fi
-    local pane fleet
-    pane=$(trap - ERR; bot_tmux "$socket" capture-pane -t "$session" -p 2>/dev/null | tail -10) || true
-    pane_is_busy "$pane" && return 0
+    local fleet
+    _pane_run busy "$socket" "$session" && return 0
     # #1053 (build PR 6): the slot's lease decides for a compacting bot. On
     # Claude Code 2.1.319 its pane's footer draws "esc to interrupt" while the box
     # is empty or shows queued messages, but not while typed text sits in the box,
@@ -5621,25 +4022,6 @@ iso_to_epoch() {
     fi
 }
 
-session_md_handoff_epoch() {
-    # Echo a session.md's handoff time as epoch seconds. Prefers the doc-level
-    # `last_updated:` ISO-8601 UTC frontmatter field (written by /claudna:session handoff
-    # and robust to file touches the way mtime is not); falls back to the file
-    # mtime for legacy artifacts that predate the field. Returns 1 if absent.
-    # A missing or unparseable field is settled inside each substitution: on
-    # bash 3.2 a failure there fires an ERR trap set by the caller, however the
-    # call is guarded.
-    local file="${1:?Usage: session_md_handoff_epoch <file>}" iso epoch
-    [ -f "$file" ] || return 1
-    iso=$(grep -m1 '^last_updated:' "$file" 2>/dev/null \
-        | sed -E 's/^last_updated:[[:space:]]*//; s/[[:space:]]*$//' || true)
-    if [ -n "$iso" ]; then
-        epoch=$(iso_to_epoch "$iso" || true)
-        [ -n "$epoch" ] && { printf '%s' "$epoch"; return 0; }
-    fi
-    stat_mtime "$file" 2>/dev/null
-}
-
 # handoff_files watch <bot_dir> | resume <bot_dir> <session_id>
 # The session handoff files a reader checks, one absolute path per line, from
 # the shared resolver, claudlobby/handoff_file.py (#2924). clauDNA 0.35 and
@@ -5696,93 +4078,15 @@ EOF
 # different session provider overrides it, and one that wants no resume at all
 # sets it empty.
 _SESSION_RESUME_COMMAND_DEFAULT='/claudna:session resume --auto'
-_SESSION_HANDOFF_COMMAND_DEFAULT='/claudna:session handoff --auto'
 
-# _session_plugin_paths <plugin> [config dir] — list the matching plugin paths.
-# Both layouts are checked because the cache is keyed by MARKETPLACE and the
-# plugin lives under it (measured: cache/Claudfather/claudna), while the
-# unpacked skills live under marketplaces/.
-_session_plugin_paths() {
-    local p="${1:?}" base="${2:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}}/plugins" d found=1
-    for d in "$base"/cache/*/"$p" "$base"/marketplaces/*/"$p" "$base"/cache/"$p" ; do
-        if [ -d "$d" ]; then printf '%s\n' "$d"; found=0; fi
-    done
-    return "$found"
-}
-
-# _session_plugin_off <plugin> <bot_dir> <config dir> <its paths, one a line>
-# rc 0 when the bot's own settings turn this plugin off: its folder is in the
-# profile, but the bot's session doesn't load it. A command names the plugin
-# alone, the settings (.claude/settings.local.json) its marketplace too, so one
-# that is on is enough, and so is a folder whose marketplace they don't name.
-# Any doubt is a no: no file, one that jq can't read, a value other than false,
-# or a launch with plugins or settings of its own, which the file doesn't show.
-# And while the marketplace's copy is off, Claude Code may load one from another
-# place: a skills folder of the profile or the bot, the profile's folder for
-# plugins synced from claude.ai (how it is laid out isn't documented), or a
-# folder in the profile's settings (it ignores CLAUDE_CODE_PLUGIN_DIRS in the
-# bot's). Any plugin there is a doubt, whatever its name.
-_session_plugin_off() {
-    local settings="${2:-}/.claude/settings.local.json" off="" path=""
-    [ -n "${2:-}" ] && [ -f "$settings" ] || return 1
-    case "${CLAUDE_FLAGS:-}${CLAUDE_CODE_PLUGIN_DIRS:+ --plugin-dir}" in *--plugin-*|*--setting*) return 1 ;; esac
-    for path in "$3"/skills/*/ "$2"/.claude/skills/*/ "$3"/plugins/synced/*/ "$3"/plugins/synced/*/*/; do
-        [ ! -e "$path.claude-plugin/plugin.json" ] || return 1
-    done
-    [ ! -e "$3/settings.json" ] \
-        || jq -e '(.env.CLAUDE_CODE_PLUGIN_DIRS // "") == ""' "$3/settings.json" >/dev/null 2>&1 || return 1
-    off="$(trap - ERR; jq -r --arg plugin "$1@" '
-        [.enabledPlugins | to_entries[] | select(.key | startswith($plugin))]
-        | if all(.value == false) then .[].key[($plugin | length):] else empty end' "$settings" 2>/dev/null)" || return 1
-    while IFS= read -r path; do
-        path="${path%/*}"
-        case $'\n'"$off"$'\n' in *$'\n'"${path##*/}"$'\n'*) ;; *) return 1 ;; esac
-    done <<EOF
-$4
-EOF
-}
-
-# session_command_status <command> [bot_dir] — echo one status token. Serves
-# explicit handoff commands; routine continuation does not inject a Skill.
-#   rc 0 -> INJECT      available | unverifiable
-#   rc 1 -> SKIP        no-command | provider-absent:<plugin> (not installed) |
-#                       plugin-off:<plugin> (the bot's own settings turn it off)
-#
-# FAIL OPEN when the answer cannot be established, and that asymmetry is
-# deliberate rather than lazy. Injecting a command that does not resolve costs
-# one wasted keystroke and is VISIBLE in the pane. Failing to inject when we
-# should have costs the session its context, SILENTLY — which is the failure
-# #1163 opened with. So only a positive finding of absence suppresses the send;
-# "I could not tell" sends and says so.
-# One resolution owner. The scalar compatibility door below preserves the old
-# verdicts; bootstrap consumes the same selected account and discovered paths.
+# Share one capability check with explicit bot handoff. Only a missing
+# command or a positively absent provider suppresses a send (#1163).
 _session_command_resolve() {
-    local cmd="${1-}" bot_dir="${2-}" plugin skill
-    _SESSION_COMMAND_ACCOUNT="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
-    _SESSION_COMMAND_FIRST="${cmd%% *}"
-    _SESSION_COMMAND_ARGS="${cmd#"$_SESSION_COMMAND_FIRST"}"
-    _SESSION_COMMAND_PATHS=""
-    _SESSION_COMMAND_LOCAL=""
-    _SESSION_COMMAND_STATUS=unverifiable
-    if [ -z "$cmd" ]; then _SESSION_COMMAND_STATUS=no-command; return 1; fi
-    case "$_SESSION_COMMAND_FIRST" in
-        /*:*)
-            plugin="${_SESSION_COMMAND_FIRST#/}"; plugin="${plugin%%:*}"
-            _SESSION_COMMAND_PATHS="$(_session_plugin_paths "$plugin" "$_SESSION_COMMAND_ACCOUNT" || true)"
-            if [ -n "$_SESSION_COMMAND_PATHS" ]; then
-                if _session_plugin_off "$plugin" "$bot_dir" "$_SESSION_COMMAND_ACCOUNT" "$_SESSION_COMMAND_PATHS"; then
-                    _SESSION_COMMAND_STATUS="plugin-off:$plugin"; return 1
-                fi
-                _SESSION_COMMAND_STATUS=available; return 0
-            fi
-            _SESSION_COMMAND_STATUS="provider-absent:$plugin"; return 1 ;;
-        /*)
-            skill="${_SESSION_COMMAND_FIRST#/}"
-            if [ -n "$bot_dir" ] && [ -e "$bot_dir/.claude/skills/$skill" ]; then
-                _SESSION_COMMAND_LOCAL="$bot_dir/.claude/skills/$skill"
-                _SESSION_COMMAND_STATUS=available
-            fi ;;
-    esac
+    _SESSION_COMMAND_STATUS="$(trap - ERR; printf '%s' "${1-}" | CLAUDE_FLAGS="${CLAUDE_FLAGS:-}" \
+        CLAUDE_CODE_PLUGIN_DIRS="${CLAUDE_CODE_PLUGIN_DIRS:-}" python3 -I -S \
+        "$_LIB_COMMON_DIR/../standalone/session_command.py" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "${2-}")" \
+        || _SESSION_COMMAND_STATUS=unverifiable
+    case "$_SESSION_COMMAND_STATUS" in no-command|provider-absent:*|plugin-off:*) return 1 ;; esac
     return 0
 }
 
@@ -5793,30 +4097,16 @@ session_command_status() {
     return "$rc"
 }
 
-# fresh_handoff_verdict <handoff file> <bot_dir>
-# Whether a fresh session is told to read this saved handoff, in _FRESH_HANDOFF:
-# read, too_old, no_command, or none (no file, or no time to judge it by).
-# _FRESH_HANDOFF_AGE is its age in seconds, empty for none; at
-# _FRESH_HANDOFF_LIMIT seconds it is too old. The one place for this rule:
-# fresh_session_resume below follows it at the start, and `bot restart --fresh`
-# asks it before the stop (svc_bot_fresh_handoff, #1638).
+# Before a fresh restart and at startup, judge the same saved file using
+# this bot's loaded configuration and the shared Python command resolver.
 fresh_handoff_verdict() {
-    local handoff="$1" epoch=""
-    _FRESH_HANDOFF=none
-    _FRESH_HANDOFF_AGE=""
-    _FRESH_HANDOFF_LIMIT="${RESUME_MAX_AGE_S:-86400}"
-    case "$_FRESH_HANDOFF_LIMIT" in ''|*[!0-9]*) _FRESH_HANDOFF_LIMIT=86400 ;; esac
-    [ -f "$handoff" ] || return 0
-    epoch="$(session_md_handoff_epoch "$handoff" || true)"
-    case "$epoch" in ''|*[!0-9]*) return 0 ;; esac
-    _FRESH_HANDOFF_AGE="$(( $(date +%s) - epoch ))"
-    if [ "$_FRESH_HANDOFF_AGE" -ge "$_FRESH_HANDOFF_LIMIT" ]; then
-        _FRESH_HANDOFF=too_old
-    elif _session_command_resolve "${SESSION_RESUME_COMMAND-$_SESSION_RESUME_COMMAND_DEFAULT}" "$2"; then
-        _FRESH_HANDOFF=read
-    else
-        _FRESH_HANDOFF=no_command
-    fi
+    local decision
+    decision="$(trap - ERR; printf '%s' "${SESSION_RESUME_COMMAND-$_SESSION_RESUME_COMMAND_DEFAULT}" | \
+        CLAUDE_FLAGS="${CLAUDE_FLAGS:-}" CLAUDE_CODE_PLUGIN_DIRS="${CLAUDE_CODE_PLUGIN_DIRS:-}" python3 -I -S \
+        "$_LIB_COMMON_DIR/../standalone/session_command.py" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" \
+        "$2" "$1" "${RESUME_MAX_AGE_S:-}")" || return 1
+    IFS=$'\t' read -r _FRESH_HANDOFF _FRESH_HANDOFF_LIMIT _FRESH_HANDOFF_AGE _SESSION_COMMAND_STATUS <<< "$decision" || return 1
+    if [ "$_FRESH_HANDOFF_AGE" = - ]; then _FRESH_HANDOFF_AGE=""; fi
 }
 
 # fresh_session_resume <mode> <bot_dir> <socket> <session> <log> <ticks> [<session_id>]
@@ -5843,15 +4133,17 @@ fresh_session_resume() {
         handoff="$(handoff_files resume "$bot_dir" "$sid" 2>> "$log" || true)"
         handoff="${handoff%%$'\n'*}"
     fi
-    fresh_handoff_verdict "$handoff" "$bot_dir"
+    fresh_handoff_verdict "$handoff" "$bot_dir" || {
+        printf '%s RESUME SKIP — could not check the saved handoff\n' "$(ts_iso)" >> "$log"
+        return 0
+    }
     if [ "$_FRESH_HANDOFF" = none ]; then return 0; fi
     if [ "$_FRESH_HANDOFF" = too_old ]; then
         printf '%s RESUME SKIP — fresh session; handoff older than %ss, starting clean\n' \
             "$(ts_iso)" "$_FRESH_HANDOFF_LIMIT" >> "$log"
-        # 10#: a limit may be written with leading zeros, and JSON takes none.
         emit_fleet_event resume_skipped startup \
             "$(printf '{"reason":"too_old","handoff":"%s","age_s":%s,"limit_s":%s}' "$(json_escape "$handoff")" \
-                "$_FRESH_HANDOFF_AGE" "$((10#$_FRESH_HANDOFF_LIMIT))")" || true
+                "$_FRESH_HANDOFF_AGE" "$_FRESH_HANDOFF_LIMIT")" || true
         return 0
     fi
     if [ "$_FRESH_HANDOFF" = no_command ]; then
@@ -6599,7 +4891,7 @@ step_failure_reason() {
 # _utf8_head <text> <max_bytes>
 # Print the head of <text> that fits in <max_bytes> bytes, never part of a
 # character: a cut that would land inside one backs off while the byte after
-# it is a continuation byte, at most 3 times, as _pane_split_bytes backs off
+# it is a continuation byte, at most 3 times, as the pane sender backs off
 # the end of a chunk. One cut, where the splitter walks every chunk of a long
 # text. Bytes under a local LC_ALL=C, whatever the caller's locale.
 _utf8_head() {

@@ -28,7 +28,7 @@ from .git_update import _first_upgrade_source, links_into
 from .config_units import job_units, unit_family
 from .context import Context
 from .paths import Paths, unnamed_team_files
-from .resources import selected_cli
+from .standalone.resources import selected_cli
 from .runtime_admission import RESIDENT_UNIT_PHASES, verify_required_plugins
 from .validator import validate
 
@@ -493,7 +493,7 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
     # The computer's own through its first team's levels, as its units always were.
     resolve(contexts[0].paths if contexts else Paths(root, package=package))
     switches = {scope: compose._switch_env(found, found) for scope, found in levels.items()}
-    from .update_job import restart_notice_on
+    from .standalone.update_job import restart_notice_on
     builder.effects = {
         "restart_notice": restart_notice_on(host_jobs),
         "host_policy_path": os.path.abspath(policy),

@@ -24,7 +24,7 @@ from claudlobby.config_plan import (ConfigInputChanged, ConfigPlanBuilder, Level
                                     read_rendered)
 from claudlobby.active_config import _fingerprint, snapshot_from_plan
 from claudlobby.config_evidence import _compare_staged_policy
-from claudlobby.installation import Installation
+from claudlobby.standalone.installation import Installation
 from claudlobby.config_units import _compare_staged_git_units, current_git_declarations, staged_git_declarations
 from claudlobby.env_tiers import read_tiers
 from claudlobby.paths import Paths
@@ -1592,7 +1592,8 @@ def test_software_update_uses_published_declarations(staging_case, monkeypatch, 
 def test_website_upgrade_compares_original_inputs_before_retiring_the_render(staging_case, monkeypatch, change):
     import runpy
     from uuid import uuid4
-    from claudlobby import git_update, update_job
+    from claudlobby import git_update
+    from claudlobby.standalone import update_job
 
     case = staging_case
     source = case.paths.fleet_yaml
@@ -1963,9 +1964,9 @@ from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 os.environ.update(CLAUDLOBBY_INSTALLATION=sys.argv[2], CLAUDLOBBY_ROOT=str(Path.cwd()))
 from claudlobby.config_staging import render_git_configuration
-from claudlobby.installation import read_installation
+from claudlobby.standalone.installation import read_installation
 from claudlobby.paths import Paths
-from claudlobby.resources import get_resources
+from claudlobby.standalone.resources import get_resources
 installation = read_installation(Path(sys.argv[2]))
 package = get_resources(installation=installation, checkout=Path(sys.argv[1]))
 path = Paths(installation.data_root, package=package)

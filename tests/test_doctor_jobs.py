@@ -15,6 +15,7 @@ import pytest
 from claudlobby import active_config, doctor, failed_units, planned_restart, supervision_inventory
 from claudlobby.commands._parsers import register_subparsers
 from claudlobby.reference_hints import APPLY_SETTINGS
+from claudlobby.standalone.supervision_inventory import OnePassAdapter
 
 _UNIT = b"[Unit]\nDescription=a timed job\n"
 
@@ -41,7 +42,7 @@ class Jobs:
         monkeypatch.setattr(platform, "system", lambda: system)
         monkeypatch.setattr(active_config, "read_current_config", self.snapshot)
         monkeypatch.setattr(supervision_inventory, "collect_enrollment", self.collect)
-        monkeypatch.setattr(supervision_inventory.Adapter, "read", lambda adapter, function, *args: "")
+        monkeypatch.setattr(supervision_inventory.Adapter, "catalog", lambda adapter: "")
         monkeypatch.setattr(failed_units, "read_failed_units", lambda root, **kwargs: {"units": list(self.failed)})
         monkeypatch.setattr(planned_restart, "_running_update", lambda root: dict(self.update))
 
@@ -325,7 +326,7 @@ def test_a_job_the_open_update_parked_stays_paused_whatever_the_inventory_says_o
 def test_the_scheduler_is_read_in_a_few_processes(tmp_path, monkeypatch):
     jobs = Jobs(tmp_path, monkeypatch)
     jobs.report()
-    assert isinstance(jobs.adapter, supervision_inventory.OnePassAdapter)
+    assert isinstance(jobs.adapter, OnePassAdapter)
 
 
 @pytest.mark.parametrize("state", ["missing", "masked", "differs"])

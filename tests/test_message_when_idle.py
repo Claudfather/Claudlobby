@@ -525,7 +525,7 @@ def test_the_owners_page_says_that_it_waits():
     ("input-queued-hint", False), ("unknown-blank", False),
 ])
 def test_a_recorded_screen_is_at_rest_only_with_no_turn_no_menu_and_an_empty_box(screen, rest):
-    """Screens recorded from Claude Code, read by at_rest's real script. Only the capture is replaced. The box that asks
+    """Screens recorded from Claude Code, read by at_rest. Only the capture is replaced. The box that asks
     for a message after a failed turn is empty, in its older and its newer words."""
     name, _, newer = screen.partition(" ")
     frame = (Path(__file__).parent / "fixtures/pane-states" / f"{name}.txt").read_text()
@@ -534,9 +534,8 @@ def test_a_recorded_screen_is_at_rest_only_with_no_turn_no_menu_and_an_empty_box
         frame = frame.replace("Resend your message to try again", "Send a message to try again")
 
     def runner(command, *, env, **kwargs):
-        script = command[4].replace('pane=$(pane_capture "$2" "=$3:" 2>/dev/null)', 'pane=$FRAME')
-        assert script != command[4]
-        return subprocess.run([*command[:4], script, *command[5:]], env={**env, "FRAME": frame}, capture_output=True)
+        assert command == ["tmux", "-L", "socket", "capture-pane", "-t", "=worker:", "-p", "-e"]
+        return subprocess.CompletedProcess(command, 0, frame.encode())
 
     root = Path(__file__).parents[1]
     destination = message_transport.TransportDestination(root, "fleet", "socket", "worker", root)

@@ -198,7 +198,7 @@ def status(fleet, paths, rows, *, pids, silent=()):
 
     with (patch("claudlobby.status._check_tmux_sessions", side_effect=look),
           patch("claudlobby.status.platform.system", return_value="Linux"),
-          patch("claudlobby.status._check_systemd_service", return_value=(True, "exited")),
+          patch("claudlobby.status._check_service", return_value=(True, "exited")),
           patch.object(session_process, "_processes", return_value=rows),
           patch.object(session_process, "load_lib_module") as scripts):
         scripts.return_value._footprint = lambda folder: (rows[int(folder.name)][2], 100 * MIB)

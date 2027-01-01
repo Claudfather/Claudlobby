@@ -240,7 +240,7 @@ Readers: claudlobby event list / fleet reports list / fleet uptime / fleet statu
 1. `tmux -L "$(tmux_socket_for_bot <bot-dir>)" has-session -t <bot>` — is the session alive on its private socket?
 2. If no: `systemctl --user status <BOT_SERVICE>` — is the service running?
 3. If service failed: `journalctl --user -u <BOT_SERVICE> -n 50` — what killed it?
-4. If service running but no tmux: `claudlobby/_runtime_scripts/spin-up-bot.sh <bot-dir>` to re-enroll
+4. If the service is running without a session, inspect `claudlobby --fleet <fleet> fleet reconcile` before requesting `claudlobby --fleet <fleet> bot restart <bot>`.
 
 **Bot is "stuck" (session alive, not making progress):**
 
@@ -252,8 +252,8 @@ Readers: claudlobby event list / fleet reports list / fleet uptime / fleet statu
 **Multiple bots down simultaneously:**
 
 1. `claudlobby event list --critical` — fleet-wide critical events
-2. `claudlobby/_runtime_scripts/reconcile-fleet.sh <fleet>` — audit supervision state
-3. `claudlobby/_runtime_scripts/reconcile-fleet.sh <fleet> --enroll` — re-enroll orphans
+2. Run `claudlobby --fleet <fleet> fleet reconcile` to check supervision.
+3. For each ready orphan, use the displayed `bot start <bot> --adopt` command to preserve its session.
 4. Check if a recent `claudlobby generate` changed unit file names without re-enrolling
 
 **Script failures:**

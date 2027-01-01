@@ -2,7 +2,7 @@
 """Turn one timed job of a throwaway team on, off and on again on this machine's real service manager.
 
 The updater's own steps run: it freezes what is installed, stops the job, and carries out the switch in the team's
-file, through the real supervisor.sh and the real systemd or launchd, with unit files from the real composer. The job
+file, through the Python supervisor and the real systemd or launchd, with unit files from the real composer. The job
 itself is a command that writes one line. No team is installed, and no bot, Claude, account or network is used.
 
     on        the job is installed, enabled and runs
@@ -52,9 +52,9 @@ sys.path.insert(0, str(REPO))
 from claudlobby import update_operation as operation, update_services as services  # noqa: E402
 from claudlobby.composer import _write_timer_units  # noqa: E402
 from claudlobby.config_units import job_units  # noqa: E402
-from claudlobby.installation import Installation  # noqa: E402
+from claudlobby.standalone.installation import Installation  # noqa: E402
 from claudlobby.paths import Paths  # noqa: E402
-from claudlobby.resources import PackageResources  # noqa: E402
+from claudlobby.standalone.resources import PackageResources  # noqa: E402
 from claudlobby.supervision import SupervisionSpec, render_systemd_unit  # noqa: E402
 from claudlobby.supervision_inventory import Adapter, _catalog  # noqa: E402
 
@@ -106,7 +106,6 @@ class Computer:
             native=self.installation.native, system_yaml=source / "claudlobby/system.yaml", artifact_id="",
             source_revision=REVISION, content_sha256="", installation=self.installation)
         self.adapter = Adapter(package)
-        self.call = self.adapter.call
         self.units = self.root / "runtime/_fleet-timers"
         self.units.mkdir(parents=True)
         team = self.root / "local" / TEAM
@@ -116,7 +115,7 @@ class Computer:
                                "oneshot", TEAM, Paths(root=self.root, fleet_dir=team, package=package), **options)
         self.directory = Path.home() / (".config/systemd/user" if LINUX else "Library/LaunchAgents")
         self.directory.mkdir(parents=True, exist_ok=True)
-        manager, self.domain, folders, _, _ = _catalog(self.adapter.read("svc_inventory_catalog"))
+        manager, self.domain, folders, _, _ = _catalog(self.adapter.catalog())
         assert manager == platform.system() and self.directory in folders, (manager, folders)
         self.store, self.updates = Store(self.root, folder / "work"), 0
         self.store.work.mkdir(mode=0o700)
@@ -173,17 +172,15 @@ class Computer:
 
     def cut_off(self):
         """Carry the switch out until the job's pause is about to end, and stop there."""
-        def call(function, *args, **options):
-            if function == "svc_activation_retire":
-                raise Cut
-            return self.call(function, *args, **options)
-        self.adapter.call = call
+        def cut(*args, **options):
+            raise Cut
+        self.adapter.activation_retire = cut
         try:
             self.finish()
         except Cut:
             return
         finally:
-            del self.adapter.call
+            del self.adapter.activation_retire
         raise AssertionError("the switch was never cut off")
 
     def runs(self):
@@ -195,8 +192,8 @@ class Computer:
 
     def states(self):
         names = [f"{self.stem}.timer", f"{self.stem}.service"] if LINUX else [f"{self.stem}.plist"]
-        return [self.adapter.read("svc_inventory_state", self.directory / name,
-                                  name if LINUX else f"{self.domain}/{self.stem}").strip() for name in names]
+        return [str(self.adapter.unit_state(self.directory / name, name if LINUX else f"{self.domain}/{self.stem}"))
+                for name in names]
 
     def assert_runs(self):
         seen, end = self.runs(), time.monotonic() + 90
@@ -396,25 +393,27 @@ def check_stops_together(computer):
         time.sleep(0.5)
     under_way, most = set(), 0
 
-    def call(function, *args, **options):
+    pause = computer.adapter.activation_pause
+
+    def track_pause(file, target, *args, **options):
         """No job ends before all of them were asked to stop: so this does not depend on how fast the machine is."""
         nonlocal most
-        stops = function == "svc_activation_pause" and args[1] in names
-        if stops:
-            under_way.add(args[1])
-            most = max(most, len(under_way))
-            if most == len(names):
-                (computer.root / "end").touch()
+        if target not in names:
+            return pause(file, target, *args, **options)
+        under_way.add(target)
+        most = max(most, len(under_way))
+        if most == len(names):
+            (computer.root / "end").touch()
         try:
-            return computer.call(function, *args, **options)
+            return pause(file, target, *args, **options)
         finally:
-            if stops:
-                under_way.remove(args[1])
-    computer.adapter.call = call
+            under_way.remove(target)
+
+    computer.adapter.activation_pause = track_pause
     try:
         computer.update(True, False, together=True)
     finally:
-        del computer.adapter.call
+        del computer.adapter.activation_pause
     assert most == len(names), f"no more than {most} of {len(names)} stops ever ran at the same time"
     computer.finish()
     (computer.root / "slow").unlink()
@@ -454,15 +453,16 @@ def check_starts_together(computer):
     def states():
         return user("show", "--property=ActiveState", "--value", *names).split()
 
-    def start(*ask):
+    def start(ask=False):
         """Start all as an update does. The seconds until the last one runs, and how each was after the last call."""
         user("enable", *names)
         user("stop", *names)
         began = time.monotonic()
         for name in names:
             folder = computer.root / "bots" / name
-            computer.adapter.read("svc_activation_resume", computer.directory / name, name, "enabled loaded active",
-                                  folder, "update", *ask)
+            outcome = computer.adapter.activation_resume(computer.directory / name, name, "enabled loaded active",
+                                                         folder, "update", ask)
+            assert outcome.returncode == 0, outcome
             assert "update" in (folder / "data/.start-cause").read_text(), name
         called = states()
         while states() != ["active"] * len(names):
@@ -472,7 +472,7 @@ def check_starts_together(computer):
     try:
         one_by_one, called = start()
         assert called == ["active"] * len(names) and one_by_one >= sum(waits.values()), (called, one_by_one)
-        together, called = start("ask")
+        together, called = start(True)
         assert "activating" in called and max(waits.values()) <= together < sum(waits.values()), (called, together)
         step(f"four units came up one after the other in {one_by_one:.1f} s, and together in {together:.1f} s")
     finally:
@@ -509,14 +509,16 @@ def check_stop_meets_starts(computer):
     def states():
         return user("show", "--property=LoadState,ActiveState", "--value", *names).split()
     for unit in bots.values():
-        computer.adapter.read("svc_bot_enroll_exact", *unit, "operator", "ask")
+        outcome = computer.adapter.bot_enroll(*unit, "operator", True)
+        assert outcome.returncode == 0, outcome
     began = time.monotonic()
     waiting = states().count("activating")
     assert waiting >= 4, ("too few units still waited for their start, so this check shows nothing", states())
     ran, stops = set(), []
     for label, unit in bots.items():
         pressed = time.monotonic()
-        computer.adapter.read("svc_bot_disenroll_exact", *unit, label, tmpdir)
+        outcome = computer.adapter.bot_disenroll(*unit, label, tmpdir)
+        assert outcome.returncode == 0, outcome
         stops.append(time.monotonic() - pressed)
         ran |= {label} if (marks / label).exists() else set()
     down = ["not-found", "inactive"] * len(bots)

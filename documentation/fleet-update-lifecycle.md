@@ -1217,7 +1217,7 @@ PR #399 added `claudlobby/_runtime_scripts/update-claude-code.sh` with a daily *
 | `claudlobby/_runtime_scripts/keepalive.sh` | Consumes `data/.reload-pending` at a bare prompt; also the crash-restart entrypoint |
 | `claudlobby/_runtime_scripts/start-bot.sh` | Starts an explicit native UUID or resumes its exact retained transcript with current composition; startup injection is fresh-session only |
 | `claudlobby/native_session.py` | Process-bound native metadata and bounded transcript proof shared by update and restart |
-| `claudlobby/_runtime_scripts/pre-stop-handoff.sh` | Optional explicit model handoff delivery; not used by routine continuation |
+| `claudlobby/bot_operations.py` | Explicit Claude handoff through `bot handoff BOT` before a fresh start |
 
 Full design history, decision forks, and rationale: `documentation/plans/archive/2026-06-14-fleet-skill-plugin-update-lifecycle.md`.
 

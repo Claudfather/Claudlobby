@@ -75,7 +75,7 @@ def test_now_cuts_the_step_and_ends_a_stop_that_waits(worker):
     worker.call("bot", "stop", "worker")
     worker.native.calls.clear()
     assert worker.call("bot", "stop", "worker", "--now")["data"]["state"] == "stopped"
-    assert "svc_stop_look" not in worker.native.calls
+    assert "stop_look" not in worker.native.calls
     assert worker.native.actions == ["stop"] and worker.request() is None and _events(worker) == ["bot_stopped"]
 
 
@@ -93,7 +93,7 @@ def test_a_bot_that_is_not_running_is_never_looked_at(worker):
     worker.native.calls.clear()
     worker.native.look = "step"
     assert worker.call("bot", "stop", "worker")["data"]["state"] == "stopped"
-    assert "svc_stop_look" not in worker.native.calls and worker.request() is None
+    assert "stop_look" not in worker.native.calls and worker.request() is None
 
 
 def test_cancel_takes_back_a_waiting_stop_and_never_one_that_began(worker):
@@ -265,7 +265,7 @@ def test_a_stopping_bot_is_asked_for_nothing_and_the_answer_says_why(worker, com
     worker.native.calls.clear()
     refused = worker.call("bot", command, "worker", expected=4)
     assert "a stop is on record for worker" in refused["error"]["message"]
-    assert not {"svc_activation_handoff", "svc_bot_control_exact"} & set(worker.native.calls)
+    assert not {"handoff", "pane_control"} & set(worker.native.calls)
     assert not (worker.dir / "data" / bot_operations._HANDOFF_REQUEST).exists()
 
 
@@ -294,15 +294,14 @@ def test_a_restart_gives_way_to_a_waiting_stop_even_while_it_waits_for_the_step(
     worker.native.native_idle = False
     monkeypatch.setattr(bot_operations, "_HANDOFF_CAPTURE_POLL_S", 0)
     looks = []
-    call = worker.native.call
+    observe = worker.native.native_session
 
-    def pressed(function, *args, **kwargs):
-        if function == "svc_bot_native_session":
-            looks.append(function)
-            if len(looks) == 3:
-                worker.ask()
-        return call(function, *args, **kwargs)
-    monkeypatch.setattr(worker.native, "call", pressed)
+    def pressed(*args, **kwargs):
+        looks.append(args)
+        if len(looks) == 3:
+            worker.ask()
+        return observe(*args, **kwargs)
+    monkeypatch.setattr(worker.native, "native_session", pressed)
     refused = worker.call("bot", "restart", "worker", expected=4)
     assert "worker is stopping" in refused["error"]["message"] and worker.native.actions == []
 
