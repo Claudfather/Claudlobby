@@ -222,6 +222,7 @@ RUNS = {
     "add a bot": ({"add_bot": {"fleet": "example", "bot": {}}}, _change("team_bot", "plan_bot")),
     "lead": ({"set_lead": {"fleet": "example", "lead": "b"}}, _change("team_lead", "plan_lead")),
     "take off": ({"take_off": {"fleet": "example", "bot": "b"}}, _change("team_off", "plan_off")),
+    "answers": ({"allow_answers": {"fleet": "example"}}, _change("answers_allow", "plan_answers")),
 }
 
 

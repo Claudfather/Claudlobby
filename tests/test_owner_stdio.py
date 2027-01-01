@@ -1746,17 +1746,21 @@ def _team_card_answer(pipes, action, answer):
 
 
 @pytest.mark.parametrize("action, answer, expected", [
-    *[(action, answer, expected) for action in ("start_team", "finish_team") for answer, expected in (
+    *[(action, answer, expected) for action in ("start_team", "finish_team", "allow_answers") for answer, expected in (
         ({"approve": True, "actor_alias": "human:ada-lovelace"}, "human:ada-lovelace"),
         ({"approve": False, "actor_alias": None}, "declined"),
         ({"approve": True}, "invalid_request"),  # always marked: a yes without the name is no answer
         ({"approve": False}, "invalid_request"))],
     ("start_team", {"approve": True, "actor_alias": "ada-lovelace"}, "sender_name_refused"),
     ("finish_team", {"approve": True, "actor_alias": "ada-lovelace"}, "invalid_request"),
+    ("allow_answers", {"approve": True, "actor_alias": "ada-lovelace"}, "invalid_request"),
+    ("allow_answers", {"approve": True, "actor_alias": None}, "invalid_request"),
+    ("allow_answers", {"approve": False, "actor_alias": "human:ada-lovelace"}, "declined"),
 ])
 def test_stdio_team_cards_are_always_marked(pipes, action, answer, expected):
     """Both team-run cards reuse the marked decision: the answer carries actor_alias. The start's name
-    passes the sender rule; the finish's is the start's recorded name, which its caller compares."""
+    passes the sender rule; the finish's is the start's recorded name, which its caller compares. So does the card that
+    allows answers: its name is the one the team's permission for messages holds."""
     from claudlobby.commands.owner_stdio import StdioRefused
     returned = _team_card_answer(pipes, action, answer)
     if expected.startswith("human:"):
@@ -2171,6 +2175,47 @@ def test_dispatch_marks_an_intent_first_run_only_when_no_binding_is_sent(fixed_p
 
 # The computer run's project intent: one change to one team's projects, its key, its card and its frames.
 PROJECT = {"intent": "new_project", "fleet": "web-app", "name": "notes"}
+ANSWERS = {"fleet": "web-app"}
+
+
+@pytest.mark.parametrize("value", [ANSWERS, {"fleet": "A_b-9"}, {"fleet": "a" * 64}])
+@pytest.mark.parametrize("first", [False, True])
+def test_stdio_computer_start_takes_the_answers_intent(pipes, value, first):
+    how = {"binding_sha256": None} if first else {}
+    console, session, _raw = _computer_console(pipes, **how, allow_answers=value)
+    assert console.start(computer=True) == start(session, update_record=None, **how, allow_answers=value)
+
+
+@pytest.mark.parametrize("extra", [
+    *[{"allow_answers": value} for value in (True, None, 1, "web-app", [], {}, {"team": "web-app"},
+                                             {**ANSWERS, "alias": "human:ada-lovelace"}, {**ANSWERS, "bot": "ivo"},
+                                             {"fleet": ""}, {"fleet": "-web"}, {"fleet": "a" * 65}, {"fleet": "web/app"},
+                                             {"fleet": 1}, {"fleet": None}, {"fleet": ["web-app"]})],
+    {"allow_answers": ANSWERS, "link_claude": True},
+    {"allow_answers": ANSWERS, "start_team": {}},
+    {"allow_answers": ANSWERS, "answer": {"permission_id": "perm_" + "0123456789abcdef" * 2, "decision": "approve"}},
+    {"allow_answers": ANSWERS, "project": PROJECT},
+    {"allow_answers": ANSWERS, "take_off": {"fleet": "web-app", "bot": "ivo"}},
+])
+def test_stdio_computer_start_refuses_any_other_answers_intent(pipes, extra):
+    from claudlobby.commands.owner_stdio import StdioRefused
+    console, _session, _raw = _computer_console(pipes, **extra)
+    with pytest.raises(StdioRefused) as refused:
+        console.start(computer=True)
+    assert refused.value.code == "invalid_request" and refused.value.data == {}
+
+
+@pytest.mark.parametrize("sent", [ANSWERS, None])
+def test_dispatch_carries_the_answers_intent_only_when_sent(fixed_profile, monkeypatch, sent):
+    from claudlobby.command_result import CommandOutput
+    request = dict(fixed_profile[1], update_record=None, **({"allow_answers": sent} if sent is not None else {}))
+    seen = []
+
+    def run_computer(args, admitted, store, *, consent, profile):
+        seen.append(args.allow_answers)
+        return CommandOutput({"state": "answers_allowed", "fleet": "web-app"})
+    code, frames = _dispatch_computer(fixed_profile, monkeypatch, request, run_computer)
+    assert code == 0 and seen == [sent] and frames[-1]["state"] == "answers_allowed"
 
 
 @pytest.mark.parametrize("value", [PROJECT, {"intent": "add_project", "fleet": "web-app", "name": "notes"},

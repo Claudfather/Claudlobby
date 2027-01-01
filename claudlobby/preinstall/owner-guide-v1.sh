@@ -80,7 +80,7 @@ def request(fd, deadline, action="setup"):
         value = json.loads(raw, object_pairs_hook=unique,
                            parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
         if (not isinstance(value, dict)
-                or set(value) - {"link_claude", "start_team", "answer", "project", "run_team", "settings", "add_bot", "set_lead", "take_off"} != {"schema_version", "expected_uid", "source_revision", "binding_sha256", "finish_setup"} | ({"update_record"} if action == "computer" else set())
+                or set(value) - {"link_claude", "start_team", "answer", "project", "run_team", "settings", "add_bot", "set_lead", "take_off", "allow_answers"} != {"schema_version", "expected_uid", "source_revision", "binding_sha256", "finish_setup"} | ({"update_record"} if action == "computer" else set())
                 or "link_claude" in value and (action != "computer" or value["link_claude"] is not True)
                 # The team intent: only ever true on this line, never with link; its goal rides the start.
                 or "start_team" in value and (action != "computer" or value["start_team"] is not True or "link_claude" in value)
@@ -98,12 +98,14 @@ def request(fd, deadline, action="setup"):
                 or "set_lead" in value and (action != "computer" or value["set_lead"] is not True or "link_claude" in value or "start_team" in value or "answer" in value or "project" in value or "run_team" in value or "settings" in value or "add_bot" in value)
                 # The off intent: only ever true on this line, never with another intent; the bot that leaves rides the start.
                 or "take_off" in value and (action != "computer" or value["take_off"] is not True or "link_claude" in value or "start_team" in value or "answer" in value or "project" in value or "run_team" in value or "settings" in value or "add_bot" in value or "set_lead" in value)
+                # The answers intent: only ever true on this line, never with another intent; the team rides the start.
+                or "allow_answers" in value and (action != "computer" or value["allow_answers"] is not True or "link_claude" in value or "start_team" in value or "answer" in value or "project" in value or "run_team" in value or "settings" in value or "add_bot" in value or "set_lead" in value or "take_off" in value)
                 or type(value["schema_version"]) is not int or value["schema_version"] != 1
                 or type(value["expected_uid"]) is not int or not 0 < value["expected_uid"] < 2**32 - 1
                 or not isinstance(value["source_revision"], str) or not re.fullmatch(SHA, value["source_revision"])
                 # Intent-first: a null binding only with an intent but the link's and no record; the computer reads its own.
                 or not (value["binding_sha256"] is None and action == "computer" and value["update_record"] is None
-                        and ("answer" in value or "start_team" in value or "project" in value or "run_team" in value or "settings" in value or "add_bot" in value or "set_lead" in value or "take_off" in value))
+                        and ("answer" in value or "start_team" in value or "project" in value or "run_team" in value or "settings" in value or "add_bot" in value or "set_lead" in value or "take_off" in value or "allow_answers" in value))
                 and (not isinstance(value["binding_sha256"], str) or not re.fullmatch(DIGEST, value["binding_sha256"]))
                 or wire(value) != raw):
             raise ValueError()

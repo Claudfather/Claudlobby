@@ -1,0 +1,7 @@
+{
+  "door": "The computer guide with `allow_answers`; no page of the website sends it yet",
+  "about": "`cards` are the questions the computer put to the person, in order, as `action` and `scope`; `answer` is what the run came to. The messages around them are in `every-frame-of-a-yes`; in the others a stand-in for the page took the cards and answered. It lets the person answer the questions of one team's bots from the website: `not-allowed` in actions/answer is what the session says before it, `may-answer` what it says after. The permissions are real records.",
+  "command_line": "`claudlobby host owner allow-answers --target-fleet TEAM --actor human:NAME`, at the computer's own terminal.",
+  "guesses": {},
+  "cases": {}
+}

@@ -66,7 +66,7 @@ from tests import (test_host_install as host, test_host_start_again as again, te
                    test_projects_read as projects_read, test_team_answer as answer_run,
                    test_team_projects as project_run, test_team_run as team_run,
                    test_team_run_choices as by_choice,
-                   test_fleet_stop as fleet_stop, test_team_running as running_team,
+                   test_fleet_stop as fleet_stop, test_team_running as running_team, test_answers_allow as answers_run,
                    test_team_start as team_start)
 from tests.connected_session import approve_signin, issue, session_headers
 from tests.front_end_contract import (NOW, WRITE, Moment, Samples, difference, ids, load, numbered, paths, sample_files,
@@ -762,9 +762,34 @@ def question_answers(connected_actions, moment, monkeypatch):  # noqa: F811
                 "target": {"recipient": lead.caller.uid, "task_id": task, "question_id": asked[-1]}}
 
     room, yes = {"room": "example", "kind": "answer"}, {"body": "Yes, until noon."}
-    actions_door.allow(door, "message")
-    ask("not-allowed", "context", room)
-    actions_door.allow(door, "answer")
+    with monkeypatch.context() as run:
+        # The run that allows answers, between the session's no and its yes. Its card is dated by the owner store's clock.
+        pressing, wanted = answers_run.Pressed(door, run), {"allow_answers": {"fleet": "example"}}
+        run.setattr(door.access, "_now", lambda: float(NOW), raising=False)
+
+        def allow(case, **how):
+            ran(samples, "allow-answers", case, wanted, lambda: pressing.channel, lambda: pressing(**how))
+
+        def again():
+            pressing.takes_messages_back()
+            actions_door.allow(door, "message")
+        allow("may-not-write-to-the-team")
+        actions_door.allow(door, "message")
+        ask("not-allowed", "context", room)
+        allow("said-no", decline=True)
+        with monkeypatch.context() as updating:
+            updating.setattr("claudlobby.plane.team_running._busy", lambda installation: True)
+            allow("an-update-runs")
+        allow("messages-were-taken-back-and-given-again", during=again)
+        channel = Guide(**wanted)
+        with monkeypatch.context() as clock:
+            clock.setattr(owner_stdio, "time", SimpleNamespace(time=lambda: float(NOW), monotonic=time.monotonic))
+            channel.hello()
+            asked = channel.start(computer=True)["allow_answers"]
+            channel.emit("result", **pressing.over(asked, StdioGuideConsent(channel)))  # as owner_stdio.dispatch sends it
+        channel.close()
+        samples.add("runs/allow-answers", "every-frame-of-a-yes", request={"allow_answers": asked}, frames=channel.frames)
+        allow("allowed-already")
     told = ask("may-answer", "context", room)
     with monkeypatch.context() as wire:
         actions_door.receiver(wire)
