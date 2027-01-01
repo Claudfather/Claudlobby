@@ -288,6 +288,18 @@ the task ends, whatever else is recorded on the task. At most 10 questions wait 
 one task, and `task escalate` refuses the next: take one back, or put what you want
 to ask into one question.
 
+Where the person chooses between a few ways, give the question its choices: two to
+four, each with a short name and, if it helps, one line about it, and the number of
+the one you would take.
+
+```bash
+claudlobby --json task escalate TASK_ID --question "One mailbox or several?" --choice "One shared mailbox" "Everybody reads the same inbox." --choice "A mailbox each" "Everybody has their own." --recommended 1 --request-id UUID
+```
+
+A name has up to 40 characters and a line up to 120. The person picks one, and can
+add something or answer in their own words, so "Something else" is no choice. A
+question that needs their own words has no choices.
+
 ```bash
 claudlobby --json task question show QUESTION_ID
 claudlobby --json task question withdraw QUESTION_ID --request-id UUID
@@ -296,6 +308,9 @@ claudlobby --json task question withdraw QUESTION_ID --request-id UUID
 `fleet inbox` lists each waiting question with its `question_id`. `show` gives its
 `state`: `waiting`, `answered` with the `answer` and who gave it in `ended_by`,
 `withdrawn`, `task_ended`, or `passed` for an older question whose task moved on.
+It gives the question's `choices` too, and `chosen` for an answered one: the name of
+the choice the person took, or null for an answer in their own words. Such an answer
+begins with that name; what they added follows on the next line.
 `answer_withheld` means that the team keeps no words, so only the message has them.
 Take a question back when the answer reached you another way or you no longer need
 it: nothing else closes it while its task is open. An answer that says yes to a

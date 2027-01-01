@@ -196,6 +196,14 @@ answered, its `answer`. `channel` has `answers` for one team, newest first, each
 second read; asked for the whole computer, it leaves the field out. An `answer` says who gave it, when, on which road
 (`via`) and how far it got: `bot`, `notified`, `waits_for` and `later`, as under [Answering a question](#answering-a-question).
 - `text` is null with `withheld: true` when the team keeps no words.
+- **A question can offer choices.** Its `choices`, in `waiting`, `tasks/ID` and `answers`, are null or two to four of
+  `{"name", "line", "recommended"}`: `name` is what a button says (one line, up to 40 characters, no two the same), `line` one line about it
+  (up to 120 characters) or null, and `recommended` is true on at most one. Draw them as buttons under the question. The
+  person can always answer in their own words, so offer that beside them. A question asked without choices has null, a
+  computer that wasn't updated has no such key, and a team that keeps no words keeps no choices.
+- An `answer` has `chosen`: the `name` of the choice it took, or null when the person used their own words, when no
+  words are kept and on a question without choices. The computer works it out, so don't compare the text yourself.
+- Each of `answers` has `asked_at`, so a question can stay where it was asked.
 - `questions_window` and `answers_window` go with them. `truncated` means that some are left out. `unread` means that one of
   them can't be read, so an empty list does not prove that there is none.
 - The message that carries an answer to its bot is in `threads` as well. `answers_question` on a message in `channel` is
@@ -310,7 +318,8 @@ Nudges and feedback are allowed only in the computer's terminal, with `claudlobb
 there, too: `claudlobby host owner connect` asks for them together with messages, and later for teams that have only messages.
 The start of a team a person put together allows them with messages when [the page asks for it](#a-team-a-person-put-together).
 `claudlobby request show REQUEST_ID` is the receipt there;
-`message send`, `task nudge` and `task feedback` send, and `task question answer` answers.
+`message send`, `task nudge` and `task feedback` send, and `task question answer` answers, with `--choice N` for one of a
+question's choices.
 
 ### Answering a question
 
@@ -318,6 +327,10 @@ The start of a team a person put together allows them with messages when [the pa
 its own. The words are in `body`: at most `max_bytes` from `context`, counted in UTF-8. A new line and a tab are fine; other
 control characters, and those that turn the direction of the text, are refused. An answer is recorded once and sent to the
 bot once. It approves nothing.
+
+**A press on a choice is an answer in words, like any other.** Send the choice's `name` as `body`, letter for letter. If the
+person added something, send the name, one new line, and their words. Their own words alone are today's answer. The
+computer then gives `chosen` on every read of that answer: the choice whose name the first line is.
 
 | `status` | With it | Recorded? | Means |
 | --- | --- | --- | --- |

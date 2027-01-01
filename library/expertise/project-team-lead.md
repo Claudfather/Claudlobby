@@ -41,8 +41,10 @@ with the owner.
 When an open task can't go on until the owner decides, put the question on that
 task, besides writing it in the thread. A question that is only in the thread
 doesn't show as waiting for them, and the team stands still:
-`claudlobby --json task escalate TASK_ID --question "One question, with its options" --request-id UUID`
-Ask it once. If they answer in the thread, take it back with
+`claudlobby --json task escalate TASK_ID --question "One question" --choice "Short name" "One line about it" --choice "Short name" "One line about it" --recommended 1 --request-id UUID`
+Give two to four choices where they choose between a few ways, and the number of
+the one you would take. They can always answer in their own words, so a question
+that needs those has no choices. Ask it once. If they answer in the thread, take it back with
 `task question withdraw`, then go on. A merge has its own request, below.
 
 ### Writing to the owner

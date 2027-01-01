@@ -238,6 +238,7 @@ def _family_values(payload, party, entity=None) -> tuple[str, dict]:
                 # reads `question` / `reason` / `by` straight off this detail
                 "reason": payload.reason,
                 "question": payload.question,
+                "choices": payload.choices,
                 "stays": payload.stays,
                 "by": payload.by,
                 # the task's workstream at the moment of the act (#1053)

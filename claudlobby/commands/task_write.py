@@ -102,8 +102,14 @@ def _inputs(args) -> dict:
                 "reason": _text(args.reason, "--reason"),
                 "by": _optional(args.by, "--by", r"(?:human:[^\s:/]+|bot:[A-Za-z0-9_-]+/[A-Za-z0-9_-]+)")}
     if args.public_command == "task.escalate":
+        from ..task_queries import TaskQueryError
+        from ..task_questions import question_choices
+        try:
+            choices = question_choices(args.choice, args.recommended)
+        except TaskQueryError as exc:
+            raise CommandFailure("invalid_argument", str(exc)) from exc
         return {"task_id": _reference(args.task_id, "TASK_ID"),
-                "question": _text(args.question, "--question"),
+                "question": _text(args.question, "--question"), "choices": choices,
                 "by": _optional(args.by, "--by", r"(?:human:[^\s:/]+|bot:[A-Za-z0-9_-]+/[A-Za-z0-9_-]+)")}
     if args.public_command == "task.nudge":
         return {"task_id": _reference(args.task_id, "TASK_ID"),

@@ -914,14 +914,17 @@ MAX_WAITING_QUESTIONS = 10
 
 
 def escalate(ctx: TaskOperationContext, request_id: str, task_id: str, *, question: str,
-             by: str | None = None) -> TaskOperationResult:
+             by: str | None = None, choices=()) -> TaskOperationResult:
     """Ask for human guidance on open fleet work without changing its state. The question waits until a person
-    answers it, the bot or the lead takes it back, or the task ends."""
-    from .task_questions import waiting_questions  # it is built on this module
+    answers it, the bot or the lead takes it back, or the task ends. ``choices``: what it offers to choose from
+    (``task_questions.question_choices``); the person can always answer in their own words."""
+    from .task_questions import choices_text, waiting_questions  # it is built on this module
     _own_fleet(ctx)
     _reason(question, field="question")
     by_alias = _provenance_alias(ctx, by)
-    semantic = semantic_digest(dict(task_id=task_id, question=question, by=by_alias))
+    # Only a question that has choices says so: one without is the request, and the row, that it was before.
+    offered = {"choices": text} if (text := choices_text(choices)) else {}
+    semantic = semantic_digest(dict(task_id=task_id, question=question, by=by_alias, **offered))
     with locked_request(ctx.root, ctx.fleet_uid, request_id) as store:
         previous = _existing(store, ctx, "task.escalate", semantic)
         with _reader(ctx) as conn:
@@ -948,7 +951,7 @@ def escalate(ctx: TaskOperationContext, request_id: str, task_id: str, *, questi
                 for mark in ({"stays": True}, {}):
                     raw = _raw(ctx, request_id, "task", dict(work_item_id=task_id,
                                assignment_id=aid, event="escalated", actor=provenance.alias,
-                               by=provenance.alias, question=question, **mark), previous)
+                               by=provenance.alias, question=question, **offered, **mark), previous)
                     try:
                         receipt = _prepare(store, ctx, "task.escalate", semantic, (raw,), task_id, aid,
                                            actors=(provenance,))

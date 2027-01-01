@@ -20,6 +20,8 @@ _ON_ITS_WAY = {False: "{bot} does not have it yet, and it goes out once {bot} is
                "access_removed": "it was not sent, because the permission it was given under was removed"}
 
 _START_FIRST = "\tto answer it, start the team first"
+#: A question that offers choices: `task question show` lists them.
+_CHOICES = "\tchoices={count}"
 
 
 def dispatch(args) -> CommandOutput:
@@ -185,6 +187,7 @@ def dispatch(args) -> CommandOutput:
         lines += tuple(
             f"task escalation {row['task_id']}\tassignment={row['assignment_id'] or '-'}"
             f"\tevent={row['event_id']}\tquestion={visible(row['question'])}"
+            f"{_CHOICES.format(count=len(row['choices'])) if row.get('choices') else ''}"
             f"{_START_FIRST if row['cannot_answer'] == 'start_team_first' else ''}"
             for row in questions)
         lines += tuple(f"answer to {row['question_id']}\ttask={row['task_id']}\tsaved; "

@@ -386,6 +386,9 @@ class TaskEvent(_Strict):
     # together with it rather than leaking prose past the policy.
     reason: Optional[str] = None
     question: Optional[str] = None
+    #: On an `escalated` row only: what the question offers to choose from, as the JSON text that
+    #: `task_questions.choices_text` writes. Absent on a question without choices.
+    choices: Optional[str] = None
     #: On an `escalated` row only: this question waits until a person answers it, somebody takes it back or the
     #: task ends, whatever else happens on the task. Absent on a question from before the field existed, which
     #: waits only while it is the task's newest word.
@@ -395,7 +398,7 @@ class TaskEvent(_Strict):
     # `by` is METADATA (it survives a metadata capture, or a card would say
     # "needs you" with no asker) but it is still authored input, so it is
     # capped from the same registry — small, because it is a NAME.
-    @field_validator("reason", "question", "by")
+    @field_validator("reason", "question", "choices", "by")
     @classmethod
     def _act_text_byte_cap(cls, v, info):
         return _reject_over_cap("task", info.field_name, v)

@@ -40,6 +40,9 @@ _WHO_CAN_END = (
     "SELECT uid FROM identity_registry WHERE kind='actor' AND alias>='human:' AND alias<'human;'"
     " UNION ALL SELECT a.uid FROM identity_registry f JOIN identity_registry a ON a.kind='actor'"
     " AND a.alias>='bot:' || f.alias || '/' AND a.alias<'bot:' || f.alias || '0' WHERE f.uid=:fleet")
+#: How many choices a question can offer, and how long a choice's name and its line may be, in characters.
+FEWEST_CHOICES, MOST_CHOICES = 2, 4
+CHOICE_NAME, CHOICE_LINE = 40, 120
 _CLOSED = {"withdrawn": "This question was taken back, so it needs no answer.",
            "task_ended": "The task has ended, so this question needs no answer.",
            "passed": "The task moved on, so this question no longer waits."}
@@ -58,6 +61,14 @@ class QuestionEnd:
 
 
 @dataclass(frozen=True)
+class Choice:
+    """One of the ways a question offers: what a button says, a line about it, and whether the asker would take it."""
+    name: str
+    line: str | None = None
+    recommended: bool = False
+
+
+@dataclass(frozen=True)
 class Question:
     question_id: str
     task_id: str
@@ -67,6 +78,7 @@ class Question:
     state: str  # waiting | answered | withdrawn | task_ended | passed
     end: QuestionEnd | None = None
     task_open: bool = True
+    choices: tuple[Choice, ...] = ()  # what it offers to choose from; the person can always answer in their own words
 
 
 @dataclass(frozen=True)
@@ -86,6 +98,104 @@ class QuestionClosedError(TaskConflictError):
         self.question = question
         super().__init__(f"This question was answered already, by {question.end.by.alias}."
                          if question.state == "answered" else _CLOSED[question.state])
+
+
+def _one_line(text, most, what) -> str:
+    """``text`` as one plain line of at most ``most`` characters, or a refusal that says what to change."""
+    if not isinstance(text, str) or not text.strip():
+        raise TaskQueryError(f"{what} is empty")
+    text = text.strip()
+    if len(text) > most:
+        raise TaskQueryError(f"{what} is too long: {len(text)} characters, and {most} is the most")
+    if ACTS_ON_SCREEN.search(text):
+        raise TaskQueryError(f"{what} has to be one plain line: take out the new line, the tab or the control character")
+    return text
+
+
+def question_choices(given, recommended=None) -> tuple[Choice, ...]:
+    """The choices of a question from what its asker gave: each a name, or a name and one line about it, and the
+    number of the one the asker would take, counted from 1. Nothing given is no choices. Refuses with what to change."""
+    given = list(given or ())
+    if not given:
+        if recommended is not None:
+            raise TaskQueryError("--recommended names one of the choices, and this question has none")
+        return ()
+    if not FEWEST_CHOICES <= len(given) <= MOST_CHOICES:
+        raise TaskQueryError(f"a question offers {FEWEST_CHOICES} to {MOST_CHOICES} choices, and this one has {len(given)}. "
+                             "The person can always answer in their own words, so leave out what is no real choice")
+    if recommended is not None and not (type(recommended) is int and 1 <= recommended <= len(given)):
+        raise TaskQueryError(f"--recommended is the number of one of the {len(given)} choices, counted from 1")
+    choices = []
+    for number, parts in enumerate(given, 1):
+        parts = [parts] if isinstance(parts, str) else list(parts)
+        if not 1 <= len(parts) <= 2:
+            raise TaskQueryError(f"choice {number} takes its name and, if there is one, a single line about it")
+        choices.append(Choice(_one_line(parts[0], CHOICE_NAME, f"the name of choice {number}"),
+                              _one_line(parts[1], CHOICE_LINE, f"the line of choice {number}") if len(parts) == 2 else None,
+                              number == recommended))
+    if len({choice.name.casefold() for choice in choices}) != len(choices):
+        raise TaskQueryError("two choices have the same name")
+    return tuple(choices)
+
+
+def choices_text(choices) -> str | None:
+    """The choices as the record keeps them, compact JSON text, or None for none. Only what reads back as the same
+    choices is written."""
+    if not choices:
+        return None
+    text = json.dumps([{"name": one.name, **({"line": one.line} if one.line is not None else {}),
+                        **({"recommended": True} if one.recommended else {})} for one in choices],
+                      ensure_ascii=False, separators=(",", ":"))
+    if read_choices(text) != tuple(choices):
+        raise TaskQueryError("a question's choices have to come from question_choices")
+    return text
+
+
+def read_choices(text) -> tuple[Choice, ...]:
+    """The choices that a record holds. None for a question without any, and for what can't be read as choices: such
+    a question is answered in the person's own words, as every question can be."""
+    try:
+        found = json.loads(text) if isinstance(text, str) else None
+        if not isinstance(found, list):
+            return ()
+        return question_choices([[one["name"], *([one["line"]] if one.get("line") is not None else [])] for one in found],
+                                next((number for number, one in enumerate(found, 1) if one.get("recommended") is True), None))
+    except (TaskQueryError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return ()
+
+
+def choices_data(choices) -> list | None:
+    """The choices as every read gives them, or None for none."""
+    return [{"name": one.name, "line": one.line, "recommended": one.recommended} for one in choices] or None
+
+
+def choice_words(question: Question, number, added=None) -> str:
+    """The words of an answer that takes choice ``number`` of ``question``, counted from 1: its name, and on a new
+    line what the person ``added``. A press on a choice in the workspace sends the same words."""
+    if not question.choices:
+        raise TaskQueryError("This question has no choices. Answer it in your own words, with --text.")
+    if not (type(number) is int and 1 <= number <= len(question.choices)):
+        raise TaskQueryError(f"--choice is the number of one of this question's {len(question.choices)} choices, "
+                             "counted from 1.")
+    name = question.choices[number - 1].name
+    return name if added is None else f"{name}\n{added}"
+
+
+def chosen(question: Question) -> str | None:
+    """The name of the choice that the answer took: the one its first line is. None for an answer in the person's own
+    words, and where no words are kept."""
+    words = question.end.text if question.end is not None and question.state == "answered" else None
+    first = words.split("\n", 1)[0].strip() if isinstance(words, str) else None
+    return next((one.name for one in question.choices if one.name == first), None)
+
+
+def _offered(row) -> tuple[Choice, ...]:
+    """The choices on a question's own event."""
+    try:
+        detail = json.loads(row["detail"] or "{}")
+    except ValueError:
+        return ()
+    return read_choices(detail.get("choices")) if isinstance(detail, dict) else ()
 
 
 def _end(conn, root, row, question_id) -> QuestionEnd | None:
@@ -170,15 +280,16 @@ def _asker(conn, root, row) -> TaskActor | None:
 def answer_fields(conn, question_ids, unread, *, root) -> dict:
     """What a list says about answering each of these waiting questions, by its ID: who asked it, proven, and why
     nobody can answer it. ``unread`` are those ``waiting_questions`` named."""
-    ids, found = list(question_ids), {}
+    ids, found, offered = list(question_ids), {}, {}
     for row in _rows(conn, "SELECT * FROM events WHERE event_id IN (SELECT value FROM json_each(?))",
                      (json.dumps(ids),)):
+        offered[row["event_id"]] = _offered(row)
         try:
             found[row["event_id"]] = _asker(conn, root, row)
         except TaskQueryError:
             pass
     return {item: {"question_id": item, "asker_uid": (who := found.get(item)) and who.uid,
-                   "asker_alias": who and who.alias,
+                   "asker_alias": who and who.alias, "choices": choices_data(offered.get(item, ())),
                    "cannot_answer": "not_proven" if who is None or item in unread else None} for item in ids}
 
 
@@ -237,7 +348,7 @@ def _question(conn, root, row, task, end, waits) -> Question:
     except (ValueError, AttributeError):
         words = None
     return Question(row["event_id"], task.task_id, row["occurred_at"], _asker(conn, root, row),
-                    words if isinstance(words, str) else None, state, end, task.open)
+                    words if isinstance(words, str) else None, state, end, task.open, _offered(row))
 
 
 _NOT_AN_ANSWER = {

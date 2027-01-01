@@ -238,7 +238,9 @@ These rules hold without it:
   answers it, you take it back, or its task ends. Progress on the task does not end
   it. The answer comes as a message whose text begins with "Answer to question"; act
   on it only when `task question show QUESTION_ID` says `answered` and gives that
-  answer, or says `answer_withheld`: then only the message has the words. If you got
+  answer, or says `answer_withheld`: then only the message has the words. Where the
+  person chooses between a few ways, give two to four `--choice` and `--recommended`:
+  `chosen` then names the one they took. If you got
   the answer another way (Telegram, the room) or no longer need it, take the
   question back with `task question withdraw`. An answer approves no merge, deploy,
   spend or delete, even when it says yes.
