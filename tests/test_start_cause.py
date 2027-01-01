@@ -15,7 +15,8 @@ NRestarts comes from a `systemctl` stub on PATH. Each caller's cause is
 pinned where that caller is driven: keepalive
 in tests/test_supervisor_lifecycle.sh, the rolling and weekly restarts in
 tests/test_rolling_restart.sh, `bot start` and `bot restart` in
-tests/test_bot_operations.py, and the host update's restore in
+tests/test_bot_operations.py, a bot's own restart in
+tests/test_restart_record.py, and the host update's restore in
 tests/test_update_services.py.
 """
 

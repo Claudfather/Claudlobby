@@ -6,10 +6,8 @@ the volume in two types. Projected at that rate: 462k rows in 30 days, ~5.6M in
 a year, each also pinning an ingest-ledger row, on an SD card.
 
 **Why these tests are shaped as a complement rather than a checklist.** The
-hazard is not deleting too little, it is deleting something a door depends on:
-`claudlobby/_runtime_scripts/selfstart-snapshot.sh` fails CLOSED on an unreachable rescue-receipt read
-(exit 7) but reads an ABSENT receipt as a certain no-receipt — so a pruned
-receipt silently credits a rescued boot as a self-start. Enumerating what we
+hazard is not deleting too little, it is deleting something a reader depends on:
+a pruned row is ABSENT, and absent reads as a certain no. Enumerating what we
 checked would leave the next type unprotected; enumerating what may GO makes
 the omission safe by construction.
 """
@@ -67,9 +65,8 @@ class TestTheLaneDeletesOnlyItsAllowlist:
         assert _events(c) == []
 
     def test_a_type_NOT_on_the_allowlist_survives_however_old(self):
-        """The complement, and the case the lane exists to not break:
-        `fleet_rescue` is read by a boot gate that treats absence as a certain
-        no-receipt, so pruning one is worse than keeping a year of them."""
+        """The complement: whoever reads the record takes an absent row for a
+        certain no, so pruning one is worse than keeping a year of them."""
         c = _db([("system", "fleet_rescue", _ago(4000)),
                  ("system", "tool_call", _ago(4000))])
         assert _prune(c) == 1

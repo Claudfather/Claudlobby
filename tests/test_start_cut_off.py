@@ -76,10 +76,11 @@ def _says(bot):
     (["unattributed", "boot", "watchdog", "unattributed", "boot"], [2]),
     (["boot", "boot", "boot ready", "boot", "boot", "boot"], [2, 5]),
     (["boot", "boot ready", "boot", "boot", "boot"], [4]),
-    *[(["boot", "boot", ordered, "boot", "boot"], [4]) for ordered in ("operator", "rolling", "weekly", "update")],
+    *[(["boot", "boot", ordered, "boot", "boot"], [4])
+      for ordered in ("operator", "self", "rolling", "weekly", "update")],
     (["boot", "retry", "retry", "retry", "boot"], [4]),
-], ids=["once", "again-after-a-start-that-got-through", "one-that-got-through-ends-the-count", "operator", "rolling",
-        "weekly", "update", "silent-while-systemd-retries"])
+], ids=["once", "again-after-a-start-that-got-through", "one-that-got-through-ends-the-count", "operator", "self",
+        "rolling", "weekly", "update", "silent-while-systemd-retries"])
 def test_two_starts_cut_off_in_a_row_page_once(tmp_path, scratch_plane_env, causes, pages):
     during, alerts, sent = _starts(tmp_path, scratch_plane_env, causes)
     says = _says("worker")

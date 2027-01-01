@@ -310,15 +310,15 @@ host:
     # up, and the instrument was a bot that woke up. The misses therefore
     # correlate with severity, and no past boot can be backfilled.
     #
-    # POLLS, and the 30s is load-bearing rather than a cadence preference. Three
-    # of the four facts expire and they expire at different times: .spawn is
+    # POLLS, and the 30s is load-bearing rather than a cadence preference. Two
+    # of the three facts expire and they expire at different times: .spawn is
     # REWRITTEN by every start-bot.sh run (so every keepalive restart, 60s
-    # cadence, destroys it), session_created dies with the session, and the
-    # derived label dies with the transcript at 30 days. There is no single
-    # instant at which all four are valid for all bots -- a pass at ladder-end
-    # plus a margin missed nine of 21 on the 2026-09-07 boot -- so each bot is
-    # captured at its FIRST OBSERVATION and the interval has to sit inside the
-    # keepalive window. Once the boot closes every later tick is two file tests.
+    # cadence, destroys it), and session_created dies with the session. There is
+    # no single instant at which all three are valid for all bots -- a pass at
+    # ladder-end plus a margin missed nine of 21 on the 2026-09-07 boot -- so
+    # each bot is captured at its FIRST OBSERVATION and the interval has to sit
+    # inside the keepalive window. Once the boot closes every later tick is two
+    # file tests.
     #
     # Opt-in host job. Use an independent installation to observe recorder
     # behavior before arming it on a running fleet. An unarmed host job emits

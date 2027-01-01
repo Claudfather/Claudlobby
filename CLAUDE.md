@@ -2,7 +2,7 @@
 
 Composes and supervises agent-CLI fleets. Each fleet runs on one Linux or macOS host. Claude Code execution ships today. Codex execution awaits its adapter (#2149).
 
-**North star.** Give a small organization a specialist team that can own a recurring business responsibility on cheap hardware it controls. The team keeps work moving through interruptions, brings people the decisions that need them, and explains what changed, how it was checked at the project's declared rigor, and whether it helped. **Long-running is the precondition for the rest:** a fleet that cannot survive a restart with its context intact cannot hold a goal (#974). See [the mission, approval gates and proposed roadmap](PROJECT_MISSION.md).
+**North star.** Give a small organization a specialist team that can own a recurring business responsibility on cheap hardware it controls. The team keeps work moving through interruptions, brings people the decisions that need them, and explains what changed, how it was checked at the project's declared rigor, and whether it helped. **Long-running is the precondition for the rest:** a fleet that cannot survive a restart with its context intact cannot hold a goal (#974). See [the mission, its approval gates and what success looks like](PROJECT_MISSION.md).
 
 **New here?** See [`documentation/getting-started.md`](documentation/getting-started.md) for the managed-installation and first-fleet walkthrough and [`documentation/fleet-yaml-schema.md`](documentation/fleet-yaml-schema.md) for every config field.
 
@@ -114,7 +114,6 @@ One line per script, for routing; operators use the public CLI. **Before changin
 - `page-browser.py` — starts the browser that takes a page's picture for an approval card (Linux)
 - `browser-scan.py` — browsers outside a render scope, with the bot that started each; fleet-pulse reports them, never stops them
 - `notify-behind.sh` — daily report of framework checkouts behind their newest release
-- `selfstart-snapshot.sh` — after an unplanned reboot, counts which bots self-started; run it before any rescue
 - `boot-capture.sh` — records every declared bot at each host boot (opt-in)
 
 **Maintenance and updates**
@@ -294,9 +293,6 @@ Entries go in `changelog.d/<head branch, each / as ->.md`, never in `CHANGELOG.m
 The rest of the command list (composition, operations, a manager's acts on one open task, scaffolding and migrations) is in [`documentation/key-commands.md`](documentation/key-commands.md).
 
 ```bash
-# After an unplanned reboot — RUN THIS BEFORE RESCUING ANYTHING
-claudlobby/_runtime_scripts/selfstart-snapshot.sh  # how many bots self-started (#1002)
-
 # Testing (the venv is required — PEP 668 refuses a bare install on Homebrew/Debian)
 python3 -m venv .venv
 ./.venv/bin/python -m pip install -e '.[dev]'

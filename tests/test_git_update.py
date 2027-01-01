@@ -5042,27 +5042,66 @@ def test_first_upgrade_checks_its_own_checkout_despite_git_environment(update, t
         check(release, target)
 
 
-def test_only_an_advanced_official_installation_can_follow_main_from_a_fixed_bootstrap(update, tmp_path, monkeypatch):
-    from claudlobby import git_update as updater
-
-    install, commits, name, fetches = _own_source(update, tmp_path, monkeypatch)
+def _prepared_with(update, tmp_path, monkeypatch, start):
+    """`_own_source` as an installation that was prepared with the full commit `start` and still runs it."""
+    installation, commits, name, fetches = _own_source(update, tmp_path, monkeypatch)
     remote = tmp_path / "trusted-remote"
     _run(["git", "-C", remote, "update-ref", "refs/heads/main", commits["last"]], tmp_path)
-    path = install.directory / "preparation.json"
-    receipt = json.loads(path.read_text())
-    receipt["ref"] = receipt["revision"]
-    path.write_text(json.dumps(receipt))
+    _run(["git", "-C", installation.source, "fetch", "--quiet", remote, "updates"], tmp_path)
+    _run(["git", "-C", installation.source, "checkout", "--quiet", commits[start]], tmp_path)
+    path = installation.directory / "preparation.json"
+    path.write_text(json.dumps(json.loads(path.read_text()) | {"ref": commits[start], "revision": commits[start]}))
+    return installation, commits, name, fetches
+
+
+def _software(installation):
+    return git_update._fetch_prepared_target(installation, None, tested_only=True)
+
+
+@pytest.mark.parametrize("take", [_software, _apply_without_a_commit], ids=["update", "host-update-apply"])
+@pytest.mark.parametrize("runs,passed", [("first", "merge"), ("merge", "last")])
+def test_an_installation_prepared_with_a_fixed_commit_moves_to_the_newest_tested_version(
+        update, tmp_path, monkeypatch, take, runs, passed):
+    """Also when it moved before. While `merge` is named, `last` waits for its tests or failed them."""
+    installation, commits, name, fetches = _prepared_with(update, tmp_path, monkeypatch, "first")
+    _run(["git", "-C", installation.source, "checkout", "--quiet", commits[runs]], tmp_path)
+    receipt = (installation.directory / "preparation.json").read_bytes()
+    name(commits[passed] + "\n")
+    assert take(installation) == commits[passed] and fetches[-1] == "refs/heads/main"
+    assert (installation.directory / "preparation.json").read_bytes() == receipt
+
+
+def test_a_fixed_commit_never_moves_back_or_to_a_version_that_did_not_pass(update, tmp_path, monkeypatch, capsys):
+    installation, commits, name, _ = _prepared_with(update, tmp_path, monkeypatch, "merge")
+    name(commits["first"] + "\n")
+    assert _software(installation) == commits["merge"] == git_update._fetch_prepared_target(installation, None)
+    assert "Your version is newer than the last one that passed every test." in capsys.readouterr().err
+    for passed in ("", commits["inner"], "f" * 40):
+        name(passed + "\n")
+        with pytest.raises(UpdateError, match="tested version"):
+            _software(installation)
+        assert git_update._fetch_prepared_target(installation, None) == commits["merge"]
+    assert "is not on the main line of refs/heads/main, which this installation follows." in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("runs", ["inner", "merge"])
+def test_a_first_commit_that_is_not_one_of_mains_own_stays(update, tmp_path, monkeypatch, capsys, runs):
+    installation, commits, name, _ = _prepared_with(update, tmp_path, monkeypatch, "inner")
+    _run(["git", "-C", installation.source, "checkout", "--quiet", commits[runs]], tmp_path)
     name(commits["last"] + "\n")
     with pytest.raises(UpdateError, match="main line"):
-        updater._fetch_prepared_target(install, None, tested_only=True)
-    assert fetches[-1] == receipt["ref"]
-    _run(["git", "-C", install.source, "fetch", str(remote), commits["first"]], tmp_path)
-    _run(["git", "-C", install.source, "checkout", "--quiet", commits["first"]], tmp_path)
-    assert updater._fetch_prepared_target(install, None, tested_only=True) == commits["last"]
-    assert fetches[-1] == "refs/heads/main" and json.loads(path.read_text()) == receipt
-    name(commits["inner"] + "\n")
-    with pytest.raises(UpdateError, match="main line"):
-        updater._fetch_prepared_target(install, None, tested_only=True)
+        _software(installation)
+    assert git_update._fetch_prepared_target(installation, None) == commits[runs]
+    assert f"is not on the main line of {commits['inner']}, which this installation follows." in capsys.readouterr().err
+
+
+def test_another_source_prepared_with_a_fixed_commit_stays(update, tmp_path, monkeypatch):
+    installation, commits, name, fetches = _prepared_with(update, tmp_path, monkeypatch, "first")
+    name(commits["last"] + "\n")
+    monkeypatch.setattr(git_update, "_OWN_SOURCE", re.compile("another source"))
+    with pytest.raises(UpdateError, match="custom source"):
+        _software(installation)
+    assert git_update._fetch_prepared_target(installation, None) == commits["first"] and fetches == [commits["first"]]
 
 
 NO_BRANCH = "Which version passed every test could not be read from the source."
@@ -5084,7 +5123,7 @@ def test_a_version_not_known_to_have_passed_is_never_taken_and_settings_still_ar
     assert _apply_without_a_commit(installation) == commits["before"]  # the same version: its settings are rendered
     said = capsys.readouterr().err
     why = {None: NO_BRANCH, "{inner}\n": f"The version named as tested, {commits['inner']}, is not on the main line of",
-           "f" * 40: "is not on the main line of refs/heads/updates, which this installation was prepared with."}
+           "f" * 40: "is not on the main line of refs/heads/updates, which this installation follows."}
     assert why.get(named, NONE_NAMED) in said and "Your version stays " in said, said
 
 
@@ -5102,15 +5141,16 @@ def test_a_computer_that_has_the_tested_version_or_a_newer_one_keeps_its_own(
 
 
 def test_a_version_the_prepared_ref_does_not_have_is_not_taken(update, tmp_path, monkeypatch, capsys):
-    """An installation prepared from another ref, or from one commit, stays on it."""
+    """An installation prepared from another ref, such as a release tag, stays on it."""
     installation, commits, name, _ = _own_source(update, tmp_path, monkeypatch)
+    _run(["git", "-C", tmp_path / "trusted-remote", "tag", "0.1.0", commits["before"]], tmp_path)
     receipt = json.loads((installation.directory / "preparation.json").read_text())
-    receipt["ref"] = commits["first"]
+    receipt["ref"] = "0.1.0"
     (installation.directory / "preparation.json").write_text(json.dumps(receipt))
     name(commits["last"] + "\n")
     assert _apply_without_a_commit(installation) == commits["before"]
-    assert (f"The version named as tested, {commits['last']}, is not on the main line of {commits['first']}, which this "
-            "installation was prepared with.") in capsys.readouterr().err
+    assert (f"The version named as tested, {commits['last']}, is not on the main line of 0.1.0, which this "
+            "installation follows.") in capsys.readouterr().err
 
 
 def test_a_source_that_cannot_be_reached_changes_nothing(update, tmp_path, monkeypatch):
