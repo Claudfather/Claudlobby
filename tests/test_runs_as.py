@@ -2,6 +2,7 @@
 import json
 import os
 import pwd
+import subprocess
 
 import pytest
 
@@ -103,16 +104,20 @@ def test_groups_that_cannot_be_read_show_nothing(monkeypatch):
     assert runs_as._administrator("user", 0, ask=True) == "not_seen"
 
 
-def test_sudo_is_never_waited_for_and_a_computer_without_it_gives_none(monkeypatch):
+@pytest.mark.parametrize("ends", [FileNotFoundError("sudo"), subprocess.TimeoutExpired("sudo", 10), 0, 1])
+def test_sudo_is_never_waited_for_and_a_computer_without_it_gives_none(monkeypatch, ends):
+    from claudlobby import owner_address
     seen = []
 
     def run(argv, **how):
         seen.append((argv, how))
-        raise FileNotFoundError(argv[0])
-    monkeypatch.setattr(runs_as.subprocess, "run", run)
-    assert runs_as._without_password() is False
+        if isinstance(ends, Exception):
+            raise ends
+        return subprocess.CompletedProcess(argv, ends)
+    monkeypatch.setattr(owner_address.subprocess, "run", run)
+    assert runs_as._without_password() is (ends == 0)
     (argv, how), = seen
-    assert argv[1:3] == ("-n", "-k") and how["stdin"] == runs_as.subprocess.DEVNULL and how["timeout"] == 10
+    assert argv[1:3] == ("-n", "-k") and how["stdin"] == subprocess.DEVNULL and how["timeout"] == 10
 
 
 def test_the_bots_own_account_is_not_tried_with_sudo(notes, monkeypatch):

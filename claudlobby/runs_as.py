@@ -17,7 +17,6 @@ import os
 from pathlib import Path
 import pwd
 import stat
-import subprocess
 
 #: The account that the website's setup makes for bots (``TEAM`` in preinstall/linux_system_payload.py).
 TEAM_ACCOUNT = "claudlobby"
@@ -63,12 +62,8 @@ def _noted(uid: int, name: str, home: str) -> bool:
 
 def _without_password() -> bool:
     """Whether ``sudo`` runs a command for this account without asking. It never asks here, and waits for nobody."""
-    from .owner_address import SUDO, TRUE
-    try:
-        return subprocess.run((SUDO, "-n", "-k", TRUE), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, cwd="/", env={"PATH": "/usr/bin:/bin"}, timeout=10).returncode == 0
-    except (OSError, subprocess.SubprocessError):  # no `sudo` here, or one that doesn't answer: none without a password
-        return False
+    from .owner_address import looks_for_no_password
+    return looks_for_no_password()
 
 
 def _administrator(name: str, gid: int, *, ask: bool) -> str:
