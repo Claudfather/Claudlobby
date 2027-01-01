@@ -25,7 +25,7 @@ from tests.test_telegram_token_env_name import _channel_bot as _named_bot
 FENCE = "RR_FENCE_1_b1"
 MISSING_LINE = "BRIDGE_MISSING no_token — escalated tmux-first; keepalive CANNOT heal this one"
 # Limits of several waits, so that one given up partway is seen: here the first
-# waits one second at a time, the second three.
+# waits one second at a time, the second half a second (14 waits to its limit of 7).
 STATE_WAIT = 'wait_bridge_ready_state "$2" 7 "" "$(resolve_bot_telegram_token "$2" 2>/dev/null)"'
 LOG_WAIT = f'wait_bridge_ready "$2" 7 {FENCE}'
 
@@ -238,7 +238,7 @@ def test_start_up_keeps_its_wait_for_a_token_that_cannot_be_read(tmp_path, bot):
 @as_user
 def test_bot_start_keeps_its_wait_for_a_token_that_cannot_be_read(tmp_path, bot):
     unreadable_file(tmp_path, bot)
-    assert wait(tmp_path, bot, LOG_WAIT) == (1, "", "none", 3)
+    assert wait(tmp_path, bot, LOG_WAIT) == (1, "", "none", 14)
 
 
 def test_start_up_keeps_its_wait_for_a_slow_bridge(tmp_path, bot):
@@ -248,12 +248,12 @@ def test_start_up_keeps_its_wait_for_a_slow_bridge(tmp_path, bot):
 
 def test_bot_start_does_not_take_a_dark_bridge_for_a_missing_token(tmp_path, bot):
     call = 'sed -i.old s/no_token/no_bridge/ "$2/logs/startup.log"; ' + LOG_WAIT
-    assert wait(tmp_path, bot, call) == (1, "", "none", 3)
+    assert wait(tmp_path, bot, call) == (1, "", "none", 14)
 
 
 def test_bot_start_ignores_a_missing_token_logged_by_an_earlier_start(tmp_path, bot):
     call = f'printf "t {FENCE}\\n" >> "$2/logs/startup.log"; ' + LOG_WAIT
-    assert wait(tmp_path, bot, call) == (1, "", "none", 3)
+    assert wait(tmp_path, bot, call) == (1, "", "none", 14)
 
 
 def native_ready(tmp_path, bot):

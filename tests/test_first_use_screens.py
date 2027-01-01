@@ -281,7 +281,7 @@ def test_bot_start_ends_its_wait_with_the_screen_and_the_bots_own_account(tmp_pa
 def test_a_screen_logged_by_a_start_whose_window_has_moved_on_ends_no_wait(tmp_path, bot):
     logged(bot, SEEN)
     r = shell(tmp_path, bot, LOG_WAIT)
-    assert (r.stdout, naps(tmp_path)) == ("1 \n", 3)
+    assert (r.stdout, naps(tmp_path)) == ("1 \n", 14)  # its limit of 7 seconds, half a second at a time
     logged(bot, SEEN, "BRIDGE_READY up")
     show(tmp_path, STYLE)
     assert shell(tmp_path, bot, LOG_WAIT + "; echo $WAIT_BRIDGE_READY_OUTCOME").stdout == "bridge\n"

@@ -2231,6 +2231,11 @@ wait_bridge_ready_state() {
 # entirely, nothing matches and the gate fails CLOSED (a timeout, never a
 # false-ready). Poll-count, not clock, so a slow bridge spawns no date fork.
 #
+# It looks twice a second, so its caller learns of a ready bot within half a
+# second of the line. The ceiling is counted in those half seconds: <ceiling_s>
+# of waiting is exactly twice as many waits, whatever the number. The step was
+# 3 s before, so a ready bot was seen up to 3 s late and a ceiling of 7 waited 9.
+#
 # Limitation (#696 finding 2, narrow): the marker is written just before the
 # restart, so a bot that is ITSELF still mid-boot when rolled (has not reached
 # its own BRIDGE_READY) can have its old process append a real BRIDGE_READY after
@@ -2239,7 +2244,7 @@ wait_bridge_ready_state() {
 wait_bridge_ready() {
     local bot_dir="${1:?Usage: wait_bridge_ready <bot_dir> <ceiling_s> <fence_token>}"
     local ceiling="${2:-180}" token="${3:?wait_bridge_ready needs a fence token}"
-    local outcome="${4:-channel}" log="$bot_dir/logs/startup.log" waited=0 step=3 after
+    local outcome="${4:-channel}" log="$bot_dir/logs/startup.log" waits=0 after
     WAIT_BRIDGE_READY_OUTCOME=
     case "$outcome" in channel|no_handle|expected_no_token) ;; *) return 2 ;; esac
     while :; do
@@ -2273,9 +2278,11 @@ wait_bridge_ready() {
                 WAIT_BRIDGE_READY_OUTCOME="$(bot_first_use "$bot_dir" || true)"
                 [ -z "$WAIT_BRIDGE_READY_OUTCOME" ] || return 1 ;;
         esac
-        [ "$waited" -ge "$ceiling" ] && return 1
-        sleep "$step"
-        waited=$((waited + step))
+        # Two waits are one second. Nothing is computed with the ceiling, so it
+        # is compared as its caller wrote it.
+        [ "$((waits / 2))" -ge "$ceiling" ] && return 1
+        sleep 0.5
+        waits=$((waits + 1))
     done
 }
 
