@@ -29,4 +29,4 @@ Write findings to the result path using the format specified by the dispatcher (
 
 ### `--dispatch` Mode
 
-When dispatched by `/ironclad`, operate non-interactively. Read the source path provided, write findings to the result path, and report back. Do not post to the PR, create issues, or prompt for input.
+When dispatched by `/claudna:ironclad`, operate non-interactively. Read the source path provided, write findings to the result path, and report back. Do not post to the PR, create issues, or prompt for input.

@@ -1,0 +1,119 @@
+name: release tests
+
+# Everything on one exact commit of main: both Linux versions, macOS and both harnesses. Its
+# result is the commit status `release tests`, which a commit needs before a computer may
+# move to it. To start one:
+#
+#   gh workflow run release-tests.yml --ref main -f commit=<full 40-character id>
+#
+# The nightly is such a run of main's newest commit. main-tests.yml starts it, because
+# GitHub starts a scheduled run hours late. The rules are tests/release_runs.py.
+#
+# test.yml is main's own, and the tests and their helpers are the commit's.
+run-name: ${{ inputs.nightly && 'nightly' || 'release' }} tests of ${{ inputs.commit }}
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: The full id of a commit on main.
+        type: string
+        required: true
+      nightly:
+        description: Set by main-tests.yml. A failure is then written on the nightly's issue.
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  check:
+    name: Check the commit, and whether it needs a run
+    if: github.ref == 'refs/heads/main'
+    # One at a time, and every one gets its turn: two at once could both start.
+    concurrency:
+      group: release-tests-check
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      statuses: write
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0 # Whether the commit is on main needs the whole history.
+          filter: blob:none
+      - id: check
+        env:
+          COMMIT: ${{ inputs.commit }}
+          NIGHTLY: ${{ inputs.nightly }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tests/release_runs.py check
+
+  tests:
+    needs: [check]
+    if: needs.check.outputs.run == 'true'
+    # The most any job in it may have. They get `contents: read`, and `next` does not run here.
+    permissions:
+      actions: write
+      contents: read
+    uses: ./.github/workflows/test.yml
+    with:
+      commit: ${{ inputs.commit }}
+
+  # Also after a failure, a time limit and a stop. A re-run of failed jobs runs it again.
+  # A nightly whose check failed comes here for its issue: no other starts that night.
+  result:
+    name: Write the result on the commit
+    needs: [check, tests]
+    if: >-
+      always() && (needs.check.outputs.run == 'true'
+      || inputs.nightly && contains(fromJSON('["failure", "cancelled"]'), needs.check.result))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      statuses: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - env:
+          COMMIT: ${{ inputs.commit }}
+          NIGHTLY: ${{ inputs.nightly }}
+          GH_TOKEN: ${{ github.token }}
+          CHECKED: ${{ needs.check.outputs.run }}
+          PASSED: ${{ needs.tests.outputs.passed }}
+          RESULT: ${{ needs.tests.result }}
+        run: python3 tests/release_runs.py result
+
+  # The only job of this repository that may write to it. It writes one file on the branch
+  # `tested` and nothing else. It gets nothing from the tests and runs main's own code only.
+  tested:
+    name: Name the newest version that passed
+    needs: [result]
+    if: always() && needs.result.result == 'success'
+    # One at a time. Each reads every status anew, so the last one is right.
+    concurrency:
+      group: release-tests-tested
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+      statuses: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: main
+          fetch-depth: 0 # Main's whole history, and the branch `tested`.
+          filter: blob:none
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tests/release_runs.py tested

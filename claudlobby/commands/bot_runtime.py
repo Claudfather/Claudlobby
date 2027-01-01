@@ -1,21 +1,100 @@
 """Public selected-release bot start, persistent stop and intentional restart."""
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
+import sys
 
 from ..command_result import CommandFailure, CommandOutput
+from ..reference_hints import APPLY_SETTINGS
+
+
+def lead_line(result) -> str:
+    """The team was to stop, and one of its bots runs on."""
+    because = getattr(result, "bot", None)
+    return (f"{result.lead_kept} was to stop after its team; it keeps running too"
+            + (f", because {because} does." if because else "."))
 
 
 def lifecycle_notes(result) -> tuple[str, ...]:
     """What a stop or a start owes its caller when its record did not land (#2243)."""
+    if result.lead_kept:
+        return (*lifecycle_notes(replace(result, lead_kept=None)), lead_line(result))
+    if result.stop_withdrawn:
+        kept = "" if result.changed else f"; {result.bot} keeps running"
+        return (f"The stop that was waiting is taken back{kept}.",
+                *lifecycle_notes(replace(result, stop_withdrawn=None)))
     if result.stop_record_kept:
         return ("The start could not remove this bot's stop record (data/.stopped in its "
                 "directory); until it is removed, a loss of the bot's unit reads as a "
                 "deliberate stop and pages no one.",)
     if result.state == "stopped" and result.recording == "degraded":
         return ("The stop's local record or its plane row did not land; "
-                "run bot stop again to record it.",)
+                f"run bot stop {result.bot} --now again to record it.",)
     return ()
+
+
+def restart_notes(result) -> tuple[str, ...]:
+    """What a restart owes its caller when its row did not land (#1583)."""
+    if result.recording != "degraded":
+        return ()
+    return ("The restart's plane row did not land, so the events don't show who asked for it; "
+            "there is nothing to run again.",)
+
+
+def _old(seconds: int) -> str:
+    """An age in its largest whole unit."""
+    size, unit = next(((size, unit) for size, unit in ((86400, "day"), (3600, "hour"), (60, "minute"))
+                       if seconds >= size), (1, "second"))
+    count = seconds // size
+    return f"{count} {unit}{'' if count == 1 else 's'} old"
+
+
+def handoff_words(saved: str, age_s: int | None) -> str:
+    """What a fresh session will find of the one it replaces (#1638)."""
+    if saved == "read":
+        return f"the new session will be told to read the saved handoff, which is {_old(age_s)}"
+    if saved == "unknown":
+        return ("it could not be checked whether the new session will be told to read a saved handoff; if there "
+                "is one, the RESUME line in its startup.log says what became of it")
+    return "the new session starts with nothing: " + {
+        "none": "there is no saved handoff to read",
+        "too_old": f"the saved handoff is {_old(age_s or 0)}, too old to be read",
+        "no_command": f"the saved handoff is {_old(age_s or 0)}, but this bot has no working command to read it",
+    }[saved]
+
+
+def say_before_stop(bot: str):
+    """Say it on stderr while the old session still runs; stdout is for the command's one answer."""
+    def say(fleet: str, saved: str, age_s: int | None) -> None:
+        if sys.stderr is None:  # closed when Python started: print would write to stdout
+            return
+        try:
+            print(f"{fleet}/{bot}: {handoff_words(saved, age_s)}.", file=sys.stderr, flush=True)
+        except (OSError, ValueError):
+            pass  # nobody hears it now, and the answer has it too
+    return say
+
+
+def restart_unrecorded(exc, data: dict, message: str) -> str:
+    """``message`` of a restart that was not proved, which says so too when its row did not land."""
+    recording = getattr(exc, "recording", None)
+    if recording is not None:
+        data["recording"] = recording
+    return f"{message}; the restart's plane row did not land" if recording == "degraded" else message
+
+
+def stopping_lines(result) -> tuple[str, ...]:
+    """A stop that waits: what for, and how to end the wait."""
+    from ..stop_request import NOBODY_LOOKS, waiting_hints, waiting_line
+
+    now, waits, begun = bool(result.stopping_now), result.waits_for, bool(result.stopping_begun)
+    said = waiting_line(since=result.stopping_since, by=result.stopping_by, now=now, waits_for=waits,
+                        waits_on=result.waits_on, begun=begun)
+    if result.stopping_fixed:
+        return (f"{result.fleet}/{result.bot}: {said}", "A person asked for this stop, so a bot cannot change it.",
+                *((f"{NOBODY_LOOKS} Tell a person.",) if result.nobody_looks else ()))
+    return (f"{result.fleet}/{result.bot}: {said}",
+            *waiting_hints(result.bot, now=now, waits_for=waits, nobody=bool(result.nobody_looks), begun=begun))
 
 
 _CAUSE_LIMIT = 500
@@ -101,7 +180,7 @@ def still_exiting_failure(exc, action: str, bot: str, reason: str | None, data: 
                    f"stop's {exc.settle_s} s wait ended: {left}")
         keep = " (with the same --reason: a stop records its reason again)" if reason else ""
         hint = (f"the stop is recorded and needs nothing more; to confirm it, wait {exc.settle_s} s "
-                f"and run bot stop {bot} again{keep}: while the session is still exiting, that and "
+                f"and run bot stop {bot} --now again{keep}: while the session is still exiting, that and "
                 "every other lifecycle door refuse this bot before any effect and say so")
     else:
         message = f"{bot}'s stopped session is still exiting: {left}; this is temporary"
@@ -123,11 +202,14 @@ def own_compaction_lines(result) -> tuple[str, ...]:
     """What a bot's `compact` on itself recorded (#1053). It never types."""
     who = f"{result.fleet}/{result.bot}"
     request_id = (result.request or {}).get("request_id")
+    carry_on = (result.request or {}).get("carry_on") is True
     line = {
-        "requested": f"{who}: compaction requested (request {request_id}); nothing was typed, "
-                     "and nothing acts on a request yet.",
-        "pending": f"{who}: a compaction request is already pending (request {request_id}); "
-                   "nothing new was recorded.",
+        "requested": f"{who}: compaction requested (request {request_id}); nothing was typed. keepalive "
+                     "types /compact once you are idle" + (
+                         ", then sends you one line to carry on." if carry_on
+                         else "; you then stay idle until somebody writes to you."),
+        "pending": f"{who}: a compaction request is already pending, {'with' if carry_on else 'without'} "
+                   f"--carry-on (request {request_id}); no second one was recorded.",
         "replayed": f"{who}: this request ID was already recorded; nothing new was recorded.",
         "cancelled": f"{who}: compaction request {request_id} cancelled.",
         "none_pending": f"{who}: no compaction request is pending; nothing was cancelled.",
@@ -138,10 +220,27 @@ def own_compaction_lines(result) -> tuple[str, ...]:
 
 
 def dispatch(args) -> CommandOutput:
+    try:
+        return _dispatch(args)
+    except CommandFailure as failure:
+        # Whichever refusal it is: the start had already taken a waiting stop back.
+        if getattr(failure.__cause__, "stop_withdrawn", False):
+            failure.data["stop_withdrawn"] = True
+            failure.error = replace(failure.error, message=f"{failure.error.message}; the stop that was "
+                                    "waiting is taken back")
+        if args.public_command == "bot.restart":
+            failure.error = replace(failure.error, message=restart_unrecorded(
+                failure.__cause__, failure.data, failure.error.message))
+        raise
+
+
+def _dispatch(args) -> CommandOutput:
     from ..activation_state import ActivationError
-    from ..bot_operations import (BotLifecycleError, HandoffDirectoryRefused, HandoffRequestRefused,
-                                  SessionStillExiting, check_handoff, control_bot, handoff_bot,
+    from ..bot_operations import (BotLifecycleError, HandoffDirectoryRefused, HandoffRequestRefused, LeftAlone,
+                                  SessionStillExiting, TelegramTokenMissing, BotWaitsAtFirstUse, check_handoff, control_bot, handoff_bot,
                                   set_bot_running)
+    from ..bot_stop import StopCancelResult, StopPending, cancel_stop, carry_out, stop_bot
+    from ..stop_request import NOBODY_LOOKS, keep_hint
     from ..compact_request import CompactRequestResult
     from ..config_plan import PlanError
     from ..context import resolve_paths
@@ -158,7 +257,6 @@ def dispatch(args) -> CommandOutput:
     ceiling = getattr(args, "ceiling", None)
     if ceiling is not None and ceiling <= 0:
         raise CommandFailure("invalid_argument", "--ceiling must be a positive integer")
-    running = action != "stop"
     reason = getattr(args, "reason", None)
     if reason is not None:
         from ..stop_record import StopRecordError, check_reason
@@ -169,6 +267,9 @@ def dispatch(args) -> CommandOutput:
     request_id = getattr(args, "request_id", None)
     if request_id is not None and not _canonical_uuid(request_id):
         raise CommandFailure("invalid_argument", "--request-id requires a canonical UUID")
+    cancel = getattr(args, "cancel", False)
+    if action == "stop" and reason is not None and (cancel or args.carry_out):
+        raise CommandFailure("invalid_argument", "--reason goes with a stop, not with taking one back")
     data = {"fleet": args.fleet, "bot": args.bot_id, "requested": action,
             "native_outcome": "unattempted", "runtime_state": "unknown"}
     try:
@@ -179,15 +280,38 @@ def dispatch(args) -> CommandOutput:
             result = handoff_bot(root=root, fleet=args.fleet, bot=args.bot_id)
         elif action in {"interrupt", "compact"}:
             result = control_bot(root=root, fleet=args.fleet, bot=args.bot_id, control=action,
-                                 request_id=request_id, cancel=getattr(args, "cancel", False))
+                                 request_id=request_id, cancel=cancel,
+                                 carry_on=getattr(args, "carry_on", False))
+        elif action == "stop":
+            result = (cancel_stop(root=root, fleet=args.fleet, bot=args.bot_id) if cancel
+                      else carry_out(root=root, fleet=args.fleet, bot=args.bot_id) if args.carry_out
+                      else stop_bot(root=root, fleet=args.fleet, bot=args.bot_id, now=args.now, reason=reason))
         else:
             result = set_bot_running(root=root, fleet=args.fleet, bot=args.bot_id,
-                                     running=running, restart=action == "restart",
-                                     ceiling=ceiling, reason=reason,
-                                     fresh=getattr(args, "fresh", False))
+                                     running=True, restart=action == "restart",
+                                     ceiling=ceiling,
+                                     fresh=getattr(args, "fresh", False), before_stop=say_before_stop(args.bot_id))
     except BotLifecycleError as exc:
         if exc.source_revision is not None:
             data.update(source_revision=exc.source_revision, config_fingerprint=exc.config_fingerprint)
+        if action == "stop" and exc.skip_reason == "stopping":
+            data["state"] = "stopping"
+        if isinstance(exc, LeftAlone):
+            data["left_alone"] = exc.note.data()
+            raise CommandFailure("conflict", str(exc), data=data, hint=exc.hint) from exc
+        if isinstance(exc, StopPending):
+            data.update(state="stopping", waits_for=exc.waits_for)
+            if exc.waits_on:
+                data["waits_on"] = exc.waits_on
+            todo = "wait for it, or ask a person" if exc.held else "nothing more is needed"
+            if exc.nobody_looks:
+                data["nobody_looks"] = True
+                todo = f"{NOBODY_LOOKS} " + ("Tell a person" if exc.held else
+                                             f"Run bot stop {args.bot_id} --now again when that is over")
+            keep = ("a person asked for this stop, so a bot cannot take it back" if exc.fixed
+                    else keep_hint(args.bot_id, begun=exc.begun))
+            raise CommandFailure("conflict", str(exc), data=data, retryable=not exc.held,
+                                 hint=f"{todo}; {keep}") from exc
         if exc.busy:
             raise CommandFailure("conflict", str(exc), data=data, retryable=True,
                                  hint="retry after the running bot lifecycle operation finishes") from exc
@@ -195,6 +319,21 @@ def dispatch(args) -> CommandOutput:
             flags = ((f"--ceiling {ceiling}",) if ceiling is not None else ()) + (
                 ("--fresh",) if getattr(args, "fresh", False) else ())
             raise still_exiting_failure(exc, action, args.bot_id, reason, data, flags) from exc
+        if isinstance(exc, TelegramTokenMissing):
+            data.update(native_outcome="unknown", release_id=exc.release_id, target=exc.target)
+            raise CommandFailure(
+                "unavailable", f"{exc}, so no Telegram message can reach it", data=data,
+                release_id=exc.release_id,
+                hint=(f"in {exc.env_file}, give the token to the variable that telegram.token_env names "
+                      f"for {args.bot_id} in fleet.yaml, in place of its empty line if there is one "
+                      "(with no token_env there, choose a name for it, and once the token is in place add it "
+                      f"to fleet.yaml and run {APPLY_SETTINGS}); then run "
+                      f"bot stop {args.bot_id} --now and bot start {args.bot_id}")) from exc
+        if isinstance(exc, BotWaitsAtFirstUse):
+            data.update(native_outcome="unknown", release_id=exc.release_id, target=exc.target)
+            raise CommandFailure("unavailable", f"{exc}, and does not get past it by itself", data=data,
+                                 release_id=exc.release_id,
+                                 hint=exc.seen.way_on(args.bot_id, args.fleet, exc.bot_dir)) from exc
         if exc.effect_attempted:
             data["native_outcome"] = "unknown"
             data["release_id"] = exc.release_id
@@ -227,6 +366,13 @@ def dispatch(args) -> CommandOutput:
                 else:
                     hint = (f"the handoff can still land: read claudlobby --json bot handoff {args.bot_id} "
                             "--check until it reads saved; do not automatically resend the handoff")
+            elif exc.stop_refused:
+                message = str(exc)
+                then = f", then bot start {args.bot_id} --fresh" if action == "start" else ""
+                hint = (f"it is tried again every minute; bot stop {args.bot_id} --now tries at once"
+                        if exc.stop_on_record else
+                        f"run bot stop {args.bot_id} --now again{then}, or keepalive starts the bot again; "
+                        "if the stop refuses again, inspect what is left")
             else:
                 message = "bot lifecycle effect is unverified; inspect native state"
                 hint = "inspect the exact bot's native unit and private session before retrying"
@@ -249,7 +395,7 @@ def dispatch(args) -> CommandOutput:
             message = (str(exc) if action in {"stop", "restart"} or fresh
                        else "bot native or session readiness cannot be established")
             hint = (f"inspect the exact bot's native unit and private session; the way out is "
-                    f"bot stop {args.bot_id}, then bot start {args.bot_id} --fresh" if fresh
+                    f"bot stop {args.bot_id} --now, then bot start {args.bot_id} --fresh" if fresh
                     else "inspect the exact private session; use bot restart for an intentional bounce")
             raise CommandFailure("unavailable", message, data=data, hint=hint) from exc
         raise CommandFailure("conflict", str(exc), data=data) from exc
@@ -258,10 +404,10 @@ def dispatch(args) -> CommandOutput:
     except ReleaseError as exc:
         raise CommandFailure("release_mismatch", "selected bot release differs from this executable", data=data) from exc
     except (ActivationError, PlanError, OperationContextError) as exc:
-        message = "selected bot configuration or activation is incomplete"
+        message, hint = "selected bot configuration or activation is incomplete", None
         if drift_cause(exc, data):  # a drifted unit stopped the bot's binding (#2954)
-            message = f"{message}: {data['cause']}"
-        raise CommandFailure("conflict", message, data=data) from exc
+            message, hint = f"{message}: {data['cause']}", exc.way_out
+        raise CommandFailure("conflict", message, data=data, hint=hint) from exc
     except (InventoryError, OSError) as exc:
         raise native_state_refusal("bot", exc, data) from exc
     if action == "handoff" and getattr(args, "check", False):
@@ -287,25 +433,39 @@ def dispatch(args) -> CommandOutput:
         data["native_outcome"] = "submitted"
         return CommandOutput(data, release_id=result.release_id,
                              lines=(f"{result.fleet}/{result.bot}: {action} submitted to private session; completion unverified.",))
+    if isinstance(result, StopCancelResult):
+        line = {"cancelled": "the stop is taken back; it keeps running.",
+                "begun": "too late: it is already being stopped.",
+                "none_pending": "no stop is waiting; nothing was changed."}[result.outcome]
+        data = {key: value for key, value in asdict(result).items() if value is not None}
+        return CommandOutput({**data, "native_outcome": "unattempted"},
+                             lines=(f"{result.fleet}/{result.bot}: {line}",
+                                    *((lead_line(result),) if result.lead_kept else ())))
     data = {key: value for key, value in asdict(result).items() if value is not None}
-    data["native_outcome"] = "unattempted" if result.state == "requested" else "observed"
-    data["runtime_state"] = "unknown" if result.state == "requested" else result.state
-    if result.state == "stopped":
-        lines = (f"{result.fleet}/{result.bot}: de-enrolled and stopped; "
-                 "the declared bot and retained identity remain selected.",)
+    attempted = result.state not in {"requested", "stopping"} and result.readiness != "not_checked"
+    data["native_outcome"] = "observed" if attempted else "unattempted"
+    data["runtime_state"] = result.state if attempted else "unknown"
+    if result.state == "stopping":
+        lines = stopping_lines(result)
     elif result.state == "requested":
         kind = " into a fresh session" if result.handoff == "fresh_session" else ""
-        lines = (f"{result.fleet}/{result.bot}: self restart{kind} requested; "
+        finds = f"{handoff_words(result.saved_handoff, result.saved_handoff_age_s)}; " if result.saved_handoff else ""
+        lines = (f"{result.fleet}/{result.bot}: self restart{kind} requested; {finds}"
                  f"request={result.request_id}; final outcome in {result.log_path}.",)
+    elif result.readiness == "not_checked":
+        lines = (f"{result.fleet}/{result.bot}: the stop was taken back; it keeps running.",)
+    elif result.state == "stopped":
+        lines = (f"{result.fleet}/{result.bot}: de-enrolled and stopped; "
+                 "the declared bot and retained identity remain selected.",)
     elif result.handoff == "fresh_session":
         verb = "restarted" if action == "restart" else "started"
         lines = (f"{result.fleet}/{result.bot}: {verb} into a fresh session; readiness="
-                 f"{result.readiness}; it resumes from the saved handoff when that is recent "
-                 "enough (the RESUME line in its startup.log says which).",)
+                 f"{result.readiness}; {handoff_words(result.saved_handoff or 'unknown', result.saved_handoff_age_s)}.",)
     elif action == "restart":
         lines = (f"{result.fleet}/{result.bot}: supervised session restarted; "
                  f"readiness={result.readiness}; handoff={result.handoff}.",)
     else:
         lines = (f"{result.fleet}/{result.bot}: supervised running; "
                  f"readiness={result.readiness}.",)
-    return CommandOutput(data, release_id=result.release_id, lines=lines + lifecycle_notes(result))
+    return CommandOutput(data, release_id=result.release_id, lines=(
+        *lines, *lifecycle_notes(result), *(restart_notes(result) if action == "restart" else ())))

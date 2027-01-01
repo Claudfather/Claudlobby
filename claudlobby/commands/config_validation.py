@@ -6,16 +6,17 @@ from pathlib import Path
 import re
 
 from ..command_result import CommandFailure, CommandOutput, empty_fleet_conflict
+from ..reference_hints import APPLY_SETTINGS
 
 
 _REMEDIES = {
     "orphan_unit": "Review the stale unit, then use host supervision reap-orphans --dry-run before --apply.",
-    "orphan_grant": "Remove the unowned allow rule or equip the declaring source, then ask the operator to run host update apply FULL_COMMIT_SHA.",
+    "orphan_grant": f"Remove the unowned allow rule or equip the declaring source, then ask the operator to run `{APPLY_SETTINGS}`.",
     "unsourced_grant": "Review the fleet tool_permissions.allow override and its declared source.",
-    "under_grant": "Ask the operator to run host update apply FULL_COMMIT_SHA so the equipped source's permission is composed.",
+    "under_grant": f"Ask the operator to run `{APPLY_SETTINGS}` so the equipped source's permission is composed.",
     "missing_external": "Restore the declared host dependency or remove its declaration.",
-    "isolation_not_composed": "Ask the operator to run host update apply FULL_COMMIT_SHA so the bot's deny list is composed.",
-    "isolation_missing": "Ask the operator to run host update apply FULL_COMMIT_SHA so the bot's deny list is composed.",
+    "isolation_not_composed": f"Ask the operator to run `{APPLY_SETTINGS}` so the bot's deny list is composed.",
+    "isolation_missing": f"Ask the operator to run `{APPLY_SETTINGS}` so the bot's deny list is composed.",
     "isolation_gap": "Review the bot's shared-config isolation and authored exemptions.",
     "isolation_env_read": "Remove the composed instruction that reads host-shared environment files.",
     "improper_path": "Review the emitted path guard and move the reference into the owned bot directory.",
@@ -23,7 +24,7 @@ _REMEDIES = {
     "env_denied_value": "Remove the denied value from the environment tier before staging.",
     "env_bot_secret_leaked": "Move the bot secret out of the host-shared environment tier.",
     "unused_declaration": "Remove the unused declaration or equip its consumer.",
-    "missing_tier_a": "Ask the operator to run host update apply FULL_COMMIT_SHA so the missing setting is composed.",
+    "missing_tier_a": f"Ask the operator to run `{APPLY_SETTINGS}` so the missing setting is composed.",
     "fleet_pulse_env_inert": "Review the fleet-pulse environment declaration and its switch carrier.",
 }
 
@@ -69,6 +70,11 @@ def _runtime_audit(args, context) -> CommandOutput:
     bot = context.fleet.bots.get(args.bot) if args.bot else None
     if args.bot and bot is None:
         raise CommandFailure("not_found", "bot is not declared in the selected fleet")
+    # A wrong `env:` is read as empty, so the audit of that bot would pass it without a word.
+    refused = [looked.env_refusal for looked in ([bot] if bot else context.fleet.bots.values())
+               if looked.env_refusal]
+    if refused:
+        raise CommandFailure("conflict", "\n".join(refused))
     # The former public route included host-tier ~/.env; the library default
     # does not. Preserve that explicit scope while reusing the audit owner.
     findings = (audit_bot(bot, context.fleet, context.paths, home=Path.home()) if bot else
@@ -95,7 +101,7 @@ def _runtime_audit(args, context) -> CommandOutput:
 
 
 def dispatch(args) -> CommandOutput:
-    from ..config import EmptyFleetConfigError
+    from ..config import EmptyFleetConfigError, NoMappingError
     from ..context import generated_selectors, load_context, resolve_paths
     from ..paths import InvalidPathSelector
     from ..validator import render_warnings, validate, warning_summary
@@ -117,7 +123,7 @@ def dispatch(args) -> CommandOutput:
         raise CommandFailure("not_found", "selected fleet configuration was not found") from exc
     except RuntimeError as exc:
         raise CommandFailure("unavailable", "installed library package is unavailable",
-                             hint="build and select a sealed release with packaged resources") from exc
+                             hint="Run the installed claudlobby command.") from exc
     except (InvalidPathSelector, ValueError) as exc:
         raise CommandFailure("invalid_argument", "invalid root or fleet selector") from exc
     try:
@@ -127,9 +133,11 @@ def dispatch(args) -> CommandOutput:
         raise CommandFailure("not_found", "selected fleet configuration was not found") from exc
     except RuntimeError as exc:
         raise CommandFailure("unavailable", "installed library package is unavailable",
-                             hint="build and select a sealed release with packaged resources") from exc
+                             hint="Run the installed claudlobby command.") from exc
     except EmptyFleetConfigError as exc:
         raise empty_fleet_conflict(exc.path, exc.size) from exc
+    except NoMappingError as exc:
+        raise CommandFailure("conflict", str(exc)) from exc
     except yaml.YAMLError as exc:
         raise CommandFailure("conflict", "selected fleet configuration is invalid",
                              hint=_configuration_hint(paths, exc)) from exc
@@ -146,10 +154,11 @@ def dispatch(args) -> CommandOutput:
             "warnings": warnings, "warning_categories": report.warning_categories,
             "error_count": len(report.errors), "warning_count": len(report.warnings),
             "strict": args.strict, "warning_baseline": baseline,
-            "baseline_written": False}
+            "baseline_written": False, "notes": list(report.notes)}
     lines = (*report.errors, *warnings)
     if report.warnings:
         lines += (warning_summary(report),)
+    lines += tuple(f"note: {note}" for note in report.notes)
     findings = "\n".join(lines)
     gate = _warn_baseline_gate(report, Path(baseline), write=args.write) if baseline else 0
     data["baseline_written"] = bool(baseline and args.write and gate == 0)

@@ -1,4 +1,4 @@
-"""fleet-pulse times activity_stuck from the later of a bot's last tool call
+"""fleet-pulse.sh times activity_stuck from the later of a bot's last tool call
 and the last tick keepalive saw no turn running (#2391).
 
 keepalive stamps data/.last-no-turn on every IDLE, HELD and LIMIT tick, and

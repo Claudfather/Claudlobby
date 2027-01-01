@@ -322,6 +322,10 @@ def _exchange(target, command, params, expected):
     return reply
 
 
+def _shown(name):
+    return isinstance(name, str) and not re.search(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]", name)
+
+
 def _validate_directory(command, params, data):
     """Do not mistake a legacy roster, a stray scope or a truncated list for an inventory."""
     try:
@@ -341,7 +345,9 @@ def _validate_directory(command, params, data):
                 raise ValueError
             if command == "fleet.list":
                 if (not isinstance(item["manager"], str) or not item["manager"].isprintable()
-                        or type(item["bot_count"]) is not int or item["bot_count"] < 1):
+                        or type(item["bot_count"]) is not int or item["bot_count"] < 1
+                        # Absent from a computer that wasn't updated, null for a team without one.
+                        or item.get("display_name") is not None and not _shown(item["display_name"])):
                     raise ValueError
                 key = item["fleet"]
             else:
@@ -351,8 +357,7 @@ def _validate_directory(command, params, data):
                         or item["observed_at"] != data["observed_at"]
                         or not all(isinstance(item[k], str) and item[k].isprintable()
                                    for k in ("bot_id", "activity"))
-                        or not isinstance(item["display_name"], str)
-                        or re.search(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]", item["display_name"])
+                        or not _shown(item["display_name"])
                         or (item["last_heartbeat"] is not None
                             and not datetime.fromisoformat(item["last_heartbeat"]).tzinfo)):
                     raise ValueError

@@ -10,7 +10,7 @@ So any change to how a bot behaves at runtime is validated by an empirical loop,
 |------|-------------|
 | **Deliver** | Make the code/library change (a claudlobby/_runtime_scripts/ script, hook, protocol, guardrail, principle, or composer field). |
 | **Add config** | Set the relevant field(s) in `fleet.yaml` (e.g. `observability.activity_stuck_threshold: 60`). |
-| **Recompose** | Commit the reviewed source and apply it with `host update apply FULL_COMMIT` from an operator shell, using the stable installation CLI ([Managed Git delivery](fleet-update-lifecycle.md#managed-git-delivery)). `apply` is effectful, not a preview; inspect it with `host update status`. Confirm the change in the composed `bot.conf` / `.claude/settings.local.json` / `CLAUDE.md`. `config diff` reports drift of published output only; it does not preview edited authored source. |
+| **Recompose** | Commit the reviewed source and apply it with `host update apply FULL_COMMIT` from an operator shell, using the stable installation CLI ([Managed Git delivery](fleet-update-lifecycle.md#managed-git-delivery)). `apply` is effectful, not a preview; inspect it with `host update status`. `host update apply` refuses while a `fleet.yaml` edit waits, so the field from the step above goes in after it, with `config apply`. Confirm the change in the composed `bot.conf` / `.claude/settings.local.json` / `CLAUDE.md`. `config diff` reports drift of published output only; it does not preview edited authored source. |
 | **Observe** | Run it and watch the real behavior fire. |
 
 The first three are cheap and deterministic. The fourth is the one that matters and the one teams skip — so claudlobby ships a harness for it.
@@ -22,8 +22,9 @@ From a prepared disposable export with private HOME and TMPDIR, run
 user manager (a graphical launchd login or a running systemd user manager).
 The scenarios exercise an offline provider, the real supervisor and a private
 Plane recorder. The first pulse is quiet. The second raises `pane_stuck` for
-both static panes. After a watchdog sweep, the manager reads `IDLE` and
-only the worker raises it again. Other scenarios check cold readiness, a
+the worker's static pane, and not for the manager, which waits at its
+prompt. After a watchdog sweep, the manager reads `IDLE` and only the
+worker raises it again. Other scenarios check cold readiness, a
 deliberate stop across a pulse and watchdog sweep, worker loss and a
 recurring failure that clears before the next eligible sweep. Keep using the existing
 instruments for all other cases, including real provider and bridge checks.
@@ -36,7 +37,10 @@ send calls to overlap and both message IDs to have delivered byte integrity.
 With `--worker-activity turn`, verify a fresh control receipt after both sends.
 In `bot logs manager`, expect exactly three new `other` lines in
 `canary-input.log` after the first control, including the closing control.
-Keep the shell control that deliberately splits the lock.
+For the lock control, run `test_overlapping_chunked_sends_to_one_pane`
+in `tests/test_message_transport.py`. With independent locks the second
+sender must refuse held input. With a shared lock both messages arrive intact.
+Keep the separate held-input control in `tests/test_pane_send_lock.sh`.
 
 For a manual run, use `claudlobby --json canary up` without a root, fleet or seed
 selector. Keep the launching Python environment available until teardown.
@@ -56,8 +60,9 @@ has a channel, token or destination. Only the manager expects the omission.
 It starts with `BRIDGE_SKIP` in `bot logs manager`. The worker starts
 separately so the test can observe the failure.
 
-Run `bot start worker` in this private installation. Allow several minutes
-for the normal readiness timeout. Expect an unverified start. Check
+Run `bot start worker` in this private installation. Expect it to fail
+without waiting for the readiness limit, and to say that the worker has no
+Telegram token. Check
 `bot logs worker` for `BRIDGE_MISSING no_token` and require one worker
 readiness timeout and one bring-up alert before `fleet pulse`. After the
 pulse, check `event list --type bridge_down --source pulse` for the worker
@@ -71,7 +76,7 @@ with `config explain CANARY_TIER_CONTEST --bot worker` and the other
 `CANARY_TIER_` keys. Each tier supplies its own label. `CONTEST` resolves
 at the bot and `GUARDED` keeps the host assignment after scaffolding.
 Expect `config explain CANARY_TIER_BLANK --bot worker` to report
-`BLANKED` and exit 4. Run `bot stop worker` and `bot start worker`.
+`BLANKED` and exit 4. Run `bot stop worker --now` and `bot start worker`.
 Check for a different worker pane and two identical log entries.
 The log contains fixed labels, an empty string, or null for an unknown
 or missing value. The boolean `host_placeholder` must be true on both
@@ -82,8 +87,8 @@ In the private installation, `host credentials reconcile` should exit 4.
 Require an OK finding for `GITHUB_PAT` from the host tier. The only failures
 should be the six undeclared `CANARY_TIER_` keys visible to the fleet.
 The bot-only key is outside that report. The fixture declares the variable
-through `git_credentials` for a synthetic organization. No GitHub request
-is involved, and reload fixtures can keep their empty MCP catalog.
+through `git_credentials` for a synthetic organization, so no server is
+equipped and no GitHub request is involved.
 
 For the roster check, start a fresh fixture with
 `claudlobby --json canary up --with-undeclared-dir`. The fixture has an
@@ -176,9 +181,9 @@ for a simulated Read that runs the composed PreToolUse hooks. In the latter
 case confirm a single worker `tool_call` in `event list`. Run `fleet pulse`
 twice at least one second apart before the first watchdog tick. For the tool
 case, finish both pulses, the reload and the tick within 180 seconds of
-the Read. Expect one
-`pane_stuck` for the manager and none for the worker. Without either option
-both panes should trigger the alert.
+the Read. Expect no
+`pane_stuck`: the worker is busy, and the manager waits at its prompt.
+Without either option the worker's static pane should trigger the alert.
 
 All worker activity fixtures omit MCP packages and plugins. Run
 `fleet reload` after the pulses above or in a fresh canary with
@@ -187,13 +192,17 @@ to be marked. Run `canary tick ID`, waiting two seconds first only for
 held and stalled workers so the simulated Reads age past their one-second
 activity window. Only the idle manager should receive both reload commands.
 The turn and tool workers must stay BUSY on an interrupt hint alone or
-a recent Read at an empty prompt, respectively.
+a recent Read over a line that is no prompt, respectively. The
+corresponding public scenario is `test_pane_stuck_spares_busy_worker`. To check the pending
+and idle markers directly, run `test_busy_tick_keeps_reload_pending` in
+`tests/test_plane_keepalive_door.py`.
 
 For the tool case, pulse again after the BUSY tick while the Read is
 still recent. Expect no worker `pane_stuck`. Wait just over two seconds
 and set `KEEPALIVE_ACTIVE_WINDOW_S=1` for the next pulse alone. Expect
 one worker `pane_stuck` from `pulse` and no new input in the worker's
-`canary-input.log`. A false idle judgment would hide that alert.
+`canary-input.log`: the Read no longer counts, and the pane shows neither
+a turn nor a prompt.
 
 For a held or stalled worker, wait another second after the tick.
 Then `fleet pulse` should report `input_held` or
@@ -224,8 +233,8 @@ For the legacy socket check (#611), use `canary up --with-legacy-pulse`.
 The only additional fixture option allowed here is `--slow-manager`.
 This adds three observation rosters, `legacy`, `paired` and `outage`, inside the
 disposable installation. Only `canary` owns the sessions. Use a **fresh
-installation for each view** because the alert history uses bot names
-across rosters. The `legacy` roster observes those same private
+installation for each view** because every view sends its alerts to the
+same manager's pane. The `legacy` roster observes those same private
 sockets with no manager service name and a different, absent worker service.
 The legacy roster also declares `absent`, a second worker with no service
 binding and no running session. It starts no additional unit or pane.
@@ -237,8 +246,8 @@ worker and the original manager. Run the second `--fleet legacy fleet pulse`
 before recovery. Expect `worker DOWN unit-missing` while the manager stays up.
 No observation roster installs units, channels or timers.
 **For this socket check, pulse only the legacy roster.**
-The original pulse stores pane clocks and alert history by
-bot name across fleets. Run `canary tick ID` to recover the real worker
+Another roster's pulse would send its own alerts to the same
+manager's pane. Run `canary tick ID` to recover the real worker
 before the third pulse. Verify a new worker pane and the original manager with
 `canary servers ID`. Pulse the legacy roster a third time. The worker is up,
 but its legacy unit is still absent. Expect three `unit_missing` events
@@ -284,9 +293,9 @@ submissions and just one `absent unit_missing`, even though the missing
 unit was recorded on all eight sweeps. Recover the worker before teardown.
 
 For a recorded stop (#2243), start a fresh `--with-legacy-pulse` fixture.
-Run `bot stop worker --reason "offline maintenance"` on `canary`. Verify
+Run `bot stop worker --now --reason "offline maintenance"` on `canary`. Verify
 the operator and reason on the committed `bot_stopped` event. Pulse the
-owning roster first so shared alert history cannot mask a push. Before
+owning roster first, before `legacy` sends an alert to that manager. Before
 three days, the worker should read `stopped stopped` and only the two
 control messages bracketing the pulse should be submitted.
 
@@ -303,7 +312,7 @@ Check for one new `bot_started` event from the operator.
 
 The separate `test_stale_stop_cannot_hide_a_later_unit_loss` case keeps
 a private copy of the canary's two unit registrations. After a real
-`bot stop worker`, the first pulse sees those files with the native
+`bot stop worker --now`, the first pulse sees those files with the native
 service down and a clock just past the 15-minute stop grace period.
 Expect one `service_down` alert carrying the missing session. The next
 pulse sees the original home with the worker registration gone. Expect
@@ -386,7 +395,8 @@ reports opaque fingerprints for the socket and its live pane process.
 Wait for the worker to report `null` (endpoint absent or refusing connections).
 After one watchdog sweep expect a new worker pane and the original manager
 socket and pane at all three observations. A refused read leaves the observation unknown.
-The legacy harness still checks caller-side `send_miss` recording.
+The nested fleet test in `tests/test_fleet_pulse_manager_page.py` checks
+that a failed send records `send_miss` for the caller.
 
 With `canary crash ID --repeat`, the current worker exits on request. Each
 replacement exits 15 seconds after launch.
@@ -395,9 +405,13 @@ Run the next sweep and confirm the worker stays ready beyond that interval.
 The test measures recovery under the current watchdog. Supervisor retry
 backoff and notification delivery have their own later acceptance tests.
 
-Always run `claudlobby canary down ID` with the original CLI, including after a
-failed test. `claudlobby canary list` recovers IDs after an interruption.
-If the export is gone, prepare a fresh export of the same revision and
+Always remove the canary, including after a failed test, with the command that
+`canary up` prints after "Remove with" (`remove` in its JSON). It names the CLI
+that started the canary. The canary's own CLI refuses `canary down` before it
+stops anything, and prints that same command.
+If `canary up` was cut off before it printed that, `claudlobby canary list`
+gives the ID: run `canary down ID` with the CLI you ran `up` with.
+If that CLI is gone, prepare a fresh export of the same revision and
 repeat `down` there with the same ID. The fixture retains its core Python
 dependencies and still requires the host Python installation.
 The directory marker, recorded configuration, labels and native placement
@@ -409,15 +423,25 @@ Do not repurpose the fixture or remove its files by hand.
 For the observability / trust-loop behaviors, this harness *is* the Observe step. It:
 
 1. stands up a throwaway bot + a manager session in a temp root (no Claude auth, no real fleet),
-2. seeds a stale tool-call marker and a past-deadline dispatch,
+2. seeds a stale tool-call marker and simulates a missing Telegram poller,
 3. runs the real `fleet-pulse.sh` sweep against it, and
-4. **asserts** that `activity_stuck` and `overdue_dispatch` events land on the plane (`claudlobby event list --bot <bot>`) and that the manager receives a `[FLEET-PULSE]` push.
+4. **asserts** that `activity_stuck` and `bridge_down` events land on the plane (`claudlobby event list --bot <bot>`) and that the manager receives a `[FLEET-PULSE]` push.
 
 ```bash
-bash harness/validate-bot-change.sh   # exit 0 = behavior matched intent
+# from a development checkout, with uv, tmux and node
+python3 bin/test-local.py -m harness tests/test_validate_harness.py   # passes = behavior matched intent
 ```
 
-When you add a new pulse check or event type, extend the harness with an assertion for it. That keeps "the behavior fires" under test, not just "the config composes."
+That command gives the script an export, an environment and a `HOME` of its own. Run directly, the script writes units under your `HOME` and leaves empty ones there.
+
+Use `tests/test_fleet_pulse_overdue_episode.py` for expired, overdue and orphaned
+assignments and for idle workers. It checks the manager’s submitted alerts against
+Plane events.
+
+Cover new pulse checks, event types and watchdog decisions with a public
+canary scenario when the CLI exposes the behavior. For internal observations,
+extend an existing Python test. Keep the shell checks until their replacements
+demonstrate the same effects.
 
 > This harness already earned its keep: it caught a `fleet-pulse.sh` bug where a `bot.conf` missing a `BOT_SERVICE` line aborted the **entire** fleet sweep under `set -euo pipefail` — invisible to every composer unit test, because composition was fine; only *running* the sweep exposed it.
 
@@ -459,10 +483,10 @@ Any change that affects **how a bot behaves at runtime** (claudlobby/_runtime_sc
 2. **Add config** — set the relevant field(s) in the canary's authored `fleet.yaml`.
 3. **Apply in an independent canary** — a separate installation with its own data root and native labels (distinct fleet/bot labels, host `unit_prefix`, Plane state and throwaway channels). Prepare it per [Getting started](getting-started.md) and apply the reviewed commit with `host update apply FULL_COMMIT` ([Managed Git delivery](fleet-update-lifecycle.md#managed-git-delivery)); inspect with `host update status`. Confirm config, skills and permissions in the published output; `config diff` covers published-output drift only. An update is a whole-installation operation, so never use a production root to simulate a single-bot canary.
 4. **Observe** — run it and watch the real behavior:
-   - For observability/trust-loop behaviors: `bash harness/validate-bot-change.sh` stands up a throwaway bot + tmux sessions and asserts the events fire end-to-end. Extend it when you add a new event/check.
+   - For observability/trust-loop behaviors: `validate-bot-change.sh` ([how to run it](#harnessvalidate-bot-changesh--the-observe-step-runnable)) stands up a throwaway bot + tmux sessions and asserts the events fire end-to-end. For new coverage, follow [the rule above](#harnessvalidate-bot-changesh--the-observe-step-runnable).
    - For other behavior: use the canary's stable CLI to drive the affected path, then inspect `event list --bot BOT` and the receiving session. Keep existing production no-restart holds in force.
 
-**Cite the observation in the PR body** ("ran `validate-bot-change.sh` → activity_stuck + overdue_dispatch fired; manager notified") — claimed evidence is not evidence.
+**Cite the observation in the PR body** ("ran `validate-bot-change.sh` → activity_stuck and bridge_down fired and the manager received the alert") — claimed evidence is not evidence.
 
 **When a change matches an externally produced shape** (a plugin's injection, a carrier's response, a tool's output), ground the canonical fixture in a **live capture** — a transcript or real response — never in reading the producer's source; and commit the capture's **shape, never its identifiers** (the repo is public). Four gauntlet rounds on the Telegram carrier (#1404/#1411) each found the same class: fixtures certifying a shape reality does not produce, the last one shipped and silently dropped the operator's first live message. This is also how latent bugs surface: the harness above caught a `fleet-pulse.sh` sweep-abort that every unit test missed.
 

@@ -8,6 +8,8 @@ created: 2026-09-13
 
 # Manager check-in — the idle-manager ignition loop
 
+> **Status, audited 2026-12-22: IN PROGRESS.** The check-in shipped ([#1558](https://github.com/Claudfather/Claudlobby/pull/1558), [#1565](https://github.com/Claudfather/Claudlobby/pull/1565), [#1569](https://github.com/Claudfather/Claudlobby/pull/1569), [#1572](https://github.com/Claudfather/Claudlobby/pull/1572)); its timer job is off by default. Not built: propose and intake ([#1559](https://github.com/Claudfather/Claudlobby/issues/1559)), the sprint action ([#1560](https://github.com/Claudfather/Claudlobby/issues/1560)), focus ([#1561](https://github.com/Claudfather/Claudlobby/issues/1561)) and the decisions card ([#1562](https://github.com/Claudfather/Claudlobby/issues/1562)).
+
 **Status:** DESIGN, 2026-09-13. Phase-5 step one, toward the full intake pipeline (§15).
 Approved in-session by the operator; awaiting spec review → implementation plan.
 Line references are to `origin/main` at `8ff1c8d`.

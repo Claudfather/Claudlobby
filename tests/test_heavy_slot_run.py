@@ -14,6 +14,7 @@ import errno
 import fcntl
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -40,7 +41,8 @@ touch "$STUB_DIR/ran.$$"
 if [ -n "${STUB_LOG:-}" ]; then echo "${STUB_WHO:-?} start" >> "$STUB_LOG"; fi
 if [ -n "${STUB_SLEEP:-}" ]; then sleep "$STUB_SLEEP"; fi
 if [ -n "${STUB_WAIT:-}" ]; then
-  while [ ! -e "$STUB_WAIT" ]; do sleep 0.05; done
+  # Nobody waits for a job whose wrapper was killed: it also ends without its folder, or after two minutes.
+  while [ ! -e "$STUB_WAIT" ] && [ -d "$STUB_DIR" ] && [ "$SECONDS" -lt 120 ]; do sleep 0.05; done
 fi
 exit "${STUB_RC:-0}"
 """
@@ -132,7 +134,7 @@ def _ran(where: Path) -> list[Path]:
 def _record(se, slot: int = 0) -> dict:
     """The slot's record, read as the module's own _read reads it (#2125): an
     empty or half-written file is no record yet. _acquire creates the file
-    empty and _write truncates it before writing, so a poll can land between."""
+    empty before its first record is written, so a poll can land between."""
     try:
         rec = json.loads((se.state / f"slot-{slot}.lock").read_text() or "{}")
     except ValueError:
@@ -157,9 +159,10 @@ def _hold(se, **extra) -> subprocess.Popen:
 
 
 def _release(se, p: subprocess.Popen) -> int:
-    """Let the held stub job end: its wrapper's exit code."""
+    """Let the held stub job end: its wrapper's exit code. The wrapper waits for
+    its end row first, and through the real door that takes as long as the door."""
     (se.tmp / "release").touch()
-    return p.wait(15)
+    return p.wait(60)
 
 
 def _age(se, seconds: float, bots=(), release: bool = False) -> None:
@@ -202,6 +205,22 @@ class TestTheSlot:
         assert _record(se)["exit"] == 2
         assert _run(se, "ls").returncode == EX_REFUSED
         assert EX_REFUSED != 2
+
+    def test_a_type_check_takes_the_slot_when_asked(self, se):
+        # #2043: the hook sends none. Asked for, one runs as every plain run does.
+        (se.tmp / "bin" / "tsc").write_text(STUB)
+        (se.tmp / "bin" / "tsc").chmod(0o755)
+        first, second = se.tmp / "first", se.tmp / "second"
+        first.mkdir()
+        second.mkdir()
+        assert _run(se, "tsc", "--noEmit", "src/a.ts", STUB_RC=2, STUB_DIR=first).returncode == 2
+        assert len(_ran(first)) == 1
+        rec = _record(se)
+        assert (rec["state"], rec["exit"], rec["shape"]) == ("released", 2, "tsc --noEmit")
+        p = _hold(se)
+        r = _run(se, "tsc", "--noEmit", BOT_ID="beta", STUB_DIR=second)
+        assert r.returncode == 75 and _ran(second) == []
+        assert _release(se, p) == 0
 
     def test_a_second_job_is_refused_naming_the_holder(self, se):
         p = _hold(se)
@@ -342,7 +361,7 @@ class TestTheSlot:
 
     def test_the_wrapper_runs_only_heavy_jobs(self, se):
         r = _run(se, "ls")
-        assert r.returncode == EX_REFUSED and "not a heavy job" in r.stderr
+        assert r.returncode == EX_REFUSED and "`ls` is not on the slot's list of heavy jobs" in r.stderr
         assert r.stderr.startswith("heavy-slot: NOT RUN: ")
         (refused,) = [e for e in _events(se) if e["type"] == "heavy_slot_refused"]
         assert refused["data"]["where"] == "family" and refused["data"]["shape"] == "ls"
@@ -371,8 +390,8 @@ class TestTheSlot:
 
 class TestTheRecord:
     def test_a_poll_between_the_lock_and_its_record_reads_no_record_yet(self, se):
-        """_acquire creates the lock file empty and _write truncates it before
-        writing, so a poll can read it in between (#2125). CI hit that once, in
+        """_acquire creates the lock file empty before its first record is written,
+        so a poll can read it in between (#2125). CI hit an empty record once, in
         the held-slot poll (run 37104705081: JSONDecodeError). The tests read it
         as the module's own _read does, as no record yet, and poll on."""
         lock = se.state / "slot-0.lock"
@@ -764,6 +783,65 @@ class TestOnThePlane:
         (dropped,) = [r["data"] for r in rows if r["type"] == "heavy_slot_ticket_dropped"]
         assert (dropped["ticket"]["n"], dropped["ticket"]["idle_s"]) == (refused["gamma"]["n"], 180)
 
+    # A run as a caller sees it that ends, right after the wrapper, every process
+    # the run left. The plane's door is a stand-in: shell text that takes the place
+    # of emit_fleet_event in a lib-common beside a copy of the wrapper.
+    DOOR = 'sleep 0.5; echo "$1" >> "$STUB_DIR/door"'
+    STARTED = ('for _ in $(seq 200); do grep -qs acquired "$STUB_DIR/door" && break; '
+               'sleep 0.05; done\n')  # the job goes on once its start row is in
+
+    @staticmethod
+    def _run_and_end_leftovers(se, door: str, job: str, wait_s: int = 20) -> tuple:
+        """The exit status, how long the wrapper stayed after the release, and the
+        rows that reached the door."""
+        rt, reached = se.tmp / "rt", se.tmp / "door"
+        rt.mkdir()
+        bound, text = "\nEMIT_WAIT_S = 20 ", WRAPPER.read_text()
+        assert text.count(bound) == 1
+        (rt / "heavy-slot.py").write_text(text.replace(bound, f"\nEMIT_WAIT_S = {wait_s} "))
+        (rt / "heavy-slot.py").chmod(0o755)
+        (rt / "lib-common.sh").write_text(f"emit_fleet_event() {{ {door}; }}\n")
+        _stub(se, job)
+        env = {k: v for k, v in se.env.items()
+               if k not in ("HEAVY_SLOT_EVENTS_FILE", "PLANE_EMIT_DISABLED")}
+        p = subprocess.Popen([str(rt / "heavy-slot.py"), "run", "--", "pytest"], env=env,
+                             start_new_session=True, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+        try:
+            status = p.wait(timeout=60)
+            ended = time.time()
+        finally:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except OSError:  # nothing was left
+                pass
+        rows = reached.read_text().split() if reached.exists() else []
+        return status, ended - _record(se)["released_epoch"], rows
+
+    def test_a_run_sends_its_end_row_before_its_caller_ends_the_leftovers(self, se):
+        """The start row shows the door works; on a detached send it comes alone."""
+        status, _, rows = self._run_and_end_leftovers(se, self.DOOR, self.STARTED + "exit 7")
+        assert (status, rows) == (7, ["heavy_slot_acquired", "heavy_slot_released"])
+
+    def test_a_stopped_run_sends_both_rows_before_its_caller_ends_the_leftovers(self, se):
+        _arm(se)
+        low = ('printf "MemTotal: 16384000 kB\\nMemAvailable: 1024000 kB\\n" '
+               '> "$HEAVY_SLOT_PROC/meminfo"\nexec sleep 60\n')
+        status, _, rows = self._run_and_end_leftovers(se, self.DOOR, self.STARTED + low)
+        assert (status, rows) == (79, ["heavy_slot_acquired", "heavy_slot_stopped",
+                                       "heavy_slot_released"])
+
+    @pytest.mark.parametrize("door, job, status, least", [
+        ("exit 9", "exit 7", 7, 0),
+        ("sleep 600", "exit 7", 7, 1),
+        ("sleep 600", "kill -TERM $$", -signal.SIGTERM, 1),
+    ], ids=["fails", "hangs", "hangs-after-a-signal"])
+    def test_the_jobs_exit_status_outlives_a_door_that_fails_or_hangs(self, se, door, job,
+                                                                      status, least):
+        """A hung door is waited for, up to the bound (a second here), and no longer."""
+        got, stayed, rows = self._run_and_end_leftovers(se, door, job, wait_s=1)
+        assert (got, rows) == (status, []) and least <= stayed < 30, stayed
+
 
 # --- the stop line (#2221) ----------------------------------------------------------
 
@@ -1001,6 +1079,136 @@ class TestTheStopLine:
         assert "error" in json.loads(_status(se, "--json").stdout)["run_lines"]
 
 
+# --- the time limit (#2043) --------------------------------------------------------
+
+
+class TestTheTimeLimit:
+    """A plain run still running max_minutes after its own start is stopped."""
+
+    def test_a_run_over_its_limit_is_stopped_and_says_why(self, se):
+        _arm(se, max_minutes=0.02)
+        r = _run(se, "pytest", STUB_WAIT=se.tmp / "never")
+        assert r.returncode == 79, r.stderr
+        assert (se.tmp / "term").exists()
+        reading = "still running after 0.02 min"
+        rec = _record(se)
+        assert (rec["state"], rec["exit"], rec["ended"], rec["stop"]) == (
+            "released", 79, "stopped", {"line": "max_minutes", "reading": reading})
+        assert rec["duration_s"] >= 1.2
+        events = _events(se)
+        assert [e["type"] for e in events] == [
+            "heavy_slot_acquired", "heavy_slot_stopped", "heavy_slot_released"]
+        assert (events[1]["data"]["line"], events[1]["data"]["reading"]) == ("max_minutes", reading)
+        assert events[2]["data"]["stop"] == rec["stop"]
+        said = r.stderr.splitlines()[-1]
+        assert said.startswith("heavy-slot: run STOPPED after "), said
+        assert f"(max_minutes): {reading}. SIGTERM went to its process group" in said, said
+        assert said.endswith("Something in it may hang: find it before you start this again. "
+                             "Exit 79 (#2221)."), said
+        _arm(se)
+        assert _run(se, "pytest").returncode == 0  # the slot is free
+
+    def test_the_wait_in_the_queue_does_not_count(self, se):
+        p = _hold(se)
+        assert _run(se, "pytest", BOT_ID="beta").returncode == 75
+        _age(se, 100, bots=("beta",))  # it asked 100 s ago
+        assert _release(se, p) == 0
+        _arm(se, max_minutes=0.5)
+        r = _run(se, "pytest", BOT_ID="beta", STUB_SLEEP=0.5)
+        assert r.returncode == 0, r.stderr
+        assert _record(se)["waited_s"] >= 100 and _record(se)["ended"] == "done"
+
+    def test_the_limit_holds_where_free_memory_cannot_be_read(self, se):
+        _arm(se, max_minutes=0.01)
+        (se.tmp / "proc" / "meminfo").unlink()
+        bad = se.tmp / "bad-vm-stat"
+        bad.write_text("#!/bin/sh\nexit 1\n")
+        bad.chmod(0o755)
+        r = _run(se, "pytest", HEAVY_SLOT_VM_STAT=bad, STUB_WAIT=se.tmp / "never")
+        assert r.returncode == 79, r.stderr
+        rec = _record(se)
+        assert rec["stop"]["line"] == "max_minutes" and rec["peak"]["readings"] == 0
+
+    def test_the_off_line_turns_the_limit_off_too(self, se):
+        _arm(se, "stop = off\nmax_minutes = 0.001\npoll_s = 0.1\n")
+        r = _run(se, "pytest", STUB_RC=3, STUB_SLEEP=0.6)
+        assert r.returncode == 3, r.stderr
+        assert "and so is the time limit" in r.stderr
+        assert _record(se)["ended"] == "done"
+        assert "or the run hangs" in _status(se).stdout
+        # the control: the same limit and job without the off line
+        _arm(se, "max_minutes = 0.001\npoll_s = 0.1\n")
+        assert _run(se, "pytest", STUB_RC=3, STUB_SLEEP=5).returncode == 79
+
+    @pytest.mark.parametrize("value", [
+        "0", "-1", "nan", "inf", "off", "two hours", "1440.5", "9000"])
+    def test_a_value_that_is_no_limit_is_refused(self, hs, tmp_path, value):
+        why = _refusal(hs, tmp_path, f"max_minutes = {value}\n")
+        assert why.endswith("max_minutes needs a positive number of at most 1440"), why
+
+    def test_a_tiny_limit_and_a_whole_day_are_taken(self, hs, tmp_path):
+        for value in (0.001, 1440):
+            (tmp_path / "run-lines").write_text(f"max_minutes = {value}\n")
+            assert hs.run_lines(tmp_path)[0]["max_minutes"] == value
+        # a render's own limit is not bound by the day
+        (tmp_path / "render-lines").write_text("max_minutes = 9000\n")
+        assert hs.render_lines(tmp_path)[0]["max_minutes"] == 9000
+
+    @staticmethod
+    def _told(hs, second: int, **record) -> tuple:
+        """What a refusal and `status` say of a run started at 14:03 and `second`, 47
+        minutes later."""
+        start = time.mktime((2026, 1, 5, 14, 3, second, 0, 0, -1))
+        rec = {"state": "held", "fleet": "testfleet", "bot": "alpha", "tool": "pytest",
+               "shape": "pytest -q", "pid": 7, "started_epoch": int(start), **record}
+        now = start + 47 * 60
+        return hs._holding(rec, now), hs._status_line(0, True, rec, "this-boot", now)
+
+    @pytest.mark.parametrize("second, limit, end", [
+        (0, 150, "16:34"),  # 16:33:00, and up to 21 s to end it: said to the full minute
+        (39, 150, "16:34"),
+        (40, 150, "16:35"),
+        (0, 1440, "14:04"),
+    ])
+    def test_those_who_wait_read_when_it_is_stopped_at_the_latest(self, hs, second, limit, end):
+        refusal, status = self._told(hs, second, lines={**hs.RUN_LINES, "max_minutes": limit})
+        assert refusal == ("testfleet/alpha running pytest since 14:03 (47 min), "
+                           f"stopped at {end} at the latest")
+        assert status == ("slot 0: HELD by testfleet/alpha since 14:03 (47 min, pid 7), "
+                          f"stopped at {end} at the latest — pytest -q")
+
+    @pytest.mark.parametrize("kind", ["older", "off", "no lines", "render", "odd", "text"])
+    def test_a_run_without_a_limit_has_no_end_time(self, hs, kind):
+        lines = dict(hs.RUN_LINES)
+        record = {"lines": lines}
+        if kind == "older":  # started by a version that knew no limit for a plain run
+            del lines["max_minutes"]
+        elif kind == "off":
+            lines["stop"] = "off"
+        elif kind == "no lines":
+            record = {}
+        elif kind == "render":  # it keeps its words
+            record = {"lines": dict(hs.RENDER_LINES), "profile": "render", "unit": "a-scope"}
+        else:
+            lines["max_minutes"] = 1e300 if kind == "odd" else "soon"
+        refusal, status = self._told(hs, 0, **record)
+        assert refusal == "testfleet/alpha running pytest since 14:03 (47 min)"
+        assert status == ("slot 0: HELD by testfleet/alpha since 14:03 (47 min, pid 7) — pytest -q"
+                          + (" (render, scope a-scope)" if kind == "render" else ""))
+
+    def test_a_refusal_and_status_name_the_end_of_the_run_under_way(self, se):
+        p = _hold(se)
+        r = _run(se, "pytest", BOT_ID="beta")
+        assert r.returncode == 75
+        end = re.search(r" min\), stopped at (\d\d:\d\d) at the latest\. Heavy jobs run", r.stderr)
+        assert end, r.stderr
+        out = _status(se).stdout
+        assert f"), stopped at {end[1]} at the latest — pytest -q" in out, out
+        assert "or once it has run 150 min" in out, out
+        assert _release(se, p) == 0
+        assert "at the latest" not in _status(se).stdout
+
+
 # --- the host's bounds and its one off (#2790) -----------------------------------
 
 
@@ -1017,7 +1225,8 @@ class TestTheHostsBounds:
     def test_the_fallback_is_this_hosts_numbers_inside_its_own_bounds(self, hs):
         assert hs.RUN_LINES == {
             "stop_mib": 3800, "debounce_reads": 2, "poll_s": 2, "grace_s": 10,
-            "stop_mib_floor": 3000, "notice_within_s": 6, "stopped_within_s": 21, "stop": "on"}
+            "max_minutes": 150, "stop_mib_floor": 3000, "notice_within_s": 6,
+            "stopped_within_s": 21, "stop": "on"}
         render = hs.RENDER_LINES
         assert (render["stop_mib"], render["poll_s"], render["stop_mib_floor"],
                 render["notice_within_s"]) == (3800, 2, 3000, 6)
@@ -1105,6 +1314,7 @@ class TestTheHostsBounds:
         r = _run(se, "pytest", STUB_RC=3, STUB_SLEEP=5)
         assert r.returncode == 79, r.stderr
         assert "memory stop is OFF" not in r.stderr
+        assert "may hang" not in r.stderr  # said of a time limit only
         acquired = [e for e in _events(se) if e["type"] == "heavy_slot_acquired"]
         assert len(acquired) == 2 and "stop" not in acquired[1]["data"]
 

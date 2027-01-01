@@ -49,7 +49,24 @@ def _url(value):
     except ValueError as exc:
         raise ReportPayloadError("invalid URL") from exc
     if not parsed.scheme or not (parsed.netloc or parsed.path) or any(c.isspace() or ord(c) < 32 for c in value):
-        raise ReportPayloadError("evidence must use absolute URLs without whitespace")
+        raise ReportPayloadError("evidence must use absolute URLs without whitespace (for a file: file:///PATH)")
+
+
+def one_pull_request(values):
+    """A report names one pull request: a second --pr would take the place of the first, and nothing would say so."""
+    if values and len(values) > 1:
+        raise ReportPayloadError("a report names one pull request; give --pr once, and each other one a report of its own")
+    return values[0] if values else None
+
+
+def refuse_bot_folder_artifacts(report):
+    """No reader of a report can open another bot's own folder. Asked before a report is first recorded: a recorded
+    one is still read, and still repeated under its request ID."""
+    for value in report.artifacts:
+        url = urlsplit(value)
+        if url.scheme == "file" and "/runtime/bots/" in url.path:
+            raise ReportPayloadError("no reader can open a file in a bot's own folder; put it in the team's shared/ "
+                                     "folder and give its file:/// URL, or give a pull request or issue URL")
 
 
 @dataclass(frozen=True)
@@ -167,7 +184,8 @@ def _id(value, kind):
 
 def encode_report_facts(report: ReportPayload, *, fleet: str, sender: str, recipient: str,
                         msg_id: str, event_ids: tuple[str, str], occurred_at: str,
-                        link: ReportLink | None = None) -> tuple[dict, dict]:
+                        link: ReportLink | None = None,
+                        session_uid: str | None = None) -> tuple[dict, dict]:
     """Return communication + exact linked transition OR unlinked status marker.
 
     All IDs/timestamps/parties are supplied and frozen by the operation owner.
@@ -188,6 +206,8 @@ def encode_report_facts(report: ReportPayload, *, fleet: str, sender: str, recip
         raise ReportPayloadError("report timestamp requires an offset") from exc
     comm = {"msg_id": msg_id, "sender": sender, "recipient": recipient,
             "message_class": "report", "body": report.to_body()}
+    if session_uid is not None:
+        comm["sender_session_uid"] = session_uid
     provenance = {"pr_url": report.pr_url, "pr_role": report.pr_role} if report.pr_url else {}
     if link is not None:
         _id(link.task_id, "work_item")
@@ -197,6 +217,8 @@ def encode_report_facts(report: ReportPayload, *, fleet: str, sender: str, recip
         comm.update(work_item_id=link.task_id, assignment_id=link.assignment_id)
         detail = {"work_item_id": link.task_id, "assignment_id": link.assignment_id,
                   "event": link.transition, "actor": sender, "link_source": "named", **provenance}
+        if session_uid is not None:
+            detail["session_uid"] = session_uid
         for field in ("summary", "reason"):
             if getattr(report, field) is not None:
                 detail[field] = getattr(report, field)

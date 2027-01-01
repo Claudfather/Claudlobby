@@ -1,0 +1,3 @@
+### Added — signing in to Claude over the setup run itself
+
+A computer's link run can now do the whole Claude sign-in on its own line: one yes, Claude's link, the code, and `claude_linked`. No session is needed. The website asks for it with `link_claude: "signin"`, or `"signin_replace"` for a new sign-in in place of the saved one, and doesn't send either word yet; without them the run is what it was. The card names the owner, the workspace and the website user, and the yes counts for them only. Whoever may sign in to the computer as its bots' account can link Claude there; the computer doesn't check which person is on the line. An update ends a sign-in that has no code yet, and lets one that has its code finish first, for two minutes at most.

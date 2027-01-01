@@ -45,6 +45,13 @@ setup_log_dir "$LOG"
 TS=$(ts_iso)
 FLEET="${CLAUDLOBBY_FLEET:-${FLEET_NAME:-}}"
 
+# Each start of the computer goes on record once, with how the boot before it
+# ended (`claudlobby host boots` reads it). It records only, and a failure of
+# it is only logged. It runs as the check ends, however it ends: its reads can
+# take a while, and an alert does not wait for them. This trap replaces the
+# shared library's own, so it calls that one's cleanup.
+trap 'claudlobby_cli --root "$CLAUDLOBBY_ROOT" _host-boot-tick >>"$LOG" 2>&1 </dev/null || true; _lc_cleanup' EXIT
+
 # --- Probe 1: under-voltage / throttling (Raspberry Pi vcgencmd) --------------
 # get_throttled returns throttled=0xN. Bit 0 under-voltage NOW, 1 arm-freq-cap
 # NOW, 2 throttled NOW, 3 soft-temp-limit NOW; bits 16-19 are the same four as
@@ -52,7 +59,7 @@ FLEET="${CLAUDLOBBY_FLEET:-${FLEET_NAME:-}}"
 undervoltage_report() {
     command -v vcgencmd >/dev/null 2>&1 || return 0
     local raw hex n parts mask label c
-    raw=$(vcgencmd get_throttled 2>/dev/null) || return 0
+    raw=$(trap - ERR; vcgencmd get_throttled 2>/dev/null) || return 0
     hex=${raw#*=}
     if [ -z "$hex" ]; then return 0; fi
     # Only decode a well-formed hex value, ANCHORED end-to-end. An unanchored
@@ -77,20 +84,32 @@ undervoltage_report() {
 }
 
 # --- Probe 2: storage stall / I/O errors (kernel log) -------------------------
-# The SD/MMC-hang, kernel hung-task and ext4 I/O-error signatures that precede a
-# storage-induced freeze. Generalizes to any Linux host with a journal; macOS
-# has no journalctl -> skip.
+# The SD/MMC-hang, kernel hung-task and disk or file-system error signatures that
+# precede a storage-induced freeze. Generalizes to any Linux host with a journal;
+# macOS has no journalctl -> skip.
+#
+# STORAGE_LINES says which of the kernel's lines count, ORDINARY_LINES which of
+# those do not: what an SDIO chip (Wi-Fi, Bluetooth) says under its own name, a
+# card without a time limit of its own, and options that only name an error.
+# claudlobby/host_boot_record.py has the same three expressions for its record of
+# each start, so change both: tests/test_host_boot_record.py holds them equal.
+# An ext4 file system tells of its old errors again until it is repaired. That
+# counts here, and is the one thing that does not count there.
+HUNG_LINES='blocked( in I/O wait)? for more than [0-9]+ seconds'
+STORAGE_LINES='__mmc_claim_host|mmc_rescan|mmc(blk)?[0-9].*(error|timeout|reset)|stuck in programming state|EXT4-fs error|(I/O|critical medium) error|(EXT4|FAT)-fs \([^)]*\): .*error|BTRFS(: error| error| critical)|BTRFS warning .*(csum failed|checksum verify failed)'
+ORDINARY_LINES='mmc[0-9]+:[0-9a-f]+:[0-9]+: |initialising SDIO card|unspecified timeout for CMD6|mounted.*Opts: |Kernel command line'
 storage_report() {
     command -v journalctl >/dev/null 2>&1 || return 0
     local since_args hits cnt rep
     since_args=(-k --no-pager)
     if [ -n "$SINCE" ]; then since_args+=(--since "$SINCE"); else since_args+=(-b 0); fi
-    hits=$(journalctl "${since_args[@]}" 2>/dev/null \
-        | grep -iE 'blocked for more than [0-9]+ seconds|__mmc_claim_host|mmc_rescan|mmc(blk)?[0-9].*(error|timeout|reset)|stuck in programming state|EXT4-fs error|I/O error' \
+    hits=$(trap - ERR; journalctl "${since_args[@]}" 2>/dev/null \
+        | grep -iE "$HUNG_LINES|$STORAGE_LINES" | grep -viE "$ORDINARY_LINES" \
         | tail -8) || true
     if [ -z "$hits" ]; then return 0; fi
     cnt=$(printf '%s\n' "$hits" | grep -c . || true)
-    rep=$(printf '%s\n' "$hits" | tail -1 | sed -E 's/.* kernel: //')
+    # The alert leaves out the path that some lines end with.
+    rep=$(printf '%s\n' "$hits" | tail -1 | sed -E 's/ \(path: .*//; s/.* kernel: //')
     printf 'storage(%s hits): %s' "$cnt" "$rep"
 }
 
@@ -104,17 +123,17 @@ join_finding() {  # $1=power  $2=storage
     printf '%s' "$out"
 }
 
-# Stable signature for a storage finding: preserve mmc device identity (mmc0,
-# mmcblk1, ...) so two DISTINCT devices never collide to one fingerprint, THEN
-# collapse the remaining volatile digit runs (kworker thread, PID, sector, error
-# code, elapsed seconds, hit count) so one device's ongoing incident still
-# de-dups to a single alert. Identity preservation is mmc-scoped by design -- the
-# dominant device class on this SD/MMC fleet; if storage_report widens its device
-# vocabulary (sd*, nvme*), widen this token pattern too or those classes collapse.
+# Stable signature for a storage finding: preserve the identity of mmc and NVMe
+# devices (mmc0, mmcblk1, nvme0, ...) so two DISTINCT devices never collide to one
+# fingerprint, THEN collapse the remaining volatile numbers, hex ones as a whole
+# (kworker thread, PID, sector, checksum, error code, elapsed seconds, hit count)
+# so one device's ongoing incident still de-dups to a single alert. An sd* disk
+# keeps its letter. If storage_report widens its device vocabulary to another
+# class that is told apart by a number, widen this token pattern too.
 storage_signature() {  # $1=storage finding text
     local devs
-    devs=$(printf '%s' "$1" | grep -oE 'mmc(blk)?[0-9]+' | sort -u | tr '\n' ',' || true)
-    printf '%s%s' "$devs" "$(printf '%s' "$1" | sed -E 's/[0-9]+/#/g')"
+    devs=$(printf '%s' "$1" | grep -oE '(mmc(blk)?|nvme)[0-9]+' | sort -u | tr '\n' ',' || true)
+    printf '%s%s' "$devs" "$(printf '%s' "$1" | sed -E 's/0x[0-9a-f]+/#/g; s/[0-9]+/#/g')"
 }
 
 POWER=$(undervoltage_report || true)
@@ -135,7 +154,7 @@ fi
 # changes when the condition genuinely worsens OR the host reboots.
 #   - power: the decoded hex+labels are already stable and meaningful -- kept
 #     exact, so a worsened throttle state has a different fingerprint and re-alerts.
-#   - storage: preserve mmc device identity, then collapse the volatile digit runs
+#   - storage: preserve the device's identity, then collapse the volatile numbers
 #     (see storage_signature) so one device's ongoing stall fingerprints identically
 #     while a DIFFERENT device failing still produces a fresh fingerprint and re-alerts.
 #   - boot id: folded in so a recurrence after a reboot always re-alerts even when

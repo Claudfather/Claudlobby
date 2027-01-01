@@ -14,10 +14,11 @@ from pathlib import Path
 import plistlib
 import re
 import shlex
+from typing import Literal
 
-from .config_plan import PlanError
+from .config_plan import PlanError, RenderedConfiguration
 from .activation_state import ActivationError
-from .supervision_inventory import UnitDeclaration, is_unit_template
+from .supervision_inventory import AbsentSource, UnitDeclaration, is_unit_template
 from .runtime_admission import unit_systemd_command, unit_systemd_environment
 
 
@@ -194,14 +195,20 @@ def validate_git_units(units: list[dict], installation) -> None:
               "enroll", "admission", "service", "platform", "sha256", "mode"}
     if not isinstance(units, list):
         raise PlanError("effective configuration native units are invalid")
-    seen = set()
+    expected = {"CLAUDLOBBY_ROOT": str(installation.data_root),
+                "CLAUDLOBBY_INSTALLATION": str(installation.directory),
+                "CLAUDLOBBY_CLI": str(installation.cli), "CLAUDLOBBY_NATIVE_DIR": str(installation.native),
+                "CLAUDLOBBY_LIBRARY_DIR": str(installation.source / "library")}
+    by_source = {}
     for item in units:
         if not isinstance(item, dict) or set(item) != fields:
             raise PlanError("effective configuration native unit fields are invalid")
         source, directory, env = item["source"], item["working_directory"], item["environment"]
-        if (not isinstance(source, str) or not Path(source).is_absolute() or ".." in Path(source).parts
-                or source in seen or not isinstance(directory, str) or not Path(directory).is_absolute()
-                or ".." in Path(directory).parts or item["platform"] not in {"Linux", "Darwin"}
+        path = Path(source) if isinstance(source, str) else None
+        working = Path(directory) if isinstance(directory, str) else None
+        if (path is None or not path.is_absolute() or ".." in path.parts
+                or source in by_source or working is None or not working.is_absolute()
+                or ".." in working.parts or item["platform"] not in {"Linux", "Darwin"}
                 or item["scope"] not in {"host", "fleet", "bot"}
                 or item["phase"] not in {"bots", "ingest", "producers"}
                 or (item["scope"] == "bot") != (item["phase"] == "bots")
@@ -211,11 +218,7 @@ def validate_git_units(units: list[dict], installation) -> None:
                 or not isinstance(env, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in env.items())
                 or any(key in env for key in ("CLAUDLOBBY_RELEASE_ID", "CLAUDLOBBY_ARTIFACT_ID"))):
             raise PlanError("effective configuration native unit identity is invalid")
-        seen.add(source)
-        expected = {"CLAUDLOBBY_ROOT": str(installation.data_root),
-                    "CLAUDLOBBY_INSTALLATION": str(installation.directory),
-                    "CLAUDLOBBY_CLI": str(installation.cli), "CLAUDLOBBY_NATIVE_DIR": str(installation.native),
-                    "CLAUDLOBBY_LIBRARY_DIR": str(installation.source / "library")}
+        by_source[source] = item
         if any(env.get(key) != value for key, value in expected.items()):
             raise PlanError("effective native unit belongs to another installation")
         if ((item["scope"] in {"fleet", "bot"} and not isinstance(item["fleet"], str))
@@ -224,14 +227,14 @@ def validate_git_units(units: list[dict], installation) -> None:
             raise PlanError("effective native unit fleet/bot binding is invalid")
         suffix = ".plist" if item["platform"] == "Darwin" else ".service"
         admission = item["admission"]
-        if Path(source).suffix == ".timer":
-            if item["platform"] != "Linux" or admission is not None or item["service"] != Path(source).stem + ".service":
+        if path.suffix == ".timer":
+            if item["platform"] != "Linux" or admission is not None or item["service"] != path.stem + ".service":
                 raise PlanError("effective timer has an invalid service binding")
-        elif is_unit_template(Path(source).name):
+        elif is_unit_template(path.name):
             if item["platform"] != "Linux" or admission is not None or item["service"] is not None:
                 raise PlanError("effective native template is invalid")
         else:
-            if (Path(source).suffix != suffix or item["service"] is not None
+            if (path.suffix != suffix or item["service"] is not None
                     or not isinstance(admission, dict)
                     or set(admission) != {"kind", "unit", "mode", "argv", "command"}
                     or admission["kind"] != "git-native-v1"):
@@ -241,13 +244,13 @@ def validate_git_units(units: list[dict], installation) -> None:
             except ValueError as exc:
                 raise PlanError("effective native unit has an invalid Git entry") from exc
             if (parsed.argv[0] != str(installation.cli) or parsed.root != installation.data_root
-                    or parsed.unit != Path(source).stem or parsed.phase != item["phase"]
+                    or parsed.unit != path.stem or parsed.phase != item["phase"]
                     or parsed.unit != admission["unit"] or parsed.mode != admission["mode"]
                     or list(parsed.command) != admission["command"]):
                 raise PlanError("effective native command differs from its Git entry")
     for timer in (item for item in units if item["service"] is not None):
-        matches = [item for item in units if item["source"] == str(Path(timer["source"]).with_name(timer["service"]))]
-        if (len(matches) != 1 or any(timer[key] != matches[0][key] for key in
+        service = by_source.get(str(Path(timer["source"]).with_name(timer["service"])))
+        if (service is None or any(timer[key] != service[key] for key in
                 ("scope", "phase", "fleet", "bot", "working_directory", "environment", "enroll"))):
             raise PlanError("effective timer has no matching native service")
 
@@ -268,9 +271,23 @@ class UnitDriftError(PlanError):
             if "candidate" in row:
                 clause += f"; the candidate {row['candidate']} it"
             named.append(f"{row['path']} ({clause})")
-        subject = ("current generated unit differs from its committed configuration" if len(self.rows) == 1
-                   else f"{len(self.rows)} current generated units differ from their committed configuration")
+        subject = ("a service file is not as it was published" if len(self.rows) == 1
+                   else f"{len(self.rows)} service files are not as they were published")
         super().__init__(f"{subject}: {', '.join(named)}")
+
+    @property
+    def way_out(self) -> str:
+        """What puts these files right, for whoever is refused."""
+        states = {row["state"] for row in self.rows}
+        steps = []
+        if _NO_FOLDER in states:
+            steps.append("bring a missing bot folder back from a backup")
+        if states - {"missing", _NO_FOLDER}:
+            steps.append("move your version of a changed file away")
+        if states != {_NO_FOLDER}:
+            steps.append("run claudlobby config apply: it puts a missing file back as it was published")
+        said = ", then ".join(steps)
+        return said[0].upper() + said[1:]
 
     def against(self, candidate: dict, platform: str) -> UnitDriftError:
         """The same rows, each saying whether `candidate` keeps that unit or drops it."""
@@ -279,25 +296,33 @@ class UnitDriftError(PlanError):
                               for row in self.rows)
 
 
+#: A bot's service file is gone with its whole folder. What the bot kept there no update can write again.
+_NO_FOLDER = "missing with the bot's folder"
+
+
 def _unit_drift(source: Path, item: dict) -> str | None:
     """How a generated unit differs from its committed row, or None when it matches."""
     if source.is_symlink():
         return "changed: a symbolic link"
-    if not source.is_file():
-        return "changed: not a regular file" if source.exists() else "missing"
     if source.parent.resolve() != source.parent:
         return "changed: its directory is redirected"
+    if not source.is_file():
+        return ("changed: not a regular file" if source.exists()
+                else _NO_FOLDER if item["scope"] == "bot" and not source.parent.exists() else "missing")
     changed = [name for name, differs in (
         ("bytes", hashlib.sha256(source.read_bytes()).hexdigest() != item["sha256"]),
         ("mode", source.stat().st_mode & 0o777 != item["mode"])) if differs]
     return "changed: other " + " and ".join(changed) if changed else None
 
 
-def current_git_declarations(snapshot: dict, platform: str) -> tuple[UnitDeclaration, ...]:
+def current_git_declarations(snapshot: dict, platform: str,
+                             absent: dict[str, AbsentSource] | None = None) -> tuple[UnitDeclaration, ...]:
     """Inventory declarations from committed metadata and exact generated bytes.
 
     Every unit is read before a refusal, so the refusal names each one that
-    differs, not the first alone (#2945).
+    differs, not the first alone (#2945). ``absent`` is for `config apply`, which
+    writes a missing file again: such a file is put in there by its path, with what
+    the publication recorded of it, and does not refuse. A changed one still does.
     """
     from .installation import Installation
     if platform not in {"Linux", "Darwin"}:
@@ -310,7 +335,9 @@ def current_git_declarations(snapshot: dict, platform: str) -> tuple[UnitDeclara
             continue
         source = Path(item["source"])
         state = _unit_drift(source, item)
-        if state is not None:
+        if state == "missing" and absent is not None:
+            absent[str(source)] = AbsentSource(item["sha256"], item["mode"])
+        elif state is not None:
             drifted.append({"path": str(source), "state": state})
             continue
         result.append(unit_declaration(item))
@@ -351,3 +378,124 @@ def staged_git_declarations(snapshot, rendered, platform):
         content = rendered.blob(item["sha256"])
         result.append((unit_declaration(item), item, content))
     return tuple(result)
+
+
+def _compare_staged_git_units(current: dict, rendered: RenderedConfiguration, platform: str, *,
+                              installation, current_fingerprint: str,
+                              render_fingerprint: str) -> Literal["same", "changed", "unknown"]:
+    """Compare only native declarations for #3444. This grants no update authority.
+
+    The caller supplies independently pinned generations. Validated contexts
+    establish the owners and paths only. All compared values come from the
+    original rows, including dormant jobs and inherited settings.
+    """
+    import yaml
+    from .active_config import _validate_snapshot, snapshot_from_plan
+    from .composer import LEAF_MANAGER_GATED_JOBS, _timers_manifest_text, job_failed_template
+    try:
+        if current["fingerprint"] != current_fingerprint or rendered.fingerprint != render_fingerprint:
+            return "unknown"
+        candidate = snapshot_from_plan(rendered, installation, rendered.revision)
+        staged = staged_git_declarations(candidate, rendered, platform)
+        before = {row["source"]: row for row in current["units"] if row["platform"] == platform}
+        after = {row["source"]: row for _, row, _ in staged}
+
+        # Snapshot validation binds each row to an output. Check the converse
+        # for direct bot files and timer trees, excluding skill and tool assets.
+        suffixes = (".plist",) if platform == "Darwin" else (".service", ".timer")
+        shared = ("scope", "phase", "fleet", "bot", "working_directory", "enroll", "admission")
+        host_timers = str(installation.data_root / "runtime/_host/timers")
+        fleet_manifests = {"DORMANT", "BRIEFING_EXPECTED"}
+        for snapshot, rows in ((current, before), (candidate, after)):
+            # Validation binds each present bot row to its exact native file.
+            # Require a row for every bot declared by this side's own roster.
+            contexts = _validate_snapshot(snapshot, installation)
+            bots = {(fleet, bot) for fleet, ctx in contexts.items() for bot in ctx.fleet.bots}
+            if bots != {(row["fleet"], row["bot"]) for row in rows.values() if row["scope"] == "bot"}:
+                return "unknown"
+            # Every Git entry has a service and plist. Linux also needs one
+            # timer per scheduled job and one failure template per such fleet.
+            families = {"Linux": {}, "Darwin": {}}
+            scheduled = {fleet: {} for fleet in contexts}
+            required_linux, declared_linux = set(), set()
+            for row in snapshot["units"]:
+                # Only scheduled fleet jobs can be composed but dormant.
+                if not row["enroll"] and (row["scope"] != "fleet" or is_unit_template(Path(row["source"]).name)):
+                    return "unknown"
+                if row["admission"] is None:
+                    declared_linux.add(row["source"])
+                    continue
+                if row["scope"] == "fleet" and row["admission"]["mode"] != "oneshot":
+                    return "unknown"
+                stem = row["source"].rsplit(".", 1)[0]
+                families[row["platform"]][stem] = tuple(row[key] for key in shared)
+                if row["admission"]["mode"] == "oneshot":
+                    required_linux.add(stem + ".timer")
+                    if row["scope"] == "fleet":
+                        scheduled[row["fleet"]][row["admission"]["unit"]] = row["enroll"]
+                        prefix = contexts[row["fleet"]].fleet.service_prefix
+                        required_linux.add(str(Path(stem).with_name(job_failed_template(prefix))))
+            if families["Linux"] != families["Darwin"] or required_linux != declared_linux:
+                return "unknown"
+            timers = {}
+            owned = set()
+            for output in snapshot["owned_outputs"]:
+                target, state = output["target"], output["state"]
+                if state["kind"] == "file" and target.endswith(suffixes):
+                    owned.add(target)
+                elif state["kind"] == "tree" and Path(target).name == "timers":
+                    timers[target] = state["files"]
+                    owned.update(str(Path(target) / name) for name in state["files"] if name.endswith(suffixes))
+            # Unarmed host jobs produce no units or membership manifests.
+            if timers[host_timers].keys() & fleet_manifests:
+                return "unknown"
+            expected = {host_timers}
+            for fleet, ctx in contexts.items():
+                directory = str(ctx.paths.runtime_fleet / "timers")
+                expected.add(directory)
+                files = timers[directory]
+                jobs = scheduled[fleet]
+                prefix = ctx.fleet.service_prefix
+                briefings = {f"{prefix}.briefing-{bot_id}-{slot}" for bot_id, bot in ctx.fleet.bots.items()
+                             if bot.briefing for slot in bot.briefing.slots}
+                independent = briefings.copy()
+                if ctx.fleet.sweep_enabled():
+                    independent.add(f"{prefix}.code-audit-sweep")
+                if not independent <= jobs.keys():
+                    return "unknown"
+                manifests = {"BRIEFING_EXPECTED": briefings} if jobs else {}
+                if ctx.fleet.system_defaults.enabled and ctx.fleet.system_defaults.timers:
+                    # Only the frozen overrides prove enrollment. The reader's
+                    # package can supply different inherited jobs and values.
+                    declaration = yaml.safe_load(snapshot["fleets"][fleet]["fleet"].encode())["fleet"]
+                    explicit = (declaration.get("defaults") or {}).get("jobs") or {}
+                    excluded = set() if ctx.fleet.leaf_manager_bots() else LEAF_MANAGER_GATED_JOBS
+                    if not jobs or any(f"{prefix}.{job}" in jobs for job in excluded):
+                        return "unknown"
+                    for job in explicit.keys() - excluded:
+                        name, settings = f"{prefix}.{job}", explicit[job]
+                        if name not in jobs or not isinstance(settings, dict):
+                            return "unknown"
+                        if "enroll" in settings and (type(settings["enroll"]) is not bool
+                                                     or jobs[name] != settings["enroll"]):
+                            return "unknown"
+                    # An inherited default can share the sweep's basename.
+                    # Without even a header we cannot prove its membership.
+                    manifests["DORMANT"] = {name for name, enrolled in jobs.items() if not enrolled}
+                elif jobs != dict.fromkeys(independent, True):
+                    return "unknown"
+                if files.keys() & fleet_manifests != manifests.keys():
+                    return "unknown"
+                for name, units in manifests.items():
+                    digest = hashlib.sha256(_timers_manifest_text(name, units).encode()).hexdigest()
+                    if files[name]["sha256"] != digest:
+                        return "unknown"
+                    if snapshot is candidate:
+                        rendered.blob(digest)
+            if timers.keys() != expected or rows.keys() != owned:
+                return "unknown"
+            if not rows and (contexts or timers[host_timers]):
+                return "unknown"
+        return "same" if before == after else "changed"
+    except (OSError, RuntimeError, ValueError, TypeError, LookupError, AttributeError, OverflowError, yaml.YAMLError):
+        return "unknown"

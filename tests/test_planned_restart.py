@@ -1,16 +1,18 @@
 """A send that finds its recipient restarting for an update is held, then delivered once."""
 
+from dataclasses import replace
 from functools import partial
 import json
 import os
 import stat
 import time
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
 from claudlobby import message_operations as messages
-from claudlobby import planned_restart
+from claudlobby import message_transport, planned_restart
 from claudlobby.message_transport import SESSION_ABSENT, TransportOutcome
 from claudlobby.plane.ids import mint_msg_id
 from tests.test_message_operations import _call, _receipt, estate  # noqa: F401
@@ -72,6 +74,13 @@ def test_the_lead_reads_one_plain_line():
     assert planned_restart.lead_notice(2, 0, reason="update") == (
         "Your team restarted for an update and is back. 2 messages sent during the restart "
         "reached their teammates. Carry on with your work.")
+    assert planned_restart.lead_notice(0, 0, reason="team change") == (
+        "Your team restarted for a change of a team and is back. Carry on with your work.")
+    assert [planned_restart.restart_reason({"mission_edit": edit}) for edit in (
+        {"kind": "settings"}, {"kind": "projects"}, {"kind": "bot"}, {}, None)] == [
+            "team change", "projects change", "update", "update", "update"]  # a new bot reads as with `bot add`
+    assert [planned_restart.lead_warning(reason=reason).split(" is about")[0] for reason in (
+        "team change", "projects change", "update")] == ["A change of a team", "A projects change", "An update"]
     one = planned_restart.lead_notice(1, 1, reason="projects change")
     assert "1 message sent during the restart reached its teammate." in one
     assert "1 message sent during the restart could not be confirmed; ask the teammate before sending again." in one
@@ -81,14 +90,18 @@ def _gone(*args, **kwargs):
     return TransportOutcome("failed", reason=SESSION_ABSENT)
 
 
-def test_a_send_to_a_teammate_gone_for_an_update_is_held_then_delivered_once(estate):
-    route, package, _ = estate
+@pytest.mark.parametrize("why", ["SESSION_ABSENT", "COMPACTING"])
+def test_a_send_to_a_teammate_gone_for_an_update_is_held_then_delivered_once(estate, why):
+    """COMPACTING: the slot can still name a bot whose session the update has stopped (#3041)."""
+    route, package, conn = estate
+    route = replace(route, session_uid="sess_" + "a" * 32)
+    gone = TransportOutcome("failed", reason=getattr(message_transport, why))
     root = route.selected.paths.root
     update = str(uuid4())
     _update(root, update)
     planned_restart.write_marker(_worker_dir(route), request_id=update, reason="projects change")
     request_id = str(uuid4())
-    held = _call(route, package, request_id, transport=_gone)
+    held = _call(route, package, request_id, transport=lambda *a, **k: gone)
     # Not a failure: the request keeps its UUID and message ID, and the sender is told to wait.
     assert (held.delivery, held.code, held.ok, held.exit_code) == ("held", planned_restart.HELD_CODE, True, 0)
     [(_, record)] = planned_restart.held(root)
@@ -109,10 +122,11 @@ def test_a_send_to_a_teammate_gone_for_an_update_is_held_then_delivered_once(est
     def resolve(frozen, **kwargs):
         resolved.append(kwargs)
         assert frozen == route.receipt_binding()
-        return route
+        return replace(route, session_uid=None)
     report = planned_restart.deliver_held(root, package, resolve=resolve, send=send)
     assert report == {"example": {"delivered": ["worker"], "undelivered": []}}
     assert calls == [held.message_id], "delivered once, under the same message ID"
+    assert [r[0] for r in conn.execute("SELECT sender_session_uid FROM communications")] == [route.session_uid]
     assert resolved[0]["sender_bot"] == "caller" and resolved[0]["human_alias"] is None
     saved = _receipt(route, request_id)
     assert [attempt.observation.status for attempt in saved.message_attempts] == ["failed", "submitted"]
@@ -122,12 +136,65 @@ def test_a_send_to_a_teammate_gone_for_an_update_is_held_then_delivered_once(est
     assert calls == [held.message_id]
 
 
-def test_a_gone_session_with_no_running_update_stays_an_ordinary_failure(estate):
+@pytest.mark.parametrize("again", [{}, {"retry_uncertain": True}], ids=["again", "retry"])
+@pytest.mark.parametrize("why", ["SESSION_ABSENT", "COMPACTING"])
+def test_a_second_run_of_a_held_message_answers_held_and_sends_nothing(estate, why, again):
+    """Otherwise its sender is told to send it again, and the teammate can get it twice."""
+    route, package, _ = estate
+    root = route.selected.paths.root
+    update, request_id, typed = str(uuid4()), str(uuid4()), []
+    _update(root, update)
+    planned_restart.write_marker(_worker_dir(route), request_id=update, reason="update")
+    first = _call(route, package, request_id,
+                  transport=lambda *a, **k: TransportOutcome("failed", reason=getattr(message_transport, why)))
+    def back(*args, **kwargs):
+        typed.append(kwargs["message_id"])
+        return TransportOutcome("submitted", "sha256:" + "a" * 64, 99, 0)
+    for teammate in ("away", "back"):  # back: the restore cleared the marker, and has the copy still to deliver
+        if teammate == "back":
+            planned_restart.clear_marker(_worker_dir(route))
+        second = _call(route, package, request_id, transport=back, **again)
+        assert (second.delivery, second.code, second.ok, second.exit_code, second.message_id) == (
+            "held", planned_restart.HELD_CODE, True, 0, first.message_id), teammate
+        assert [record["message_id"] for _, record in planned_restart.held(root)] == [first.message_id], teammate
+    assert typed == [] and len(_receipt(route, request_id).message_attempts) == 1
+    send = partial(messages.send_message, transport=back, notify=lambda *a, **k: None, clear=lambda *a, **k: None)
+    report = planned_restart.deliver_held(root, package, resolve=lambda *a, **k: route, send=send)
+    assert report == {"example": {"delivered": ["worker"], "undelivered": []}}, "the lead reads no warning"
+    assert typed == [first.message_id]
+
+
+def test_a_second_run_promises_nothing_when_the_restore_takes_the_copy_meanwhile(estate, monkeypatch):
+    route, package, _ = estate
+    root = route.selected.paths.root
+    update, request_id = str(uuid4()), str(uuid4())
+    _update(root, update)
+    planned_restart.write_marker(_worker_dir(route), request_id=update, reason="update")
+    assert [_call(route, package, request_id, transport=_gone).delivery for _ in range(2)] == ["held", "held"]
+    real = messages._record
+    def taken(*args, **kwargs):  # after the run has seen the copy, before it answers
+        for path, _ in planned_restart.held(root):
+            path.unlink()
+        return real(*args, **kwargs)
+    monkeypatch.setattr(messages, "_record", taken)
+    assert _call(route, package, request_id, transport=_gone).code == "transport_failed"
+
+
+def test_a_gone_session_with_no_running_update_stays_an_ordinary_failure(estate, monkeypatch):
     route, package, _ = estate
     root = route.selected.paths.root
     planned_restart.write_marker(_worker_dir(route), request_id=str(uuid4()), reason="update")
     failed = _call(route, package, str(uuid4()), transport=_gone)
     assert (failed.delivery, failed.code, failed.ok) == ("failed", "transport_failed", False)
+    assert planned_restart.held(root) == []
+    # Nor is a message for a bot that is to stop: it would start another step after the update.
+    update = str(uuid4())
+    _update(root, update)
+    planned_restart.write_marker(_worker_dir(route), request_id=update, reason="update")
+    for standing in ("unreadable", SimpleNamespace(waits_for="team")):  # the second is a lead that goes last
+        with monkeypatch.context() as stopping:
+            stopping.setattr(messages.stop_request, "on_record", lambda *_a, standing=standing: standing)
+            assert _call(route, package, str(uuid4()), transport=_gone).code == "transport_failed"
     assert planned_restart.held(root) == []
     # Any other refusal is never held, even mid-update.
     update = str(uuid4())
@@ -185,9 +252,9 @@ def test_the_sweeps_read_a_planned_restart_before_calling_a_bot_down():
     assert reconcile.index('bot_planned_restart "$bot_dir"; then restarting=') < reconcile.index('unsup_down="$unsup_down $b"')
     assert "restarting for an update; back on its own (nothing to start)" in reconcile
     pulse = (scripts / "fleet-pulse.sh").read_text()
-    loop = pulse.index('for bot_dir in "$BOTS_DIR"/*/; do')
+    loop = pulse.index('for bot_dir in "${sweep_dirs[@]}"; do')
     assert loop < pulse.index('if bot_planned_restart "$bot_dir"; then') < pulse.index("_resolve_manager_token", loop)
-    summary = pulse.index('for _s_bot_dir in "$BOTS_DIR"/*/; do')
+    summary = pulse.index('for _s_bot_dir in "${sweep_dirs[@]}"; do')
     assert summary < pulse.index('if bot_planned_restart "$_s_bot_dir"; then')
 
 
@@ -242,5 +309,8 @@ def test_a_stranded_copy_stops_saying_its_message_waits(tmp_path):
     old = f"{time.time_ns() - (planned_restart.MAX_AGE_S + 60) * 10**9:020d}" + path.name[20:]
     path.rename(path.with_name(old))
     assert planned_restart.held_message_ids(tmp_path) == set()
+    # Held again by the next update, it still has one copy, so it is delivered once.
+    path = planned_restart.hold(tmp_path, {"request_id": path.name[21:57], "message_id": message_id})
+    assert [kept for kept, _ in planned_restart.held(tmp_path)] == [path]
     os.chmod(tmp_path / planned_restart.HELD, 0o755)
     assert planned_restart.held(tmp_path) == [], "a loose directory is not trusted"

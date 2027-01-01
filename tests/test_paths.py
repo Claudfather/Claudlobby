@@ -84,6 +84,12 @@ def test_cwd_lone_fleet_or_checkout_markers_do_not_select_host(tmp_path, monkeyp
         Paths.detect(package=package)
 
 
+def test_a_lib_folder_in_the_data_root_takes_nothing_over(tmp_path, package):
+    """So a test helper needs no link to the scripts there, and a fixture that makes the folder changes nothing (#1689)."""
+    (tmp_path / "lib").mkdir()
+    assert Paths.detect(tmp_path, package=package).lib == package.native
+
+
 def test_nested_real_fleet_beats_flat_husk_but_duplicates_refuse(tmp_path, package):
     root = tmp_path / "data"
     flat = root / "local" / "example"
@@ -137,8 +143,7 @@ def test_checkout_data_root_serves_host_and_local_fleets_but_not_root_mode(tmp_p
 def test_base_accessors_and_root_overlay_precedence(tmp_path, package):
     root = tmp_path / "data"
     paths = Paths(root=root, package=package)
-    for name in ("expertise", "skills", "mcp", "integrations", "guardrails",
-                 "protocols", "resources", "lessons"):
+    for name in ("expertise", "skills", "guardrails", "protocols", "resources", "lessons"):
         assert getattr(paths, f"base_{name}") == package.library / name
     assert paths.base_voices == package.voices
     assert paths.base_templates == package.templates

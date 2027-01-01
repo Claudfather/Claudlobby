@@ -268,8 +268,8 @@ def test_the_rewrite_only_inserts_the_wrapper(hs):
 
 
 class TestTheWrappersOwnCheck:
-    """The wrapper refuses to run what is not a heavy job, so its path can
-    never become a way to run anything else. It checks the TOOL, not whether
+    """The wrapper refuses to run what is not on its list. It knows a tool by
+    its file name, and a shell's name is never on the list. It checks the TOOL, not whether
     the run is targeted: the hook decides with the command as written, the
     wrapper sees it after the shell expands it, and the two must never
     disagree in the direction of refusing a job the hook sent."""
@@ -309,6 +309,100 @@ class TestTheWrappersOwnCheck:
     )
     def test_anything_else_is_refused(self, hs, argv):
         assert not hs.heavy_family(argv)
+
+
+#: A type check or a lint (#2043): the slot runs it for somebody who asks, and the hook sends none.
+ASKED = [
+    "tsc",
+    "tsc --noEmit",
+    "tsc --build --force",
+    "./node_modules/.bin/tsc -p tsconfig.json",
+    "vue-tsc --noEmit",
+    "eslint .",
+    "eslint --fix src/a.ts",
+    "next lint",
+    "next lint --dir src",
+    "npx tsc --noEmit",
+    "npx eslint@9 .",
+    "npm exec -- tsc --noEmit",
+    "pnpm tsc",
+    "pnpm exec eslint .",
+    "yarn tsc --noEmit",
+    "yarn dlx eslint .",
+    "npm run lint",
+    "npm run lint:fix",
+    "npm run check-types -- --pretty",
+    "npm run typecheck -w packages/a",  # npm's own option: the workspace, no watcher
+    "pnpm lint",
+    "pnpm -r run typecheck",
+    "pnpm type-check:app",
+    "yarn lint",
+    "yarn run type-check",
+    "timeout 600 tsc --noEmit",
+    "env CI=1 npx eslint .",
+]
+NEITHER = [
+    # a watcher or a server never ends, so it would keep the slot
+    "tsc --watch",
+    "tsc -w",
+    "tsc -Watch",
+    "npx vue-tsc --noEmit -w",
+    "npm run lint:watch",
+    "npm run typecheck -- --watch",
+    "npm run typecheck -- -w",
+    "pnpm typecheck -w",
+    "eslint --inspect-config",
+    "npx eslint --mcp",
+    "tsc --lsp --stdio",
+    "npx tsc --api",
+    # a question about the tool, or a project set up
+    "tsc --version",
+    "tsc -v",
+    "tsc --help",
+    "tsc -?",
+    "tsc --INIT",
+    "tsc --showConfig",
+    "eslint -h",
+    "eslint --env-info",
+    "eslint --init",
+    "eslint --print-config a.js",
+    "eslint --print-config=a.js",
+    "next lint --help",
+    "npm run lint -- --version",
+    # a name that does not say what it runs
+    "svelte-check",
+    "biome check .",
+    "npm run check",
+    "npm run verify",
+    "npm run linter",
+    "pnpm lint-staged",
+    # a shell or a privilege runner
+    "bash -c tsc",
+    "sudo eslint .",
+]
+
+
+@pytest.mark.parametrize("command", ASKED)
+def test_a_type_check_or_a_lint_is_accepted_when_asked(hs, command):
+    assert hs.heavy_family(command.split())
+
+
+@pytest.mark.parametrize("command", NEITHER)
+def test_a_watcher_a_question_or_an_unknown_name_is_refused(hs, command):
+    assert not hs.heavy_family(command.split())
+
+
+@pytest.mark.parametrize("command", ASKED + NEITHER)
+def test_the_hook_leaves_a_type_check_or_a_lint_alone(hs, command):
+    assert hs.gate(command, "W") is None
+
+
+def test_a_name_with_a_space_or_a_slash_is_no_type_check_and_no_lint(hs):
+    """Such a word can name another job: the first is refused, and the second runs the pytest of a folder."""
+    assert not hs.heavy_family(["npm", "run", "lint: test"])
+    assert hs.gate("npm run 'lint: test'", "W") is None
+    assert hs.gate("pnpm lint:a/pytest", "W") == "W pnpm lint:a/pytest"
+    assert hs.heavy_family(["pnpm", "lint:a/pytest"])  # what the hook sends, the slot runs
 
 
 # --- ravi #2015: the wrapper path may need quoting (a space or a single quote) ---

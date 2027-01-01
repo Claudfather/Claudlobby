@@ -23,6 +23,7 @@
 import os
 import sys
 import re
+import itertools
 import json
 import time
 import uuid
@@ -36,6 +37,11 @@ import struct
 import http.client
 import subprocess
 import tempfile
+import concurrent.futures
+import signal
+import shutil
+import urllib.request
+import zipfile
 import platform
 import select
 from pathlib import Path
@@ -51,6 +57,21 @@ SEEDS = ("git", "python3-venv", "ca-certificates", "tmux", "jq", "gh")
 # plan drops them and the card says so; every other seed still refuses the whole step.
 OPTIONAL = ("gh",)
 DROPPED = []
+# The browser that takes a picture of a page for an approval card (claudlobby/page_picture.py):
+# one version, by hash, and the libraries and fonts it needs, all in one folder of root's own.
+# They are never installed as packages, and a unit of its own fetches them once the card has
+# completed: nothing here can hold up a card, fail it or stand in the way of the next one.
+PAGE_BROWSER = {"version": "159.0.8154.112",
+    "amd64": ("linux64", 131970436, "698e182d4e1144476a76e1453057a7cd8b4a5532270ff8813942df620b02a802"),
+    "arm64": ("linux-arm64", 130065932, "c9133d3f2ab193c266b6b5611e65d30813c8168896e15d00440df4030757bd00")}
+PAGE_BROWSER_SEEDS = ("libnss3", "libatk-bridge2.0-0t64", "libgbm1", "libxkbcommon0", "libasound2t64", "libxcomposite1",
+    "libxdamage1", "libxfixes3", "libxrandr2", "fonts-liberation", "fonts-noto-color-emoji")
+PAGE_BROWSER_SOURCE = "https://storage.googleapis.com/chrome-for-testing-public/"
+PAGE_BROWSER_HOME = Path("/opt/claudlobby-page-browser")
+PAGE_BROWSER_ENTRY = Path("/etc/apparmor.d/claudlobby-page-browser")
+PAGE_BROWSER_UNIT = "claudlobby-page-browser-install.service"
+PAGE_BROWSER_SECONDS = 600
+PAGE_BROWSER_TRIES = 3
 # Admitted Tailscale releases: native_versions (plane/native_versions.py, sealed into
 # this artifact as its own module). The stamp is a compatibility gate, not native proof.
 SOCKET = "/var/run/tailscale/tailscaled.sock"
@@ -68,12 +89,21 @@ DISCLOSURE = (GH_LINE + " Native apt resolves, downloads, verifies and installs 
     "or restart services. Earlier hooks may execute even if our verifier refuses. Local "
     "conffiles are kept with --force-confdef and --force-confold. Selected-user lingering may "
     "start that accounts enabled user services. No automatic repair, rollback or replay.")
+PAGE_BROWSER_DISCLOSURE = ("Once this has completed, a browser that only takes pictures of your teams' pages for you to see is, unless this "
+    "version is there already, fetched in the background: chrome-headless-shell " + PAGE_BROWSER["version"] + " from storage.googleapis.com, checked by its "
+    "sha256 (" + PAGE_BROWSER["amd64"][2] + " on amd64, " + PAGE_BROWSER["arm64"][2] + " on arm64), and the listed libraries "
+    "and fonts from this computer's own package sources, checked by apt and not installed. All of it goes into "
+    "/opt/claudlobby-page-browser, owned by root, with one AppArmor entry under which its own sandbox can start. "
+    "It is not updated by itself. If it can't be fetched, everything else works without it.")
+PAGE_BROWSER_NONE_DISCLOSURE = ("No browser for pictures of your teams' pages: its libraries could not all be looked up on this "
+    "computer. Everything else works without it.")
 # Serve target is a root-owned socket; a relay reaches the account listener as that account.
 RELAY_PROXY = "/usr/lib/systemd/systemd-socket-proxyd"
 RELAY_DIR = Path("/etc/systemd/system")
 RELAY_RUN = "/run"
 RELAY_TAIL = "/.local/share/claudlobby-browser/data/state/owner/owner.sock"
 RELAY_SAFE = re.compile(r"[A-Za-z0-9._/-]+")
+RELAY_TEMPORARY = re.compile(r"\.claudlobby-[a-z0-9_]{8}")  # tempfile.mkstemp(prefix=".claudlobby-")
 RELAY_DISCLOSURE = ("Installs a root-owned socket and a relay service that runs as the selected account, then "
     "reloads the system manager (systemctl daemon-reload) and enables the socket.")
 # The system step's settled receipt: written only when a system request completed for an
@@ -83,6 +113,8 @@ RELAY_DISCLOSURE = ("Installs a root-owned socket and a relay service that runs 
 SETTLED = Path("/var/lib/claudlobby-browser-system-settled")
 SETTLED_DISCLOSURE = ("When this completes, a root-owned note that local accounts can read records that it "
     "completed for the selected account with these exact bytes.")
+APT_ACTIVITY = ("/var/log/dpkg.log", "/var/log/apt/term.log", "/var/cache/apt/archives",
+                "/var/cache/apt/archives/partial", "/var/lib/apt/lists/partial")
 TEAM = "claudlobby"
 TEAM_HOME = "/home/claudlobby"
 TEAM_DISCLOSURE = ("Creates or uses the local account claudlobby: its own group only, folder /home/claudlobby "
@@ -201,12 +233,12 @@ def trusted_parents(path):
                 and not info.st_mode & 0o022, "unsafe_parent")
 
 
-def read_file(path, limit=LIMIT, mode=0o600):
+def read_file(path, limit=LIMIT, mode=0o600, links=1):
     trusted_parents(path)
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         info = os.fstat(fd)
-        require(stat.S_ISREG(info.st_mode) and info.st_uid == OWNER and info.st_nlink == 1
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == OWNER and info.st_nlink == links
                 and stat.S_IMODE(info.st_mode) == mode and info.st_size <= limit, "unsafe_file")
         raw = os.read(fd, limit + 1)
         require(len(raw) <= limit, "oversize_file")
@@ -666,6 +698,146 @@ def package_plan():
     return {"seeds": seeds, "actions": rows, "architecture": arch, **configuration}
 
 
+def page_browser_look():
+    # What apt would add for them together with this card's own packages. apt takes a second or
+    # more for it, so it runs beside the package plan, and without the lock which that one holds.
+    installed = package_health()
+    names = [name for name in PAGE_BROWSER_SEEDS if name not in installed]
+    own = [name for name in SEEDS if name not in installed and name not in DROPPED]
+    return native(apt_base() + ["-o", "Debug::NoLocking=true", "--simulate", "install", "--"] + own + names) if names else ""
+
+
+def page_browser_plan(packages, beside):
+    # Names and exact versions, less this card's own packages.
+    own = {row["package"] for row in packages["actions"]}
+    try:
+        # A dropped package made the first look fail, or stand for another list.
+        rows = parse_simulation(page_browser_look() if DROPPED else beside.result(), packages["architecture"])
+        libraries = [{key: row[key] for key in ("package", "new", "architecture")} for row in rows if row["package"] not in own]
+        require(len(libraries) <= 96, "unsupported_package_plan")
+    except Exception:
+        return None  # No picture on this computer; the card says so and does everything else.
+    return {"version": PAGE_BROWSER["version"], "libraries": libraries}
+
+
+def page_browser_folder(path):
+    # Explicit: the modes must not depend on the umask of whoever runs this.
+    path.mkdir(exist_ok=True)
+    path.chmod(0o755)
+
+
+def page_browser_entry():
+    return ("abi <abi/4.0>,\ninclude <tunables/global>\nprofile claudlobby-page-browser "
+            + str(PAGE_BROWSER_HOME / PAGE_BROWSER["version"] / "chrome-headless-shell")
+            + " flags=(unconfined) {\n  userns,\n}\n").encode("ascii")
+
+
+def page_browser_fetch(target, address, size, digest_wanted):
+    # From one fixed address, and only as many bytes as the reviewed file has.
+    class Stay(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *_):
+            return None
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), Stay)
+    until, seen, h = time.monotonic() + PAGE_BROWSER_SECONDS, 0, hashlib.sha256()
+    with opener.open(address, timeout=20) as answer, open(target, "wb") as out:
+        while part := answer.read1(65536):
+            seen += len(part); h.update(part)
+            require(seen <= size and time.monotonic() < until, "page_browser_download")
+            out.write(part)
+    require(seen == size and h.hexdigest() == digest_wanted, "page_browser_mismatch")
+
+
+def page_browser_unpack(archive, folder, top):
+    # The bytes are the reviewed ones; the names are still held to one folder of plain files.
+    with zipfile.ZipFile(archive) as files:
+        rows = files.infolist()
+        require(len(rows) <= 1000 and sum(row.file_size for row in rows) <= 512 * 1024 * 1024, "page_browser_archive")
+        for row in rows:
+            parts = row.filename.rstrip("/").split("/")
+            kind = row.external_attr >> 16
+            require(parts[0] == top and not {"", ".", ".."} & set(parts) and stat.S_IFMT(kind) in (0, stat.S_IFREG, stat.S_IFDIR),
+                    "page_browser_archive")
+            place = folder.joinpath(*parts[1:])
+            if row.is_dir() or len(parts) == 1:
+                continue
+            for parent in [*reversed(place.relative_to(folder).parents)][1:]:
+                page_browser_folder(folder / parent)
+            with files.open(row) as source, open(place, "xb") as out:
+                shutil.copyfileobj(source, out, 1024 * 1024)
+            place.chmod(0o755 if kind & 0o100 else 0o644)
+
+
+def page_browser_libraries(work, folder, rows):
+    # apt checks each file against this computer's signed package lists. Only unpacked: no
+    # package of the computer changes, and none of their install scripts runs.
+    debs = work / "debs"
+    debs.mkdir(mode=0o700)
+    if rows:
+        names = [row["package"] + "=" + row["new"] for row in rows]
+        require(subprocess.run(apt_base() + ["--quiet=2", "download", "--"] + names, env=ENV, cwd=debs, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=PAGE_BROWSER_SECONDS).returncode == 0,
+                "page_browser_libraries")
+    found = sorted(debs.iterdir())
+    require(len(found) == len(rows), "page_browser_libraries")
+    page_browser_folder(folder)
+    for deb in found:
+        require(native(["/usr/bin/dpkg-deb", "--extract", str(deb), str(folder)], effect=True) == 0, "page_browser_libraries")
+        # A link out of the folder goes before the next package, which could write through it.
+        for place in [place for place in folder.rglob("*") if place.is_symlink()
+                      and not os.path.realpath(place).startswith(os.path.realpath(folder) + "/")]:
+            place.unlink()
+    for place in [folder, *folder.rglob("*")]:
+        info = place.lstat()
+        if not stat.S_ISLNK(info.st_mode):
+            require(info.st_uid == OWNER and stat.S_IFMT(info.st_mode) in (stat.S_IFREG, stat.S_IFDIR), "page_browser_libraries")
+            place.chmod(0o755 if stat.S_ISDIR(info.st_mode) or info.st_mode & 0o100 else 0o644)
+
+
+def page_browser_install(plan, architecture):
+    require(plan["version"] == PAGE_BROWSER["version"], "page_browser_version")
+    platform_name, size, digest_wanted = PAGE_BROWSER[architecture]
+    trusted_parents(PAGE_BROWSER_HOME)
+    page_browser_folder(PAGE_BROWSER_HOME)
+    final = PAGE_BROWSER_HOME / PAGE_BROWSER["version"]
+    trusted_parents(final)
+    if not final.exists():  # it gets this name only when it is whole
+        for cut_off in PAGE_BROWSER_HOME.glob(".new-*"):  # by a restart, say; there is one such unit at a time
+            shutil.rmtree(cut_off)
+        require(shutil.disk_usage(PAGE_BROWSER_HOME).free >= 2 * 1024 * 1024 * 1024, "page_browser_space")
+        work = Path(tempfile.mkdtemp(prefix=".new-", dir=PAGE_BROWSER_HOME))
+        try:
+            top = "chrome-headless-shell-" + platform_name
+            page_browser_fetch(work / "archive", PAGE_BROWSER_SOURCE + PAGE_BROWSER["version"] + "/" + platform_name + "/" + top + ".zip",
+                               size, digest_wanted)
+            page_browser_folder(work / "files")
+            page_browser_unpack(work / "archive", work / "files", top)
+            page_browser_libraries(work, work / "files" / "system", plan["libraries"])
+            os.sync()  # whole on the disk too, before it gets its name
+            os.rename(work / "files", final)
+        finally:
+            shutil.rmtree(work)
+    if Path("/sys/kernel/security/apparmor").is_dir():
+        trusted_parents(PAGE_BROWSER_ENTRY)
+        fresh = PAGE_BROWSER_ENTRY.with_name(".claudlobby-page-browser")
+        fresh.unlink(missing_ok=True)
+        with open(fresh, "xb") as out:
+            out.write(page_browser_entry())
+        fresh.chmod(0o644); os.replace(fresh, PAGE_BROWSER_ENTRY)
+        require(native(["/usr/sbin/apparmor_parser", "-r", str(PAGE_BROWSER_ENTRY)], effect=True) == 0, "page_browser_entry")
+    for old in PAGE_BROWSER_HOME.iterdir():
+        if old.name != PAGE_BROWSER["version"]:
+            shutil.rmtree(old)
+
+
+def page_browser_start(record):
+    # In a unit of its own: this card's unit ends now, so whatever comes next finds it over.
+    # While one is fetching, systemd refuses a second of the same name.
+    native(["/usr/bin/systemd-run", "--no-block", "--unit=" + PAGE_BROWSER_UNIT, "--collect", "--service-type=exec", "--property=Restart=no",
+        f"--property=RuntimeMaxSec={PAGE_BROWSER_TRIES * PAGE_BROWSER_SECONDS}", "--property=UMask=0022", "--property=Nice=10",
+        "--property=ProtectHome=yes", "--property=PrivateTmp=yes",
+        "/bin/sh", str(artifact_path(record["artifact_sha256"])), "_page_browser", record["request_id"]])
+
+
 def verify_hook(text, expected):
     lines = text.splitlines()
     require(lines and lines[0] == "VERSION 3", "apt_hook_protocol_refused")
@@ -779,23 +951,48 @@ def relay_proxy():
             and not info.st_mode & 0o022, "relay_proxy_missing")
 
 
+def relay_leftover(path):
+    # relay_install links a temporary file to the unit's name, then removes the
+    # temporary name. A run stopped between the two leaves the unit file with a
+    # second link under that temporary name. Returns that name when it is the
+    # file's only other link, else None.
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 2:
+        return None
+    found = []
+    for entry in RELAY_DIR.iterdir():
+        if RELAY_TEMPORARY.fullmatch(entry.name):
+            try:
+                other = entry.lstat()
+            except FileNotFoundError:
+                continue  # gone since the listing; never read as the unit file's absence
+            if (other.st_dev, other.st_ino) == (info.st_dev, info.st_ino):
+                found.append(entry)
+    return found[0] if len(found) == 1 else None
+
+
 def relay_state(uid, account, home):
     # present: both files exactly ours; install: both absent; partial: some
     # exactly ours and the rest absent, as an install stopped before its reload
-    # leaves them. Anything else is relay_custom.
+    # leaves them, or a file of ours still linked from the temporary name of a
+    # run stopped just after writing it. Anything else is relay_custom.
     found = []
     for name, text in relay_units(uid, account, home).items():
         path = RELAY_DIR / name
         trusted_parents(path)
         try:
-            raw = read_file(path, mode=0o644)
+            leftover = relay_leftover(path)
+            raw = read_file(path, mode=0o644, links=1 if leftover is None else 2)
         except FileNotFoundError:
-            found.append(False); continue
+            found.append("absent"); continue
         except (OSError, Refusal):
             raise Refusal("relay_custom") from None
         require(raw == text.encode("ascii"), "relay_custom")
-        found.append(True)
-    return "present" if all(found) else "partial" if any(found) else "install"
+        found.append("ours" if leftover is None else "leftover")
+    return ("present" if set(found) == {"ours"} else "install" if set(found) == {"absent"} else "partial")
 
 
 def relay_plan(selection):
@@ -847,6 +1044,12 @@ def relay_install(uid, account, home):
     for name, text in relay_units(uid, account, home).items():
         path = RELAY_DIR / name
         trusted_parents(path)
+        leftover = relay_leftover(path)
+        if leftover is not None:
+            # The second name a stopped run left on a file of ours (relay_state
+            # checked it); the unit file itself stays.
+            os.unlink(leftover)
+            sync_relay_directory()
         if os.path.lexists(path):
             continue  # exactly ours (relay_state checked it, and checks again after)
         fd, temporary = tempfile.mkstemp(prefix=".claudlobby-", dir=RELAY_DIR)
@@ -861,11 +1064,15 @@ def relay_install(uid, account, home):
         finally:
             if os.path.exists(temporary):
                 os.unlink(temporary)
-        dirfd = os.open(RELAY_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            os.fsync(dirfd)
-        finally:
-            os.close(dirfd)
+        sync_relay_directory()
+
+
+def sync_relay_directory():
+    dirfd = os.open(RELAY_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(dirfd)
+    finally:
+        os.close(dirfd)
 
 
 def relay_activate(selection, planned):
@@ -880,9 +1087,24 @@ def relay_activate(selection, planned):
         # Reload before enabling, also for files an interrupted run wrote but
         # the manager never read.
         require(native([SYSTEMCTL, "daemon-reload"], effect=True) == 0, "relay_failed")
-        # A drop-in or another fragment is never enabled or started.
+        # A drop-in or another fragment is never enabled.
         require(relay_loaded(uid, account, home) is not None, "relay_custom")
-        require(native([SYSTEMCTL, "enable", "--now", socket_unit], effect=True) == 0, "relay_failed")
+        # Link the socket into sockets.target without starting it. systemd then
+        # reports every unit as needing a reload, so reload and check again,
+        # and start only what that check saw: start never reloads.
+        try:
+            require(native([SYSTEMCTL, "enable", "--no-reload", socket_unit], effect=True) == 0, "relay_failed")
+            require(native([SYSTEMCTL, "daemon-reload"], effect=True) == 0, "relay_failed")
+            require(relay_loaded(uid, account, home) is not None, "relay_custom")
+        except Exception:
+            # Not proved as first checked, whatever the reason: remove the link,
+            # so the next boot does not start it.
+            try:
+                require(native([SYSTEMCTL, "disable", "--no-reload", socket_unit], effect=True) == 0, "relay_left_enabled")
+            except Exception:
+                raise Refusal("relay_left_enabled") from None
+            raise
+        require(native([SYSTEMCTL, "start", socket_unit], effect=True) == 0, "relay_failed")
     require(relay_running(uid, account, home), "relay_postcondition_unproved")
 
 
@@ -1082,7 +1304,7 @@ def team_plan(uid, api):
             and lookup(pwd.getpwuid, uid) is None and lookup(grp.getgrgid, uid) is None, "team_uid_changed")
     require(not subordinate(uid) and lstat(PATHS["mail"]) is None, "team_leftovers")
     sudo_rules("team_leftovers")
-    require(not running(uid) and unit_state("user@" + str(uid) + ".service").get("ActiveState") == "inactive"
+    require(not running(uid) and unit_state("user@" + str(uid) + ".service").get("ActiveState") in ("inactive", "failed")
             and lstat(os.path.join(PATHS["run"], str(uid))) is None, "team_uid_unavailable")
     # Never made beside another setup that already holds port 443.
     _, served = api_get(api, "serve-config")
@@ -1265,7 +1487,7 @@ def trial_control(action, *args):
     require(native([SYSTEMCTL, action, *args], effect=True) == 0, "trial_manager_effect_failed")
 
 
-def inspect_plan(kind, selection, api):
+def inspect_plan(kind, selection, api, approved=None):
     if kind in TRIAL_PHASES:
         return inspect_trial(kind, selection, api)
     team = selection["account"] == TEAM
@@ -1290,16 +1512,39 @@ def inspect_plan(kind, selection, api):
         return {"kind": kind, "binding": bound, "manager": manager, "apt": apt_configuration(),
                 "disclosure": "Explicit apt-get update changes package indices and executes configured apt update hooks. It does not install packages."}
     DROPPED.clear()
-    plan = {"kind": kind, "binding": bound, "packages": package_plan(), "manager": manager,
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:
+        beside = None if approved else pool.submit(page_browser_look)
+        packages = package_plan()
+    plan = {"kind": kind, "binding": bound, "packages": packages, "manager": manager,
             "relay": relay_plan(selection), "disclosure": DISCLOSURE}
     if team:
         plan.update(login=login, disclosure=DISCLOSURE + " " + TEAM_DISCLOSURE)
-    plan["disclosure"] += " " + RELAY_DISCLOSURE + " " + SETTLED_DISCLOSURE
+    # Once approved it is fetched as approved or not at all: a newer library is no reason to refuse the card.
+    plan["page_browser"] = approved.get("page_browser") if approved else page_browser_plan(packages, beside)
+    plan["disclosure"] += (" " + RELAY_DISCLOSURE + " " + (PAGE_BROWSER_DISCLOSURE if plan["page_browser"] else PAGE_BROWSER_NONE_DISCLOSURE)
+                           + " " + SETTLED_DISCLOSURE)
     if DROPPED:
         plan["disclosure"] = plan["disclosure"].replace(GH_LINE, GH_DROPPED_LINE)
     elif "gh" not in plan["packages"]["seeds"]:
         plan["disclosure"] = plan["disclosure"].replace(GH_LINE, GH_PRESENT_LINE)
     return plan
+
+
+def package_activity(since):
+    # When apt last changed a file it writes as it works: a time, never a name or text.
+    # A finished download carries its server's date, so only times within this run count.
+    now, seen = time.time(), None
+    for root in APT_ACTIVITY:
+        try:
+            info = os.lstat(root)  # a link in a listed place is never followed
+            paths = [root, *(entry.path for entry in itertools.islice(os.scandir(root), 512))] if stat.S_ISDIR(info.st_mode) else [root]
+        except OSError:
+            continue
+        for path in paths:
+            info = lstat(path)
+            if info is not None and since <= info.st_mtime <= now:
+                seen = max(seen or 0, int(info.st_mtime))
+    return seen
 
 
 def observe(record, api):
@@ -1348,6 +1593,12 @@ def observe(record, api):
         return result
     if result["state"] == "running":
         result["package_health"] = "in_progress"
+        try:
+            seen = package_activity(record["dispatch"]["submitted_at"])
+            if seen is not None:
+                result["last_activity_at"] = seen
+        except Exception:
+            pass  # only a hint: the answer stands without it
     else:
         try:
             package_health(); result["package_health"] = "clean"
@@ -1386,6 +1637,12 @@ def reconcile(record, api):
     save(record)
 
 
+def from_another_boot(record):
+    # Only a well-formed id that differs proves a restart since the record was sent.
+    sent = (record.get("dispatch") or {}).get("boot_id")
+    return valid_uuid(sent) and sent != boot_id()
+
+
 def no_pending(api=None, *, stop_selection=None):
     remnants = 0
     for path in STORE.iterdir():
@@ -1410,15 +1667,21 @@ def no_pending(api=None, *, stop_selection=None):
             continue
         if record["proposal"]["kind"] == "ingress":
             if record["state"] not in TERMINAL and "reconciled" not in record:
-                reconcile(record, api)
+                try:
+                    reconcile(record, api)
+                except Refusal:
+                    # A restart ended both ends of that one request, so nothing of it is left to happen.
+                    if not from_another_boot(record):
+                        raise
             continue
         require("dispatch" in record, "prior_operation_uncertain")
         unit = unit_state(unit_name(record["request_id"]))
-        same_boot = boot_id() == record["dispatch"]["boot_id"]
+        same_boot = not from_another_boot(record)
         loaded_inactive = unit.get("LoadState") == "loaded" and unit.get("ActiveState") in ("inactive", "failed") and unit.get("MainPID") == "0"
         # Completed native units may be collected on this boot. Only a retained
         # terminal result permits same-boot absence; uncertain dispatch does not.
-        absent_admitted = (record["state"] in TERMINAL or not same_boot) and unit.get("LoadState") == "not-found" and unit.get("ActiveState") == "inactive" and unit.get("MainPID") == "0"
+        # A worker marks itself running under the lock held here, so with its unit gone it is over.
+        absent_admitted = (record["state"] in TERMINAL or record["state"] == "running" or not same_boot) and unit.get("LoadState") == "not-found" and unit.get("ActiveState") == "inactive" and unit.get("MainPID") == "0"
         require(loaded_inactive or absent_admitted, "prior_operation_not_inactive")
         if record["proposal"]["kind"] not in TRIAL_PHASES and record["proposal"]["kind"] not in PUBLICATION_KINDS:
             package_health()  # a new ingress UUID cannot bypass dirty prior packages
@@ -1484,7 +1747,7 @@ def execute(verb, value, source, api):
         no_pending(api, stop_selection=record["selection"]) if record["proposal"]["kind"] == "workspace-entry-unpublish" else no_pending(api)
         verify_artifact(artifact_path(record["artifact_sha256"]), record["artifact_sha256"])
         try:
-            current = inspect_plan(record["proposal"]["kind"], record["selection"], api)
+            current = inspect_plan(record["proposal"]["kind"], record["selection"], api, record["proposal"])
         except Refusal as exc:
             # After approval, a team account refusal means the computer changed.
             require(not exc.code.startswith("team_") and (exc.code != "occupied_443"
@@ -1672,12 +1935,35 @@ def private_worker(request_id, source, api):
         save(current)
     finally:
         os.close(lock)
+    if current["state"] == "completed" and current["proposal"].get("page_browser"):
+        try:
+            page_browser_start(current)
+        except Exception:
+            pass  # completed stands; an approval card says that it has no picture
+
+
+def private_page_browser(request_id, source):
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))  # its time is over: clear up first
+    record = private_record(request_id, source)
+    require(record["state"] == "completed" and record["proposal"]["kind"] == "system" and record["proposal"].get("page_browser"),
+            "page_browser_not_admitted")
+    for left in reversed(range(PAGE_BROWSER_TRIES)):
+        try:
+            return page_browser_install(record["proposal"]["page_browser"], record["proposal"]["packages"]["architecture"])
+        except Exception:
+            if not left:
+                raise  # its word goes to the system's journal
+        time.sleep(20)
 
 
 def main():
     try:
         verb = sys.argv[1]; source = Path(sys.argv[2])
         require(source.is_absolute(), "absolute_artifact_required")
+        if verb == "_page_browser":
+            require(len(sys.argv) == 4, "invalid_request")
+            private_page_browser(sys.argv[3], source)
+            return 0
         if verb in ("_worker", "_hook"):
             require(len(sys.argv) == 4, "invalid_request")
             (private_worker(sys.argv[3], source, LocalAPI()) if verb == "_worker" else private_hook(sys.argv[3], source))

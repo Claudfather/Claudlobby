@@ -20,12 +20,14 @@ from copy import deepcopy
 import json
 from pathlib import Path
 import shlex
+import socket
 import subprocess
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
-from claudlobby import active_config, bot_operations
+from claudlobby import active_config, bot_operations, fleet_operations, supervision_runtime
 from claudlobby.__main__ import main
 from claudlobby.config_units import current_git_declarations
 from claudlobby.stop_record import StopRecordError, read_stop, record_path, write_stop
@@ -71,12 +73,12 @@ def test_a_stop_whose_session_outlasts_its_wait_says_so_and_writes_its_row(cold,
         _quiet_refuses(*args, **kwargs)
     monkeypatch.setattr(bot_operations, "assert_quiescent", quiet)
     worker.native.cgroup_members = count
-    body = worker.call("bot", "stop", "worker", *(("--reason", reason) if reason else ()), expected=6)
+    body = worker.call("bot", "stop", "worker", "--now", *(("--reason", reason) if reason else ()), expected=6)
     error, data = body["error"], body["data"]
     assert (error["code"], error["retryable"]) == ("unavailable", True)
     assert error["message"] == (f"bot stop de-enrolled worker, and its session was still exiting when the "
                                 f"stop's {SETTLE} s wait ended: {_processes(count)} left in its unit's cgroup")
-    assert f"wait {SETTLE} s and run bot stop worker again" in error["hint"]
+    assert f"wait {SETTLE} s and run bot stop worker --now again" in error["hint"]
     assert ("--reason" in error["hint"]) is (reason is not None)
     assert (data["session"], data["remaining_processes"]) == ("exiting", count)
     assert (data["native_outcome"], data["recording"]) == ("unknown", "committed")
@@ -97,7 +99,7 @@ def test_a_stop_whose_row_the_plane_refuses_says_its_recording_is_degraded(cold,
     _plane_rows(monkeypatch, refuse=True)
     monkeypatch.setattr(bot_operations, "assert_quiescent", _quiet_refuses)
     worker.native.cgroup_members = 2
-    body = worker.call("bot", "stop", "worker", expected=6)
+    body = worker.call("bot", "stop", "worker", "--now", expected=6)
     assert (body["data"]["session"], body["data"]["recording"]) == ("exiting", "degraded")
     assert (worker.root / "runtime/bots/worker/data/.stopped").exists()
 
@@ -113,7 +115,7 @@ def test_a_stop_whose_own_record_did_not_land_says_its_recording_is_degraded(col
     monkeypatch.setattr(bot_operations, "write_stop", refused)
     monkeypatch.setattr(bot_operations, "assert_quiescent", _quiet_refuses)
     worker.native.cgroup_members = 2
-    body = worker.call("bot", "stop", "worker", expected=6)
+    body = worker.call("bot", "stop", "worker", "--now", expected=6)
     assert (body["data"]["session"], body["data"]["recording"]) == ("exiting", "degraded")
     (row,) = rows  # the row is committed: only the local record is missing
     assert row["payload"]["data"]["data"]["remaining_processes"] == 2
@@ -138,11 +140,50 @@ def test_a_quiet_refusal_with_no_process_counted_keeps_the_unverified_answer(col
             return subprocess.CompletedProcess([function], *counted, "")
         return serve(function, *args, timeout=timeout)
     monkeypatch.setattr(worker.native, "call", call)
-    body = worker.call("bot", "stop", "worker", expected=6)
+    body = worker.call("bot", "stop", "worker", "--now", expected=6)
     assert body["error"]["message"] == "bot lifecycle effect is unverified; inspect native state"
     assert body["error"]["retryable"] is False and "session" not in body["data"]
     assert "svc_activation_cgroup_members" in worker.native.calls
     assert worker.native.actions == ["stop"] and rows == []
+
+
+@pytest.fixture
+def after_a_stop(tmp_path, monkeypatch):  # noqa: F811
+    """The quiet check of a stopped unit whose tmux server still answers: ``look(native, settle_s)``.
+    ``goes(n)`` ends the server at the n-th pause between two looks. The clock moves only in a pause."""
+    path, pauses = tmp_path / "s", []
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(str(path))
+    server.listen(9)  # it accepts nothing, as a server that hangs
+    found = SimpleNamespace(pauses=pauses, leaves=None)
+
+    def pause(seconds):
+        pauses.append(seconds)
+        if len(pauses) == found.leaves:
+            server.close()  # its socket file stays, as after a clean end of tmux
+    monkeypatch.setattr(supervision_runtime, "sleep", pause)
+    monkeypatch.setattr(supervision_runtime, "monotonic", lambda: sum(pauses))
+    found.look = lambda native, settle_s: supervision_runtime.assert_quiescent(
+        SimpleNamespace(call=lambda *_a, **_k: subprocess.CompletedProcess([], 0, f"inactive\t{native}\n", "")),
+        installed_file=tmp_path / "unit.plist", target="gui/501/unit", socket_path=path, settle_s=settle_s)
+    yield found
+    server.close()
+
+
+def test_without_a_cgroup_a_server_that_goes_a_moment_later_counts_as_stopped(after_a_stop):
+    """macOS has no cgroup to wait for, so the look came at once and could find the ending server still there."""
+    after_a_stop.leaves = 3
+    assert after_a_stop.look("no-cgroup-witness", SETTLE).details["socket_state"] == "refused"
+    assert len(after_a_stop.pauses) == 3
+
+
+@pytest.mark.parametrize("native, settle_s, waited", [
+    ("no-cgroup-witness", SETTLE, 5), ("no-cgroup-witness", 0, 0), ("cgroup-empty", SETTLE, 0)])
+def test_a_server_that_stays_is_refused_and_only_a_stop_without_a_cgroup_waits(after_a_stop, native, settle_s, waited):
+    with pytest.raises(RuntimeEvidenceError, match="known socket still accepts connections"):
+        after_a_stop.look(native, settle_s)
+    assert sum(after_a_stop.pauses) == pytest.approx(waited)
+    assert len(after_a_stop.pauses) < 9  # few enough that a server which hangs doesn't refuse for having too many
 
 
 def test_a_stop_counts_processes_only_for_a_unit_gone_and_inactive(cold, monkeypatch, capsys):  # noqa: F811
@@ -162,7 +203,7 @@ def test_a_stop_counts_processes_only_for_a_unit_gone_and_inactive(cold, monkeyp
             worker.host.states[worker.native.target] = "unchanged unloaded inactive"
         return result
     monkeypatch.setattr(worker.native, "call", call)
-    body = worker.call("bot", "stop", "worker", expected=6)
+    body = worker.call("bot", "stop", "worker", "--now", expected=6)
     assert body["error"]["message"] == "bot lifecycle effect is unverified; inspect native state"
     assert body["error"]["retryable"] is False and "session" not in body["data"]
     assert "svc_inventory_state" in worker.native.calls
@@ -202,19 +243,19 @@ def test_a_door_that_meets_a_stopped_session_still_exiting_says_it_is_temporary(
 
 
 def test_a_stop_sweep_names_a_session_that_outlasted_its_wait(cold, monkeypatch, capsys):  # noqa: F811
-    """`fleet stop --workers` runs the stop for each worker. A worker whose session outlasts
-    the stop's wait stops the sweep, as before, and the answer now says why and is retryable."""
+    """`fleet stop --workers --now` runs the stop for each worker. When a worker's session
+    outlasts the stop's wait, the answer says why and is retryable."""
     worker = _worker_cli(cold, monkeypatch, capsys)
     _plane_rows(monkeypatch)
     monkeypatch.setattr(bot_operations, "assert_quiescent", _quiet_refuses)
     worker.native.cgroup_members = 3
-    rc = main(["--root", str(worker.root), "--json", "fleet", "stop", "--workers"])
+    rc = main(["--root", str(worker.root), "--json", "fleet", "stop", "--workers", "--now"])
     body = json.loads(capsys.readouterr().out)
     error, data = body["error"], body["data"]
     assert (rc, error["code"], error["retryable"]) == (6, "unavailable", True)
     cause = "the stopped session is still exiting: 3 processes left in its unit's cgroup"
     assert (data["cause"], data["failed_bot"]) == (cause, "worker")
-    assert error["message"] == f"fleet lifecycle stopped at an unverified bot: {cause}"
+    assert error["message"] == f"not every bot is down: worker: {cause}"
     assert error["hint"].startswith(f"a stopped bot's session is still exiting: wait {SETTLE} s, "
                                     "then run the sweep again")
     assert worker.native.actions == ["stop"]
@@ -224,13 +265,19 @@ def test_a_stop_sweep_names_a_session_that_outlasted_its_wait(cold, monkeypatch,
 
 COMMANDS = {
     "bot start": ["bot", "start", "worker"],
-    "bot stop": ["bot", "stop", "worker"],
+    "bot stop": ["bot", "stop", "worker", "--now"],
     "bot restart": ["bot", "restart", "worker"],
     "fleet start": ["fleet", "start", "--workers"],
-    "fleet stop": ["fleet", "stop", "--workers"],
+    "fleet stop": ["fleet", "stop", "--workers", "--now"],
     "fleet restart": ["fleet", "restart", "--workers"],
     "fleet reconcile": ["fleet", "reconcile"],
 }
+
+
+@pytest.fixture(autouse=True)
+def _as_on_linux(monkeypatch):
+    """These tests stand in for systemd, where a start asks for every bot first."""
+    monkeypatch.setattr(fleet_operations, "_TOGETHER", True)
 
 
 def _refusal(command):
@@ -239,6 +286,10 @@ def _refusal(command):
         return "bot native state cannot be established"
     if command == "fleet reconcile":
         return "fleet native state cannot be established"
+    if command == "fleet stop":
+        return "not every bot is down: worker"
+    if command == "fleet start":
+        return "worker did not come up"
     return "fleet lifecycle stopped at unavailable bot evidence"
 
 

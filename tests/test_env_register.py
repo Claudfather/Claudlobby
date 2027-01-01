@@ -39,15 +39,17 @@ FLEET = dedent("""\
 @pytest.fixture
 def world(tmp_path: Path, monkeypatch):
     """A root carrying the REAL resolver, so the register reads the real order."""
-    for kind in ("mcp", "expertise", "integrations", "skills"):
+    for kind in ("expertise", "skills"):
         (tmp_path / "library" / kind).mkdir(parents=True)
+    fleet_dir = tmp_path / "local" / "acme"
+    (fleet_dir / "library" / "mcp").mkdir(parents=True)
     (tmp_path / "lib").mkdir()
     # supervisor.sh is a third required sibling: lib-common.sh unconditionally
     # sources it from its own directory (#1573 task 6).
     for f in ("lib-common.sh", "env-tiers.sh", "supervisor.sh"):
         (tmp_path / "lib" / f).write_bytes((REPO_ROOT / "claudlobby/_runtime_scripts" / f).read_bytes())
     (tmp_path / "library" / "expertise" / "x.md").write_text("---\ntitle: x\n---\n# x\n")
-    (tmp_path / "library" / "mcp" / "github.json").write_text(
+    (fleet_dir / "library" / "mcp" / "github.json").write_text(
         json.dumps(
             {
                 "mcpServers": {"github": {"command": "x", "env": {"T": "${GITHUB_PAT}"}}},
@@ -64,8 +66,6 @@ def world(tmp_path: Path, monkeypatch):
     # Real overlay layout: the fleet lives at local/<name>/, which is where the
     # runtime resolver looks. A fixture with root == fleet_dir makes the fleet
     # tier unreachable and would have tested a shape production never has.
-    fleet_dir = tmp_path / "local" / "acme"
-    fleet_dir.mkdir(parents=True)
     (fleet_dir / "fleet.yaml").write_text(FLEET)
     home = tmp_path / "fakehome"
     home.mkdir()
@@ -216,6 +216,10 @@ def test_config_explain_names_the_role_default_of_remote_control(world, capsys, 
     text = ["--root", str(paths.root), "--fleet", "acme", "config", "explain"]
     assert main([*text, "bot.remote_control", "--bot", "helper"]) == 0
     assert "bot.remote_control: set from role default (fleet.manager)" in capsys.readouterr().out
+    # The role a bot signs its GitHub posts with follows fleet.manager the same way.
+    assert main([*argv, "bot.role", "--bot", "helper"]) == 0
+    result = json.loads(capsys.readouterr().out)["data"]
+    assert (result["source"], result["declaration"], result["state"]) == ("role_default", "fleet.manager", "set")
 
     manifest.write_text(two_bots + "      remote_control: true\n")
     assert main([*argv, "bot.remote_control", "--bot", "helper"]) == 0
@@ -368,3 +372,71 @@ def test_config_explain_claudna_mapping(world, capsys, monkeypatch):
     )
     assert main([*argv, "bot.nonesuch.x", "--bot", "solo"]) == 3
     assert "configuration key is not a declared model field" in capsys.readouterr().out
+
+
+def _explain(world, capsys, monkeypatch, *args, stanza="", defaults="", levels=None):
+    """`config explain` on the made-up fleet, with *stanza* as the bot's own lines. Returns rc, JSON, text."""
+    _fleet, paths, fleet_dir, home = world
+    monkeypatch.setattr("claudlobby.context.resolve_paths", lambda **_kwargs: paths)
+    (fleet_dir / "fleet.yaml").write_text(
+        FLEET.replace("    mcp: [github]\n", "    mcp: [github]\n" + defaults)
+        + stanza + "    other:\n      expertise: [x]\n")
+    where = {"host": home, "fleet": fleet_dir, "bot": paths.bot_runtime("solo")}
+    for level, text in (levels or {}).items():
+        (where[level] / ".env").write_text(text)
+    rc = main(["--root", str(paths.root), "--fleet", "acme", "--json", "config", "explain", *args])
+    out = capsys.readouterr()
+    assert "hidden-value" not in out.out + out.err
+    return rc, json.loads(out.out), out.out
+
+
+OWN = "      env: {OWN_SETTING: hidden-value-own, GITHUB_PAT: hidden-value-pat}\n      secret_files: {KEY_FILE: hidden-value/key}\n"
+
+
+@pytest.mark.parametrize("name,part", [("OWN_SETTING", "env"), ("KEY_FILE", "secret_files")])
+def test_config_explain_reads_what_the_bots_own_stanza_gives_it(world, capsys, monkeypatch, name, part):
+    rc, got, _ = _explain(world, capsys, monkeypatch, name, "--bot", "solo", stanza=OWN)
+    row = got["data"]["items"][0]
+    assert (rc, row["state"], row["tier"]) == (0, "SET", part)
+
+
+def test_config_explain_names_the_bots_own_value_over_a_level_file(world, capsys, monkeypatch):
+    rc, got, _ = _explain(world, capsys, monkeypatch, "GITHUB_PAT", "--bot", "solo", stanza=OWN,
+                          levels={"fleet": "export GITHUB_PAT=hidden-value-fleet\n"})
+    row = got["data"]["items"][0]
+    assert (rc, row["state"], row["tier"], row["shadowed"]) == (0, "SET", "env", ["fleet"])
+
+
+@pytest.mark.parametrize("part,written", [("env", '{GITHUB_PAT: ""}'), ("env", "{GITHUB_PAT: }"),
+                                          ("secret_files", '{GITHUB_PAT: ""}')])
+def test_config_explain_a_blank_written_in_fleet_yaml_reads_blanked_and_passes(world, capsys, monkeypatch,
+                                                                              part, written):
+    rc, got, _ = _explain(world, capsys, monkeypatch, "GITHUB_PAT", "--bot", "solo",
+                          stanza=f"      {part}: {written}\n", levels={"fleet": "export GITHUB_PAT=hidden-value-fleet\n"})
+    row = got["data"]["items"][0]
+    assert (rc, row["state"], row["tier"], row["blanked"]) == (0, "BLANKED", part, ["fleet"])
+
+
+def test_config_explain_a_blank_from_a_level_file_still_fails(world, capsys, monkeypatch):
+    rc, got, _ = _explain(world, capsys, monkeypatch, "GITHUB_PAT", "--bot", "solo",
+                          levels={"fleet": "export GITHUB_PAT=hidden-value-fleet\n", "bot": "export GITHUB_PAT=\n"})
+    assert rc != 0 and got["error"]["code"] == "conflict"
+
+
+def test_config_explain_a_blanked_level_that_the_bots_env_fills_reads_set(world, capsys, monkeypatch):
+    rc, got, _ = _explain(world, capsys, monkeypatch, "GITHUB_PAT", "--bot", "solo", stanza=OWN,
+                          levels={"host": "export GITHUB_PAT=hidden-value-host\n", "fleet": "export GITHUB_PAT=\n"})
+    row = got["data"]["items"][0]
+    assert (rc, row["state"], row["tier"]) == (0, "SET", "env")
+
+
+def test_config_explain_without_a_bot_names_the_bots_that_set_a_key(world, capsys, monkeypatch):
+    rc, got, _ = _explain(world, capsys, monkeypatch, "OWN_SETTING", stanza=OWN)
+    row = got["data"]["items"][0]
+    assert (rc, row["state"], row["set_by_bots"]) == (0, "UNSET", ["solo"])
+
+
+def test_config_explain_says_that_defaults_env_gives_a_bot_nothing(world, capsys, monkeypatch):
+    rc, got, out = _explain(world, capsys, monkeypatch, "FROM_DEFAULTS", "--bot", "solo",
+                            defaults="    env: {FROM_DEFAULTS: hidden-value-default}\n")
+    assert rc == 3 and got["error"]["code"] == "not_found" and "defaults.env" in out

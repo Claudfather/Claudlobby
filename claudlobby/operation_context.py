@@ -11,7 +11,9 @@ is operation provenance, deliberately not an input to this identity resolver.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from contextlib import closing
+from dataclasses import replace
 import os
 from pathlib import Path
 import pwd
@@ -22,7 +24,7 @@ from typing import TYPE_CHECKING
 from .active_config import resolve_active_context
 from .context import Context, generated_selectors
 from .plane.db import connect_ro, db_file
-from .plane.ids import ID_PATTERNS, derive_uid, read_host_uid
+from .plane.ids import ID_PATTERNS, derive_session_uid, derive_uid, read_host_uid
 from .plane.registry_read import current_entities
 from .plane.schema_state import require_current_schema
 from .resources import PackageResources
@@ -30,6 +32,21 @@ from .task_queries import TaskQueryError
 
 if TYPE_CHECKING:
     from .task_operations import TaskActor, TaskOperationContext
+
+
+def caller_session_uid(environ: Mapping[str, str] | None = None) -> str | None:
+    """Identify a generated caller's session for attribution only (#2145).
+
+    Legacy profiles omit the runtime. Explicit blank or unknown runtimes
+    stay unattributed. Claude's child marker also appears on main-thread tools.
+    """
+    from .native_session import _uuid
+
+    env = os.environ if environ is None else environ
+    if env.get("CLAUDLOBBY_AGENT_CLI", "claude") != "claude":
+        return None
+    raw = env.get("CLAUDE_CODE_SESSION_ID", "")
+    return derive_session_uid(raw) if _uuid(raw) else None
 
 
 class OperationContextError(TaskQueryError):
@@ -300,7 +317,8 @@ def resolve_task_mutation_context(*, root: Path | None = None, fleet: str | None
     """
     destination, origin = _selected_task_contexts(root=root, fleet=fleet, package=package)
     if origin is not None:
-        return bind_task_context(destination, origin=origin, operator_alias=operator_alias)
+        ctx = bind_task_context(destination, origin=origin, operator_alias=operator_alias)
+        return replace(ctx, session_uid=caller_session_uid())
     alias = operator_alias if operator_alias is not None else _local_operator_alias()
     try:
         return bind_task_context(destination, operator_alias=alias)
@@ -312,7 +330,9 @@ def resolve_task_mutation_context(*, root: Path | None = None, fleet: str | None
     # the idempotent alias registry write. A deterministic event ID also makes
     # an uncertain acknowledgment safe to reconcile on the next call.
     root_path = destination.paths.root
-    event_id = derive_uid("ev", f"task-operator-first-contact:v1:{_host_uid(root_path)}:{alias}")
+    # The event names the fleet, and so does its ID: two fleets may hear of one person at the same moment.
+    event_id = derive_uid(
+        "ev", f"task-operator-first-contact:v1:{_host_uid(root_path)}:{destination.fleet.name}:{alias}")
     event = {"event_id": event_id, "event_type": "system", "emitter": "task-operation-context",
              "fleet": destination.fleet.name, "source_ref": f"task-operator-first-contact:{event_id}",
              "payload": {"event": "operator_first_seen", "subject_kind": "actor", "subject": alias}}

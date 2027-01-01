@@ -1,0 +1,3 @@
+### Changed — `fleet usage` prints each bot's token counts
+
+Without `--json`, each bot's line of `claudlobby fleet usage` begins with that bot's token counts, turns and models, in the words of `bot usage`. Before, only the first line had counts, for the whole fleet. A bot whose record could not be read says `not read, so no counts`; one that was read and did nothing shows its zeros. The first line, the order of the lines and every later `name=value` stay, and so does `--json`. A program that takes `coverage=` as the first word after a bot's name must look for it further along, or pass `--json`. A model's name with a line break or another control character in it is now printed on one line, in `bot usage` too.

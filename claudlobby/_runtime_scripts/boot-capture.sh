@@ -12,13 +12,12 @@
 #
 # ── Why this polls instead of taking one snapshot ───────────────────────────
 # The obvious design is a single pass at ladder-end plus a margin. It cannot
-# work, and the reason is arithmetic rather than taste. FOUR facts are wanted
+# work, and the reason is arithmetic rather than taste. THREE facts are wanted
 # per bot and they have THREE different expiries:
 #
 #   journal "Started <unit>"  survives (39 boots back on this host)
 #   data/.spawn mtime         REWRITTEN by every start-bot.sh run
 #   session_created           dies with the session
-#   the outcome label         derived from transcripts, gone at 30 days
 #
 # .spawn is the nasty one: after a restart it is not missing, it is a plausible
 # timestamp describing a DIFFERENT event, so a later reader gets a confident
@@ -33,7 +32,7 @@
 # late enough to catch them is three keepalive ticks in, and on a boot where
 # sessions genuinely die that is long after .spawn was overwritten.
 #
-# THERE IS NO INSTANT AT WHICH ALL FOUR FACTS ARE VALID FOR ALL BOTS. A better
+# THERE IS NO INSTANT AT WHICH ALL THREE FACTS ARE VALID FOR ALL BOTS. A better
 # margin does not exist to be found. So each bot is captured at its FIRST
 # OBSERVATION — the first tick on which its session exists — and a bot keepalive
 # later restarts is already recorded before the overwrite.
@@ -55,9 +54,9 @@
 # ── Where the record goes ───────────────────────────────────────────────────
 # The plane, through emit_fleet_event — the shipped door. Since the F18 closure
 # the plane is the ONLY recorder, and a bespoke ledger here would fork the
-# surface that closure removed. Durability is checked, not assumed: retention
-# DELETEs metric_samples and nothing else (claudlobby/plane/retention.py), so a
-# system event is never pruned. data/events/*.jsonl is dead on this branch and
+# surface that closure removed. Durability is checked, not assumed: of the
+# system events, retention deletes two named types and nothing else
+# (claudlobby/plane/retention.py), so this one is never pruned. data/events/*.jsonl is dead on this branch and
 # would have been the wrong answer anyway.
 #
 # The local state directory under runtime/_host/boot-capture/ is per-boot
@@ -79,12 +78,11 @@ LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # lib-common.sh arms `set -euo pipefail` AT SOURCE TIME, so sourcing it re-arms
 # errexit AND nounset inside a script whose contract is not having them.
-# Disarmed deliberately, for the reason selfstart-snapshot.sh disarms errexit: a
-# mid-sweep failure must not abort a partial capture, because a boot that dies
-# two thirds of the way through the roster is a boot lost forever. Both are
-# needed — `set +e` alone leaves an unset probe result aborting the sweep under
-# -u. Every probe below is individually guarded and answers "-" rather than
-# failing.
+# Disarmed deliberately: a mid-sweep failure must not abort a partial capture,
+# because a boot that dies two thirds of the way through the roster is a boot
+# lost forever. Both are needed — `set +e` alone leaves an unset probe result
+# aborting the sweep under -u. Every probe below is individually guarded and
+# answers "-" rather than failing.
 set +e
 set +u
 
@@ -125,6 +123,7 @@ esac
 unset FLEET_NAME CLAUDLOBBY_FLEET
 BOUND_S="${BOOT_CAPTURE_BOUND_S:-900}"
 case "$BOUND_S" in ""|*[!0-9]*) BOUND_S=900 ;; esac
+BOUND_S=$((10#$BOUND_S))
 
 NOW="$(date +%s)"
 BOOT_EPOCH="$(resolve_boot_epoch)"
@@ -272,9 +271,9 @@ elif [ "$NOW" -ge "$BOUND_AT" ]; then
 fi
 
 if [ -z "$CLOSE_REASON" ]; then
-    # Still collecting. Nothing is emitted mid-boot on purpose: the derived
-    # label is a property of the finished picture, and a half-boot emission
-    # would be a verdict taken early — the defect this design exists to avoid.
+    # Still collecting. Nothing is emitted mid-boot on purpose: the shortfall
+    # is a property of the finished picture, and a half-boot emission would be
+    # a verdict taken early — the defect this design exists to avoid.
     exit 0
 fi
 
@@ -305,15 +304,6 @@ while IFS="$(printf '\t')" read -r bot fleet botdir; do
     printf '%s\t%s\n' "$bot" "$started" >> "$DIR/journal"
 done < "$DIR/declared"
 
-# The derived classification, taken from the shipped classifier rather than
-# re-derived here. It reads transcripts, which Claude Code deletes at 30 days
-# (cleanupPeriodDays default, unset on this host), so the LABEL is the one fact
-# that must be captured now or never. The rows come out of the classifier as
-# data; parsing its printed page would be the private-copy defect one layer up.
-SELFSTART_ROWS_OUT="$DIR/rows" "$LIB_DIR/selfstart-snapshot.sh" > "$DIR/snapshot.txt" 2>&1
-SNAP_RC=$?
-[ -f "$DIR/rows" ] || : > "$DIR/rows"
-
 # ── Emission ────────────────────────────────────────────────────────────────
 # One system event per bot, anchored on that bot, plus one host-anchored
 # summary. Through emit_fleet_event, the shipped door: since the F18 closure
@@ -341,7 +331,7 @@ read_closed() {
 }
 
 emit_boot() {
-    local d="$1" boot_epoch reason declared observed unaccounted snap_rc=0
+    local d="$1" boot_epoch reason declared observed unaccounted
     local ladder_end ladder_derived bound_s
     [ -f "$d/closed" ] || return 0
     boot_epoch="$(basename "$d")"
@@ -350,30 +340,25 @@ emit_boot() {
     ladder_end="$CLOSE_LADDER"; ladder_derived="$CLOSE_DERIVED"; bound_s="$CLOSE_BOUND"
     case "$ladder_derived" in true|false) ;; *) ladder_derived=false ;; esac
     unaccounted="$(sed -n 's/.*unaccounted=\(.*\)$/\1/p' "$d/closed")"
-    [ -f "$d/snapshot.rc" ] && snap_rc="$(cat "$d/snapshot.rc")"
 
     local bot fleet sc spawn read_at rung i_state i_kind i_epoch i_boot i_dur
     while IFS="$(printf '\t')" read -r bot fleet sc spawn read_at rung i_state i_kind i_epoch i_boot i_dur; do
         [ -n "$bot" ] || continue
-        local botdir cls why started payload
+        local botdir started payload
         botdir="$(awk -F'\t' -v b="$bot" '$1==b {print $3; exit}' "$d/declared")"
-        cls="$(awk -F'\t' -v b="$bot" '$1==b {print $3; exit}' "$d/rows" 2>/dev/null)"
-        why="$(awk -F'\t' -v b="$bot" '$1==b {print $8; exit}' "$d/rows" 2>/dev/null)"
         started="$(awk -F'\t' -v b="$bot" '$1==b {print $2; exit}' "$d/journal" 2>/dev/null)"
-        [ -n "$cls" ] || cls="UNCLASSIFIED"
 
         # session_created and spawn_read_at are the pair that makes a later
         # reader able to tell a boot-spawn from a restart-spawn. Emitting the
         # mtime without the instant it was read is what makes an overwritten
         # .spawn look authoritative.
-        printf -v payload '{"boot_epoch":%s,"fleet":"%s","session_created":%s,"spawn_mtime":%s,"spawn_read_at":%s,"journal_started":%s,"rung_s":%s,"inject_state":"%s","inject_kind":"%s","inject_epoch":%s,"inject_boot_epoch":%s,"inject_dur_s":%s,"class":"%s","class_why":"%s","snapshot_rc":%s,"close_reason":"%s"}' \
+        printf -v payload '{"boot_epoch":%s,"fleet":"%s","session_created":%s,"spawn_mtime":%s,"spawn_read_at":%s,"journal_started":%s,"rung_s":%s,"inject_state":"%s","inject_kind":"%s","inject_epoch":%s,"inject_boot_epoch":%s,"inject_dur_s":%s,"close_reason":"%s"}' \
             "$(jnum "$boot_epoch")" "$(json_escape "$fleet")" \
             "$(jnum "$sc")" "$(jnum "$spawn")" "$(jnum "$read_at")" \
             "$(jnum "$started")" "$(jnum "$rung")" \
             "$(json_escape "$i_state")" "$(json_escape "$i_kind")" \
             "$(jnum "$i_epoch")" "$(jnum "$i_boot")" "$(jnum "$i_dur")" \
-            "$(json_escape "$cls")" "$(json_escape "$why")" \
-            "$(jnum "$snap_rc")" "$(json_escape "$reason")"
+            "$(json_escape "$reason")"
         emit_fleet_event "boot_capture" "boot-capture" "$payload" "$botdir" "$bot"
     done < "$d/observed.tsv"
 
@@ -382,17 +367,16 @@ emit_boot() {
     # guardrail names — and here it would be read as "9 bots stranded".
     local bad="" summary
     [ -s "$d/bad-manifests" ] && bad="$(cut -f1 "$d/bad-manifests" | tr '\n' ' ' | sed 's/ *$//')"
-    printf -v summary '{"boot_epoch":%s,"declared":%s,"observed":%s,"unaccounted":"%s","close_reason":"%s","ladder_end_s":%s,"ladder_derived":%s,"bound_s":%s,"snapshot_rc":%s,"bad_manifests":"%s"}' \
+    printf -v summary '{"boot_epoch":%s,"declared":%s,"observed":%s,"unaccounted":"%s","close_reason":"%s","ladder_end_s":%s,"ladder_derived":%s,"bound_s":%s,"bad_manifests":"%s"}' \
         "$(jnum "$boot_epoch")" "$(jnum "$declared")" "$(jnum "$observed")" \
         "$(json_escape "$unaccounted")" "$(json_escape "$reason")" \
         "$(jnum "$ladder_end")" "$ladder_derived" "$(jnum "$bound_s")" \
-        "$(jnum "$snap_rc")" "$(json_escape "$bad")"
+        "$(json_escape "$bad")"
     emit_fleet_event "boot_capture_summary" "boot-capture" "$summary" "" "fleet"
 
     date +%s > "$d/emitted"
 }
 
-printf '%s\n' "$SNAP_RC" > "$DIR/snapshot.rc"
 emit_boot "$DIR"
 
 # A prior boot that closed and never emitted — the host went down in between.

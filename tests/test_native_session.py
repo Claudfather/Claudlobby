@@ -338,6 +338,41 @@ def test_continuation_refuses_binding_drift_without_overwriting_receipt(bound, d
     assert (b.bot / "data" / native.NAME).read_bytes() == before
 
 
+def _saved_with(b, field, other):
+    """A proof of the session, on disk too, in which one value of the transcript is another than the one it has now."""
+    proof = native.checkpoint(b.bot, b.label, b.tmpdir, b.adapter, operation_id="original")
+    image = {**proof["transcript"], field: other}
+    session = {**proof["session"], "checkpoint": image}
+    native._write(b.bot, session, expected=proof["session"])
+    return {**proof, "session": session, "transcript": image}
+
+
+# macOS gives a volume its device number when it mounts it: after a restart the same file can have another one (#3988).
+SAVED_WITH = pytest.mark.parametrize("field, other", [("device", 0), ("inode", 0), ("tail_sha256", "0" * 64)])
+
+
+@SAVED_WITH
+def test_a_stopped_session_is_the_same_one_although_its_device_number_changed(bound, field, other):
+    proof = _saved_with(bound, field, other)
+    if field == "device":
+        bot_operations.verify_checkpoint_after_stop(bound.bot, proof)
+    else:
+        with pytest.raises(native.NativeSessionError, match="differs from the original proof"):
+            bot_operations.verify_checkpoint_after_stop(bound.bot, proof)
+
+
+@SAVED_WITH
+def test_a_stopped_session_starts_again_although_its_device_number_changed(bound, field, other):
+    b = bound
+    proof = _saved_with(b, field, other)
+    if field == "device":
+        assert native.launch(b.bot, b.label, b.tmpdir, b.account) == ("resume", b.receipt["session_id"])
+    else:
+        with pytest.raises(native.NativeSessionError, match="changed before continuation launch"):
+            native.launch(b.bot, b.label, b.tmpdir, b.account)
+        assert native.read(b.bot) == proof["session"]
+
+
 @pytest.mark.parametrize("mutation", ["prefix", "truncate", "replacement"])
 def test_stopped_proof_allows_appended_session_end_but_refuses_lost_prefix(bound, mutation):
     b = bound
@@ -747,6 +782,90 @@ def test_renew_lets_an_older_bot_without_a_receipt_start_fresh(older):
         native.launch(b.bot, b.label, b.tmpdir, b.account)
     renewed = native.renew(b.bot, b.label, b.tmpdir, b.account)
     assert native.launch(b.bot, b.label, b.tmpdir, b.account) == ("fresh", renewed["session_id"])
+
+
+def _start_cut_off(b, *, mark="4242\n"):
+    """A fresh start whose Claude came up and that ended before its first input: Claude Code
+    writes the transcript with that input, so there is none. The start's own mark is left."""
+    starting = b.bot.parent / "state/pane-send" / f"{b.label}--{b.bot.name}.starting"
+    starting.parent.mkdir(parents=True)
+    starting.write_text(mark)
+    native.renew(b.bot, b.label, b.tmpdir, b.account)
+    mode, sid = native.launch(b.bot, b.label, b.tmpdir, b.account)
+    assert mode == "fresh"
+    b.adapter.pid += 1
+    native.capture(b.bot, b.label, b.tmpdir, b.account, b.adapter, session_start(b.bot, b.account, sid),
+                   caller=os.getpid())
+    receipt = native.read(b.bot)
+    assert receipt["process"] is not None and not Path(receipt["transcript"]).exists()
+    return receipt, starting
+
+
+@pytest.mark.parametrize("earlier_input", [False, True])
+@pytest.mark.parametrize("mark", ["4242\n", ""])
+def test_a_start_cut_off_before_its_first_input_begins_a_new_session(bound, mark, earlier_input):
+    """The mark counts by being there: a power cut can leave it empty."""
+    b = bound
+    cut, starting = _start_cut_off(b, mark=mark)
+    if earlier_input:  # what the session before was given
+        (b.bot / "data/.turn-input").touch()
+        os.utime(b.bot / "data/.turn-input", ns=(0, starting.stat().st_mtime_ns - 1))
+    mode, sid = native.launch(b.bot, b.label, b.tmpdir, b.account, starting=starting)
+    begun = native.read(b.bot)
+    assert mode == "fresh" and sid == begun["session_id"] != cut["session_id"]
+    assert begun["pending"] is True and begun["process"] is None and begun["checkpoint"] is None
+    assert native.predecessor(b.bot, sid) == b.receipt["session_id"]
+    # Cut off once more before Claude is up, the next start begins that same session.
+    assert native.launch(b.bot, b.label, b.tmpdir, b.account, starting=starting) == ("fresh", sid)
+    b.adapter.pid += 1
+    native.capture(b.bot, b.label, b.tmpdir, b.account, b.adapter, session_start(b.bot, b.account, sid),
+                   caller=os.getpid())
+    assert native.confirm(b.bot, expected=begun)["session_id"] == sid
+    assert starting.read_text() == mark
+
+
+@pytest.mark.parametrize("missing", ["mark", "no input since", "no checkpoint"])
+def test_a_session_without_a_transcript_is_refused_unless_its_start_was_cut_off(bound, missing):
+    b = bound
+    cut, starting = _start_cut_off(b)
+    if missing == "mark":  # every start that ends removes it
+        starting.unlink()
+    elif missing == "no input since":
+        (b.bot / "data/.turn-input").touch()
+        os.utime(b.bot / "data/.turn-input", ns=(0, starting.stat().st_mtime_ns + 1))
+    else:
+        image = {"device": 1, "inode": 1, "size": 1, "tail_sha256": "0" * 64}
+        native._write(b.bot, {**cut, "checkpoint": image}, expected=cut)
+    before = native._path(b.bot).read_bytes()
+    with pytest.raises(FileNotFoundError):
+        native.launch(b.bot, b.label, b.tmpdir, b.account, starting=starting)
+    assert native._path(b.bot).read_bytes() == before
+
+
+@pytest.mark.parametrize("captured", [True, False])
+def test_a_start_cut_off_after_something_went_in_continues_its_session(bound, captured):
+    b = bound
+    cut, starting = _start_cut_off(b)
+    if not captured:  # the hook that names the process never landed
+        native._write(b.bot, {**cut, "process": None, "pending": True}, expected=cut)
+    Path(cut["transcript"]).write_bytes(b"the first input\n")
+    assert native.launch(b.bot, b.label, b.tmpdir, b.account, starting=starting) == ("resume", cut["session_id"])
+
+
+def test_the_launch_door_looks_at_the_mark_of_its_own_bot(bound, monkeypatch, capsys):
+    b = bound
+    monkeypatch.setattr("claudlobby.resources.get_resources", lambda: None)
+    cut, starting = _start_cut_off(b)
+    other = starting.rename(starting.with_name(f"{b.label}--other.starting"))
+    args = SimpleNamespace(action="launch", root=str(b.bot.parent), directory=str(b.bot), label=b.label,
+                           tmpdir=str(b.tmpdir))
+    assert native.entry(args) == 6
+    assert "No such file or directory" in capsys.readouterr().err
+    assert native.read(b.bot) == cut
+    other.rename(starting)
+    assert native.entry(args) == 0
+    assert capsys.readouterr().out == f"fresh\t{native.read(b.bot)['session_id']}\n"
+    assert native.read(b.bot)["session_id"] != cut["session_id"]
 
 
 def _missed_capture(b, *, mode, relaunched=True):

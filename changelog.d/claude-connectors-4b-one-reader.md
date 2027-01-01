@@ -1,0 +1,3 @@
+### Changed — one module reads a service's server and guide files (#3402)
+
+`claudlobby/connectors.py` finds and reads `library/mcp/<name>.json` and `library/integrations/<name>.md`, and every part of the package that needs what they hold asks it. When a fleet uses a server file that holds a list, or one whose key or permission section isn't a table, `config validate` and composing fail with an error that names the file, and the bots without that service are still composed. `config validate` reports a guide directly under `library/integrations/` whose key section isn't a table, which composing refuses. A library file whose title is a number or a date composes with that title as text.

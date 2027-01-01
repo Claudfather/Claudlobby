@@ -1,0 +1,3 @@
+### Fixed — a repeated report finds its notice again after an update
+
+A linked report (`assignment progress`, `block`, `return`, `complete` or `fail`) is recorded first and then sends the manager one notice. After an update of the installed version, or a change of the settings, a repeat under the same request ID answered `notification: unknown` without a look at that notice, and `--retry-uncertain` sent nothing. A repeat now says what became of the notice, and an allowed retry sends a refused one, without a second report. A repeated `task nudge`, `task feedback` or `task recheck` says so too, and still sends nothing. Another manager, another destination and another text are refused as before. (#4142)

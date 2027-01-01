@@ -6,7 +6,7 @@ heartbeat sample, and after an IDLE tick it leaves data/.idle in place, which ke
 activity_stuck quiet however long the pane stays that way. So an UNKNOWN tick writes
 data/.unknown, the epoch of the first UNKNOWN tick of the run, re-stamped on every UNKNOWN
 tick as data/.held is, and every other verdict removes it (start-bot.sh removes it when a
-session starts, which harness/validate-bot-change.sh checks). fleet-pulse pages
+session starts, which harness/validate-bot-change.sh checks). fleet-pulse.sh pages
 pane_unknown once the run has lasted OBSERVABILITY_PANE_UNKNOWN_THRESHOLD (default 1800 s,
 the activity_stuck default). Drives the REAL keepalive tick with recording off
 (tests/test_keepalive_usage_limit.py's rig) and the REAL sweep (one stub: tg-post.sh)
@@ -88,4 +88,6 @@ def test_a_pane_unreadable_past_the_threshold_raises_one_pane_unknown(tmp_path, 
     data = unknown[0][1]["data"]
     assert data["unknown_since_epoch"] == now - 31 * MIN
     assert 31 * MIN <= data["unknown_seconds"] < 36 * MIN, data
+    [since] = (root / "state/pulse").glob("*w1.unknown_alerted.since")
+    assert since.read_text() == f"{now - 31 * MIN}|0\n"  # the run's own start (#1089)
     assert _events(root, "activity_stuck") == []

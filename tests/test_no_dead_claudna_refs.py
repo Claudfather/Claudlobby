@@ -31,7 +31,7 @@ SCAN_GLOBS = (
 # (#541 follow-up). Every OTHER dead name in these files still fails the guard —
 # a strictly tighter deferral than a whole-file skip.
 SNOWFLAKE_DEFERRED = (
-    "library/integrations/snowflake.md",
+    "library/connectors/snowflake/guide.md",
     "documentation/integrations.md",
     "documentation/bot-archetypes.md",
 )

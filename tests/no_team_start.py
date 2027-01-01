@@ -12,15 +12,19 @@ with this checkout's resources bound to the fixture's revision.
 from __future__ import annotations
 
 import base64
-from copy import deepcopy
-from dataclasses import replace
+from contextlib import contextmanager, redirect_stderr, suppress
+from copy import copy, deepcopy
+from dataclasses import asdict, replace
 import hashlib
+import json
+import os
 from pathlib import Path
 import shlex
 import shutil
 import sys
 import time
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import yaml
 
@@ -34,6 +38,7 @@ from claudlobby.active_config import read_current_config
 from claudlobby.config_plan import read_rendered
 from claudlobby.git_update import UpdateStore, read_update
 from claudlobby.installation import install_launcher, install_updater
+from claudlobby.supervision_inventory import FileSnapshot, _json_value
 from tests.package_fixtures import source_package
 from tests.test_package_resources import _run, _source_installation
 
@@ -51,13 +56,27 @@ OWNER_ON = (
 OWNER_OFF = "host:\n  jobs:\n    plane-owner:\n      enroll: false\n"
 
 
+@contextmanager
+def nobody_reads():
+    """stderr is a pipe whose reader is gone, as after `2>&1 | head` or a closed terminal."""
+    reader, writer = os.pipe()
+    os.close(reader)
+    stream = os.fdopen(writer, "w", buffering=1)
+    try:
+        with redirect_stderr(stream):
+            yield
+    finally:
+        with suppress(BrokenPipeError):
+            stream.close()
+
+
 def default_on_jobs() -> set[str]:
-    """Every host job the shipped system.yaml switches on."""
+    """Every host job the shipped system.yaml switches on, but the updater's own unit, which has no script."""
     jobs = yaml.safe_load((REPO / "claudlobby/system.yaml").read_text())["host"]["jobs"]
     return {
         name
         for name, item in jobs.items()
-        if (item or {}).get("enroll", True) is not False
+        if (item or {}).get("enroll", True) is not False and (item or {}).get("unit") != "updater"
     }
 
 
@@ -92,8 +111,24 @@ class Native:
         self.calls = []
 
     def read(self, function, *args):
-        assert function == "svc_inventory_catalog", function
-        return f"manager\tLinux\ndirectory\t{self.directory}\n"
+        if function == "svc_inventory_catalog":
+            return f"manager\tLinux\ndirectory\t{self.directory}\n"
+        # The end of an update looks at the notice of a restart that it has just put in, and at nothing else.
+        target = args[-1]
+        assert target.startswith("com.claudlobby.update.restart."), (function, target)
+        installation = self.package.installation
+        updater = str(installation.bin / "claudlobby-update")
+        argv = [updater, "_restart-notice"]
+        if function == "svc_inventory_state":
+            return self.state(self.directory / target, target)
+        if function == "svc_update_job_exec":
+            return json.dumps({"type": "a(sasbttttuii)", "data": [[updater, argv, False, 0, 0, 0, 0, 0, 0, 0]]})
+        assert function == "svc_inventory_properties", function
+        return "\n".join(f"{key}={value}" for key, value in {
+            "Id": target, "LoadState": "loaded", "ActiveState": "inactive", "UnitFileState": "enabled",
+            "FragmentPath": self.directory / target, "DropInPaths": "", "NeedDaemonReload": "no", "Triggers": "",
+            "TriggeredBy": "", "WorkingDirectory": installation.directory, "Environment": "",
+            "ExecStart": f"{{ path={updater} ; argv[]={' '.join(argv)} ; }}"}.items())
 
     def state(self, installed, target):
         if target in self.states:
@@ -115,6 +150,15 @@ class Native:
             self.states[args[1]] = "masked-runtime masked inactive"
         elif function == "svc_activation_resume":
             self.states[args[1]] = args[2]
+        elif function == "svc_activation_retire":
+            if os.path.lexists(args[0]):
+                return SimpleNamespace(returncode=3, stdout="", stderr="still has a definition")
+            self.states.pop(args[1], None)
+        elif function == "svc_restart_notice_enable_exact":
+            output = "enabled"
+        elif function == "svc_restart_notice_remove_exact":
+            Path(args[0]).unlink()
+            output = "removed"
         elif function in {"svc_inventory_state", "svc_activation_snapshot"}:
             output = self.state(args[0], args[1])
         elif function == "svc_activation_quiet":
@@ -177,19 +221,18 @@ def _family_installation(family, tmp_path):
 class Case:
     """One paired, fresh computer: a managed checkout at `before`, with `target` ahead of it."""
 
+    #: What the end of a first start hears from the recorder and the owner service.
+    recorder_answers = owner_answers = True
+
     def __init__(
         self, tmp_path, monkeypatch, *, owner=None, real_job=False, stub_extras=True, home=None
     ):
         """`home`: lay the computer out as the preparation script does, under
         `home/.local/share/claudlobby-browser` (`install`, `data`, and the
         settings at `host-policy/system.yaml`)."""
-        import platform
-        from claudlobby import composer, env_tiers, supervision_inventory
-        from claudlobby.commands import operator_context
         from claudlobby.plane.ids import ensure_host_uid
         from claudlobby.plane.owner_access import OwnerAccess
 
-        self.monkeypatch = monkeypatch
         self.home = home
         if home is None:
             installation = _source_installation(tmp_path)
@@ -209,6 +252,7 @@ class Case:
         (source / "claudlobby/_runtime_scripts/supervisor.sh").write_text(
             "# fixture native support\n"
         )
+        shutil.copy2(REPO / "claudlobby/git_update.py", source / "claudlobby/git_update.py")
         (source / "requirements-runtime.lock").write_bytes(LOCK)
         self.before = _commit(installation, "Current source")
         (source / "templates/candidate.txt").write_text("target bytes\n")
@@ -246,12 +290,22 @@ class Case:
         elif owner == "off":
             settings.write_text(OWNER_OFF)
         self.settings = settings
-        monkeypatch.setenv("CLAUDLOBBY_HOST_SYSTEM_YAML", str(settings))
+        self.stub_extras = stub_extras
         self.native = Native(self.directory, self.package(self.before))
         self.trace, self.dispatches = [], []
         self.job_state = "inactive"
         #: An exception the native layer raises for the next job run, once.
         self.refuse_run = None
+        self._stand_ins(monkeypatch)
+
+    def _stand_ins(self, monkeypatch):
+        """This computer in place of the one the tests run on, until `monkeypatch` is undone."""
+        import platform
+        from claudlobby import composer, env_tiers, supervision_inventory
+        from claudlobby.commands import operator_context
+
+        self.monkeypatch = monkeypatch
+        monkeypatch.setenv("CLAUDLOBBY_HOST_SYSTEM_YAML", str(self.settings))
         # The rendering environment of tests/test_config_staging.py.
         monkeypatch.setattr(
             env_tiers,
@@ -266,12 +320,12 @@ class Case:
         )
         monkeypatch.setattr(composer, "_host_cpu_count", lambda: 4)
         monkeypatch.setattr(composer, "_git", lambda *_: None)
-        if stub_extras:
+        if self.stub_extras:
             monkeypatch.setattr(composer._switches, "missing_extra", lambda *_: None)
         # The native layer.
         monkeypatch.setattr(platform, "system", lambda: "Linux")
         monkeypatch.setattr(
-            operator_context, "require_operator_context", lambda root=None: None
+            operator_context, "require_operator_context", lambda root=None, **_kwargs: None
         )
         monkeypatch.setattr(
             supervision_inventory, "Adapter", lambda _package: self.native
@@ -283,10 +337,23 @@ class Case:
         monkeypatch.setattr(updater, "_application_stage", self.stage)
         monkeypatch.setattr(updater, "_independent_quiet", lambda store: None)
         monkeypatch.setattr(updater, "_prepare_job_support", self._job_support)
-        monkeypatch.setattr(updater, "_retained_job", lambda store: self._jobs(store))
+        monkeypatch.setattr(updater, "_retained_job", lambda store, **kwargs: self._jobs(store))
         monkeypatch.setattr(
-            updater, "_authorize_retained_operator", lambda store, adapter: None
+            updater, "_authorize_retained_operator", lambda store, adapter, **kwargs: None
         )
+
+    def again(self, monkeypatch=None):
+        """This computer as it is now, for tests/prepared_computer.py: its own unit table and lists, so that what
+        happens to either changes nothing of the other. With `monkeypatch`, it is the computer in use."""
+        case = copy(self)
+        case.native, case.monkeypatch = copy(self.native), None
+        for owner in (case, case.native):
+            for name, value in vars(owner).items():
+                if isinstance(value, (dict, list)):
+                    setattr(owner, name, deepcopy(value))
+        if monkeypatch is not None:
+            case._stand_ins(monkeypatch)
+        return case
 
     def package(self, revision):
         """This checkout's resources, bound to the fixture installation at `revision`."""
@@ -307,7 +374,7 @@ class Case:
         return later
 
     def _inventory(
-        self, data_root, declarations, *, adapter=None, only_names=None, **_kwargs
+        self, data_root, declarations, *, adapter=None, only_names=None, absent=None, **_kwargs
     ):
         """The enrollment inventory of the native directory, as the unit table reads it."""
         rows = []
@@ -317,11 +384,18 @@ class Case:
                 continue
             installed = self.directory / name
             state = self.native.state(installed, name)
+            generated = _snapshot(declaration.source) if declaration.source.exists() else None
+            if generated is None:
+                copies = [FileSnapshot.read(installed)] if installed.exists() else []
+                generated = absent[str(declaration.source)].stand_in(declaration.source, copies)
+                if generated is None:
+                    continue
+                generated = _json_value(asdict(generated))
             rows.append(
                 {
                     "target": name,
                     "installed": [_snapshot(installed)] if installed.exists() else [],
-                    "generated": _snapshot(declaration.source),
+                    "generated": generated,
                     "declaration": {
                         "source": str(declaration.source),
                         "scope": declaration.scope,
@@ -350,7 +424,24 @@ class Case:
             require_complete=lambda: SimpleNamespace(payload=lambda: deepcopy(payload))
         )
 
-    def stage(
+    def stage(self, store, stage, **options):
+        """One application stage and what `_application_stage` keeps of it: a refused edit's reason stays on
+        the record, and a stage that worked clears its own earlier error."""
+        try:
+            result = self._stage(store, stage, **options)
+        except updater.MissionConflict as exc:
+            record = store.load()
+            if record.get("mission_edit") and stage in {"render", "prepare"}:
+                updater._keep_stage_error(store, record, stage, str(exc))
+            raise
+        record = store.load()
+        if record is not None and (record.get("stage_error") or {}).get("stage") == stage:
+            record.pop("stage_error")
+            store.save(record)
+            return result if stage == "authorize" else record
+        return result
+
+    def _stage(
         self,
         store,
         stage,
@@ -361,17 +452,19 @@ class Case:
         initialization=None,
         convert_sealed=False,
         mission_owner=False,
+        settings=False,
+        require_basis=None,
     ):
         """One application stage, as update_entry.main runs it, in this process."""
         store._assert_locked()
         if mission_owner:
             assert stage == "authorize" and initialization is None and not convert_sealed
+        if settings:
+            assert stage == "authorize" and initialization is None and not convert_sealed and not mission_owner
         record = store.load()
         self.trace.append(stage)
         if stage == "authorize":
-            pending = record is not None and (
-                record["phase"] != "done" or record.get("health_errors")
-            )
+            pending = updater._pending(record) and not updater._notice_incomplete(record)
             scope = (
                 initialization
                 if initialization is not None
@@ -386,19 +479,24 @@ class Case:
                 snapshot = read_current_config(
                     store.root, installation=self.installation, revision=revision
                 )
-                authorized = {
-                    "directory": snapshot["supervision"]["directory"],
-                    "revision": snapshot["revision"],
-                }
+                authorized = update_entry._publication_facts(store, snapshot, self.native)
             return {**authorized, "interpreter": str(self.python)}
         if stage == "retire-render" and record["phase"] == "prepare":
             update_entry._retire_unconsented_render(store)
+        elif stage == "retire-render" and record["phase"] == "quiesce":
+            update_entry._retire_closed_update(store)
         elif stage == "retire-render":
-            update_entry._retire_completed_render(store)
+            update_entry._retire_completed_render(store, self.native, require_basis=require_basis)
         elif stage == "render":
             update_entry._render_candidate(
                 store, record, self.package(record["target"])
             )
+        elif stage == "connectors":
+            # An update runs each stage in a process of its own; this one sets PATH for its process.
+            with patch.dict(os.environ):
+                update_entry._install_connectors(
+                    store, record, self.package(record["target"])
+                )
         elif stage == "prepare":
             update_operation.prepare_operation(
                 store,
@@ -409,6 +507,11 @@ class Case:
                 record["request_id"],
                 initialize=record.get("initialization_scope") is not None,
             )
+        elif stage == "check-inputs":
+            if record.get("update_intent"):
+                update_operation.verify_prepared_update(store, self.native)
+            else:
+                update_operation.look_again(store, self.native)
         elif stage == "quiesce":
             update_operation.quiesce_operation(store, self.native)
         elif stage == "quiet":
@@ -416,7 +519,13 @@ class Case:
         elif stage == "publish":
             update_operation.publish_operation(store)
         elif stage == "restore":
-            update_operation.restore_operation(store, self.native)
+            from claudlobby.plane.daemon import socket_path
+
+            # Nothing runs behind these native answers, so the services answer here.
+            with (patch("claudlobby.plane.daemon.probe_daemon",
+                        lambda path: path == socket_path(self.root) and self.recorder_answers),
+                  patch.object(update_operation, "_owner_answers", lambda _service: self.owner_answers)):
+                update_operation.restore_operation(store, self.native)
         else:
             raise AssertionError(stage)
         return store.load()
@@ -455,7 +564,11 @@ class Case:
                 _publish_missing(job.source, job.content)
                 _publish_missing(job.installed, job.content)
 
+        from claudlobby import update_job
         jobs = SimpleNamespace(
+            verify_update_job_runner=lambda *args, **kwargs: {"native_member": True},
+            set_restart_notice=update_job.set_restart_notice,
+            observe_restart_notice=update_job.observe_restart_notice,
             _definition=lambda *_args, **_kwargs: job,
             prepare_update_job=prepare,
             bind_update_job=lambda *_args: None,
@@ -505,8 +618,15 @@ class Case:
             patch.setattr(updater, "_RUNTIME_POLL", 0.01)
             patch.setattr(updater, "_RUNTIME_STOP", 20)
             patch.setattr(time, "sleep", sleep)
-            with UpdateStore(self.installation) as store:
-                result = updater.run_prepared_update(store)
+            # Use the worker's real entry and outcome for dispatched jobs.
+            # The direct stage tests can also run without a native dispatch.
+            if (read_update(self.installation).get("job_dispatch") or {}).get("state") == "pending":
+                updater._run_native_update(self.installation)
+                # The worker saves the final outcome in its finally block.
+                result = read_update(self.installation)
+            else:
+                with UpdateStore(self.installation) as store:
+                    result = updater.run_prepared_update(store)
         self.polls = count[0]
         assert not at, f"the updater never waited for polls {sorted(at)}"
         return result

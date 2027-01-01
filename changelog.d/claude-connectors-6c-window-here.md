@@ -1,0 +1,3 @@
+### Added — type a key in your browser at the computer itself (#3404)
+
+`claudlobby --fleet TEAM connector keys set NAME --window` opens the key window in the browser of the computer that you sit at, and without a name it takes several keys that you paste as YAML, TOML or `.env` lines. It is the same window that the website opens, with the same checks and the same one yes. The page asks for ten letters that the terminal shows, and only this computer can reach it. The terminal says at the end what was saved and whether an old key can go. Leave `--window` out, and the command asks in the terminal as before. It needs the computer's own screen: over SSH, or on Linux without a screen, it says so and changes nothing.

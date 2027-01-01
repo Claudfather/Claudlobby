@@ -19,7 +19,7 @@ ps -o pid,ppid,lstart,command -p <pid>                # ppid 1 (init/launchd) = 
 cat <state-dir>/bot.pid                                # who owns the slot on paper
 ```
 
-An orphan's tell: `ppid == 1` and a start date matching a long-dead session. On Linux, `bridge_state` (lib-common) automates exactly this ownership walk; on macOS it returns `unknown` — see the issue tracking the port.
+An orphan's tell: `ppid == 1` and a start date matching a long-dead session. `bridge_state` (lib-common) automates exactly this ownership walk; on macOS it reads ownership with `ps eww`.
 
 ## Fix
 
@@ -27,6 +27,6 @@ An orphan's tell: `ppid == 1` and a start date matching a long-dead session. On 
 
 ## Prevention / fleet posture
 
-- Fleet bots on Linux are covered: `bridge_state`'s ancestor walk reads a reparented orphan as `no_bridge`, and fleet-pulse raises `bridge_down` within a pulse interval.
-- macOS hosts (and interactive dev machines) have no detection today — ownership-check port + host-level orphan reaper are tracked as framework work.
+- Fleet bots on Linux and macOS are covered: `bridge_state`'s ancestor walk reads a reparented orphan as `no_bridge`, and fleet-pulse raises `bridge_down` within a pulse interval.
+- Interactive dev machines have no detection today.
 - The plugin-level defects (no 409 backoff, no parent-death watchdog, unserviced TERM) are upstream; the fleet defense stands regardless.

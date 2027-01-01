@@ -17,13 +17,79 @@ def _receipt_data(observation) -> dict:
             "integrity_verdict": observation.integrity_verdict}
 
 
+def _list_lines(data: dict, since_at: str, until: str | None, fleet_uid: str) -> tuple[str, ...]:
+    """One line per message, tab-separated: ID, time, from, to, kind, receipt observation and integrity verdict,
+    then what the page holds.
+
+    The last two are the words of `message receipt`, both `not_applicable` where the receiver is no bot. A bot of
+    the selected fleet goes by its name and another as FLEET/NAME, which --from and --to take. Times are written
+    as `task list` writes them, in this computer's zone.
+    """
+    from datetime import datetime, timezone
+
+    from ..message_queries import _utc_key
+    from ..plain_words import local_zone, visible, when
+
+    try:
+        zone = local_zone()
+    except (OSError, ValueError):
+        zone = timezone.utc
+
+    def clock(recorded: str) -> str:
+        moment = datetime.fromisoformat(_utc_key(recorded))  # as the query reads it: any number of fraction digits
+        try:
+            return when(moment, zone)
+        except OverflowError:  # year 9999 or 1, where the zone's own time falls outside the calendar
+            return when(moment, timezone.utc)
+
+    def party(identity: dict | None) -> str:
+        if identity is None:
+            return "-"
+        alias = identity["alias"]
+        if alias.startswith("bot:"):
+            alias = alias[4:]
+            if identity["fleet_uid"] == fleet_uid:
+                alias = alias.split("/", 1)[1]
+        return visible(alias)
+
+    lines = []
+    for item in data["items"]:
+        to = item["destination"]
+        observation, verdict = item["receipt_observation"], item["integrity_verdict"]
+        if to is None or not to["alias"].startswith("bot:"):
+            observation = verdict = "not_applicable"
+        elif observation == "pending":
+            observation = "unavailable"  # as `message receipt` words proof that is still queued
+        lines.append("\t".join((item["message_id"], clock(item["occurred_at"]), party(item["sender"]), party(to),
+                                visible(item["message_class"]), observation, verdict)))
+    summary = f"Messages on this page: {len(lines)}, since {clock(since_at)}"
+    if until is not None:
+        summary += f" until {clock(until)}"
+    if not data["next_cursor"]:
+        return (*lines, summary + ". This is the last page.")
+    return (*lines, summary + ". The list goes on: --cursor continues it.", f"next_cursor: {data['next_cursor']}")
+
+
+def _reply_lines(reply) -> tuple[str, ...]:
+    """The reply in the form of `message show`: its ID, from, to and whether the text is whole, then the text."""
+    from ..plain_words import visible, visible_lines
+
+    header = "\t".join((reply.message_id, visible(reply.sender.alias), visible(reply.destination.alias), reply.content))
+    if reply.content == "withheld":
+        return header, "[content withheld]"
+    if reply.body is None:
+        return header, "[content unavailable]"
+    words = (header, visible_lines(reply.body))
+    return (*words, "[content partial]") if reply.content == "partial" else words
+
+
 def _read(args) -> CommandOutput:
     from ..activation_state import ActivationError
     from ..active_config import runtime_read_stamp
     from ..config_plan import PlanError
     from ..context import BotNotFoundError
     from ..message_queries import (MessageQueryError, list_messages, receipt, resolve_message_reference,
-                                   show_message, wait_for_reply)
+                                   show_message_and_request, wait_for_reply)
     from ..operation_context import (
         OperationContextError, OperationContextUnavailableError, _MissingHumanIdentity,
         _local_operator_alias, bind_task_context, resolve_operation_scope,
@@ -32,6 +98,7 @@ def _read(args) -> CommandOutput:
     from ..plane.migrations import DowngradeError
     from ..plane.schema_state import PendingMigrationError
     from ..releases import ReleaseError
+    from ..waiting_messages import standing
 
     release_id = None
     try:
@@ -50,15 +117,17 @@ def _read(args) -> CommandOutput:
         if args.public_command == "message.list":
             data = list_messages(ctx, since=args.since, until=args.until, sender=args.sender,
                                  recipient=args.recipient, kind=args.kind, limit=args.limit,
-                                 cursor=args.cursor, selection=selected.cursor_scope)
-            lines = ()
+                                 cursor=args.cursor, selection=selected.cursor_scope,
+                                 not_arrived=args.not_arrived)
+            since_at = data.pop("since_at")  # for the lines only: --json keeps its fields
+            lines = () if args.json else _list_lines(data, since_at, args.until, ctx.fleet_uid)
         else:
             # A point read also takes a prefix of a readable message's ID (#2380).
             message_id = resolve_message_reference(ctx, args.message_id)
 
         if args.public_command == "message.show":
-            message = show_message(ctx, message_id)
-            data = {"message": asdict(message)}
+            message, sent = show_message_and_request(ctx, message_id)
+            data = {"message": {**asdict(message), **sent}}
             header = (f"{message.message_id}\t{message.sender.alias}\t"
                       f"{message.destination.alias if message.destination else '-'}\t{message.content}")
             if message.content == "withheld":
@@ -67,12 +136,20 @@ def _read(args) -> CommandOutput:
                 lines = (header, message.body or "", "[content partial]")
             else:
                 lines = (header, message.body if message.body is not None else "[content unavailable]")
+            if sent:  # always the second line, so a body cannot pose as it
+                lines = (header, f"request {sent['request_id'] or '-'}", *lines[1:])
             lines = note_prefix(data, lines, args.message_id, message.message_id)
         elif args.public_command == "message.receipt":
             observation = receipt(ctx, message_id, destination=args.destination, wait=args.wait)
             data = _receipt_data(observation)
+            waits = standing(destination.paths.root, message_id)
+            if waits is not None:
+                data["waiting"] = waits
             if observation.code is not None:
                 failure = (observation.code, observation.reason or "message receipt is incomplete")
+                if waits is not None:
+                    failure = (observation.code, "the message was not typed yet: it waits until its recipient is free, at the "
+                                                 f"latest until {waits['held_until']}")
             lines = note_prefix(data, (f"{observation.message_id}\t{observation.receipt_observation}\t"
                                        f"{observation.integrity_verdict}",),
                                 args.message_id, observation.message_id)
@@ -85,6 +162,8 @@ def _read(args) -> CommandOutput:
             lines = note_prefix(data, ((f"{observation.message_id}\t{observation.reply.message_id}",)
                                        if observation.reply else ()),
                                 args.message_id, observation.message_id)
+            if observation.reply:  # the command's own lines first, then the reply
+                lines = (*lines, *_reply_lines(observation.reply))
         selected.check(destination.paths.root, package=destination.paths.package, message='active message selection changed during read')
         data.update(selected.provenance)
         if failure is not None:

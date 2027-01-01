@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import re
 
+from .. import connectors
 from ..paths import INSTRUCTION_FILE_NAMES
 from ..command_result import CommandFailure, CommandOutput
 
 
 _SLUG = re.compile(r"[a-z][a-z0-9_-]*\Z")
 _MARKDOWN = (
-    ("expertise", "Expertise"), ("integrations", "Integrations"),
+    ("expertise", "Expertise"),
     ("protocols", "Protocols"), ("guardrails", "Guardrails"),
     ("principles", "Principles"), ("resources", "Resources"),
     ("lessons", "Lessons"), ("post_actions", "Post-actions"),
@@ -72,22 +73,30 @@ def _walk_voices(paths) -> list[dict]:
 
 
 def _list(paths) -> CommandOutput:
+    from ..plane.team_words import PARTS
+
     categories = {kind: _walk_markdown(paths, kind) for kind, _label in _MARKDOWN}
-    categories["mcp"] = ([{"name": path.stem, "source": "base"}
-                           for path in sorted(paths.base_mcp.glob("*.json"))]
-                         if paths.base_mcp.is_dir() else [])
+    for job in categories["expertise"]:
+        # A team's own file can say something else, so only a shipped job gets its line.
+        if job["source"] == "base" and ("expertise", job["name"]) in PARTS:
+            job["line"] = PARTS["expertise", job["name"]][0]
+    services = (*connectors.servers(paths), *connectors.all_guides(paths))
+    own = {service.name for service in services if not service.shipped}
+    categories["connectors"] = [{"name": name, "source": "overlay" if name in own else "base"}
+                                for name in sorted({service.name for service in services})]
     categories["skills"] = _walk_skills(paths)
     categories["tools"] = [{"name": name, "source": "overlay" if overlay else "base"}
                            for name, overlay in sorted(paths.library_dir_names("tools", "tool.yaml").items())]
     categories["voices"] = _walk_voices(paths)
-    labels = (*_MARKDOWN, ("mcp", "MCP fragments (base only)"),
+    labels = (*_MARKDOWN, ("connectors", "Connectors"),
               ("skills", "Skills"), ("tools", "Tools"), ("voices", "Voices"))
     lines = []
     for kind, label in labels:
         lines.append(f"{label}:")
         for item in categories[kind]:
             name = f"voices/{item['name']}" if kind == "voices" else item["name"]
-            lines.append(f"  {name}{' (override)' if item['source'] == 'overlay' else ''}")
+            said = f": {item['line']}" if "line" in item else ""
+            lines.append(f"  {name}{' (override)' if item['source'] == 'overlay' else ''}{said}")
     overlay = None
     if paths.fleet_dir:
         overlay = (paths.fleet_dir.relative_to(paths.root).as_posix()

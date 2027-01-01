@@ -42,7 +42,8 @@ PLIST_NAME="$BOT_SERVICE.plist"
 PLIST_SRC="$BOT_DIR/$PLIST_NAME"
 
 if [ ! -f "$PLIST_SRC" ]; then
-    echo "install-bot.sh: expected $PLIST_SRC not found — apply the configuration with 'claudlobby --root <data-root> host update apply FULL_COMMIT_SHA'" >&2
+    echo "install-bot.sh: expected $PLIST_SRC not found" >&2
+    echo "  'claudlobby config apply' puts the published files back, this one or a changed bot.conf, and names them before it asks" >&2
     exit 1
 fi
 

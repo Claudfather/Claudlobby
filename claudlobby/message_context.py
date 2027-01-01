@@ -6,7 +6,7 @@ configuration and identities, never Plane, bot.conf or mutable authoring. It aut
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 import re
 
@@ -15,7 +15,7 @@ from .activation_identity import read_current_identity_bindings
 from .activation_state import ActivationError
 from .context import Context
 from .message_transport import TransportDestination
-from .operation_context import bind_task_context, resolve_operation_scope
+from .operation_context import bind_task_context, caller_session_uid, resolve_operation_scope
 from .request_receipts import MessageRouteBinding, NativeDestination, RecordedReplyBinding, same_native_route
 from .resources import PackageResources
 from .supervision import build_supervision_spec
@@ -45,6 +45,7 @@ class MessageRoute:
     manager_destination: TransportDestination
     revision: str | None = None
     config_fingerprint: str | None = None
+    session_uid: str | None = None
 
     def receipt_binding(self) -> MessageRouteBinding:
         """Retain the route's historical targets before recording or transport."""
@@ -115,14 +116,12 @@ def matches_retained_operator_route(destination, stamp, view):
     source = ids["fleets"][name]
     target = ids["fleets"][peer_name]
     manager = selected.fleet.manager
-    matches = (source["fleet_uid"] == view.fleet_uid
-               and source["manager_uid"] == route.manager_uid
-               and route.manager_alias == f"bot:{name}/{manager}"
-               and route.peer_fleet_uid == target["fleet_uid"]
-               and route.recipient_alias == f"bot:{peer_name}/{bot}"
-               and target["bots"][bot] == view.recipient_uid
-               and route.peer_destination == _native_destination(_transport(peer, bot))
-               and route.manager_destination == _native_destination(_transport(selected, manager)))
+    now = replace(route, manager_uid=source["manager_uid"], manager_alias=f"bot:{name}/{manager}",
+                  manager_destination=_native_destination(_transport(selected, manager)),
+                  peer_fleet_uid=target["fleet_uid"], recipient_alias=f"bot:{peer_name}/{bot}",
+                  peer_destination=_native_destination(_transport(peer, bot)))
+    matches = (source["fleet_uid"] == view.fleet_uid and target["bots"][bot] == view.recipient_uid
+               and same_native_route(route, now, view.operation))
     published.check()
     return matches
 
@@ -149,17 +148,19 @@ def resolve_message_route(target: str, *, root: Path | None = None, fleet: str |
     any recording or transport.
     """
     selected, origin = resolve_operation_scope(root=root, fleet=fleet, package=package)
-    return _route(target, selected, origin, caller_context)
+    return _route(target, selected, origin, caller_context,
+                  session_uid=caller_session_uid() if origin is not None else None)
 
 
 def resolve_held_route(frozen: MessageRouteBinding, *, root: Path, package: PackageResources,
                        selected_fleet: str, sender_fleet: str | None, sender_bot: str | None,
-                       human_alias: str | None) -> MessageRoute:
+                       human_alias: str | None, operation: str | None = None) -> MessageRoute:
     """Resolve again the route of a message held while its recipient restarted for an update.
 
     The sender is the one the held request recorded, not this process's environment, so
     the result must name every party and native target the request froze; anything else
-    refuses. It authorizes nothing the original send had not.
+    refuses, but for another lead where the request's ``operation`` allows it
+    (same_native_route). It authorizes nothing the original send had not.
     """
     selected = resolve_active_context(root=root, fleet=selected_fleet, package=package)
     if sender_bot is not None:
@@ -168,14 +169,15 @@ def resolve_held_route(frozen: MessageRouteBinding, *, root: Path, package: Pack
     else:
         origin, caller_context = None, bind_task_context(selected, operator_alias=human_alias)
     target = frozen.recipient_alias.removeprefix("bot:")
-    route = _route(target, selected, origin, caller_context)
-    if not same_native_route(frozen, route.receipt_binding()):
+    # The updater has no session of its own to attribute to the recorded sender.
+    route = _route(target, selected, origin, caller_context, session_uid=None)
+    if not same_native_route(frozen, route.receipt_binding(), operation):
         raise MessageContextError("held message route differs from its frozen request")
     return route
 
 
 def _route(target: str, selected: Context, origin: Context | None,
-           caller_context: TaskOperationContext | None) -> MessageRoute:
+           caller_context: TaskOperationContext | None, *, session_uid: str | None) -> MessageRoute:
     if origin is None:
         if (not isinstance(caller_context, TaskOperationContext)
                 or not caller_context.caller.alias.startswith("human:")
@@ -233,7 +235,8 @@ def _route(target: str, selected: Context, origin: Context | None,
                         source_ids["host_uid"], caller_fleet_uid,
                         selected_ids["fleet_uid"], peer_ids["fleet_uid"], caller,
                         recipient, manager, _transport(peer, bot_id),
-                        _transport(selected, manager_id), selection["revision"], selection["config_fingerprint"])
+                        _transport(selected, manager_id), selection["revision"], selection["config_fingerprint"],
+                        session_uid=session_uid)
 
 
 @dataclass(frozen=True)
@@ -253,6 +256,7 @@ class HumanReplyRoute:
     peer: TaskActor
     revision: str | None = None
     config_fingerprint: str | None = None
+    session_uid: str | None = None
 
     def receipt_binding(self, parent_message_id: str) -> RecordedReplyBinding:
         return RecordedReplyBinding(
@@ -292,7 +296,8 @@ def resolve_human_reply_route(sender: TaskActor, *, root: Path | None = None,
     caller = TaskActor(ids["bots"][origin.bot_id], f"bot:{origin.fleet.name}/{origin.bot_id}")
     return HumanReplyRoute(origin, selected, selection["activation_id"], selection["plan_id"],
                            selection["release_id"], ids["host_uid"], ids["fleet_uid"],
-                           ids["fleet_uid"], caller, sender, selection["revision"], selection["config_fingerprint"])
+                           ids["fleet_uid"], caller, sender, selection["revision"], selection["config_fingerprint"],
+                           session_uid=caller_session_uid())
 
 
 class OwnerNotReady(MessageContextError):
@@ -393,12 +398,14 @@ def resolve_owner_opening_route(*, root: Path | None = None, fleet: str | None =
         raise MessageContextError(f"active identity bindings differ from frozen fleet {selected.fleet.name}")
     opening = team_opening(selected.paths.root, selected.fleet.name)
     caller = TaskActor(ids["bots"][origin.bot_id], f"bot:{origin.fleet.name}/{origin.bot_id}")
-    if opening.fleet_uid != ids["fleet_uid"] or opening.lead_uid != caller.uid:
-        raise MessageContextError("the team's start names another team or lead")
+    if opening.fleet_uid != ids["fleet_uid"]:
+        raise MessageContextError("the team's start names another team")
+    if opening.lead_uid != caller.uid:  # one that leads since then: its first prompt knows this answer
+        raise NotGoallessStart("only the bot that led the team at its start opens with its person")
     if _current_selection(selected.paths) != selection:
         raise MessageContextError("active host selection changed during message resolution")
     route = HumanReplyRoute(origin, selected, selection["activation_id"], selection["plan_id"],
                             selection["release_id"], ids["host_uid"], ids["fleet_uid"],
                             ids["fleet_uid"], caller, opening.person, selection["revision"],
-                            selection["config_fingerprint"])
+                            selection["config_fingerprint"], session_uid=caller_session_uid())
     return route, opening

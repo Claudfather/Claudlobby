@@ -252,8 +252,8 @@ def test_view_carries_the_machine_status_beside_the_phrase(tmp_path):
 
 def test_view_excludes_the_received_row_from_the_display_tx(tmp_path):
     """fold F4 (view half): `received` is the receiver's proof, rendered ONLY as
-    delivery_state. It must not enter the display tx list, or app.js's latest-tx
-    would show the raw token "received" as the newest carrier state."""
+    delivery_state. It must not enter the display tx list, or a screen that shows
+    the latest tx would print the raw token "received"."""
     _seed(tmp_path)
     msgs = _channel(tmp_path)
     m1 = msgs[_mid("1")]

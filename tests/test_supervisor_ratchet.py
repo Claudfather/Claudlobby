@@ -77,6 +77,8 @@ import json
 import re
 from pathlib import Path
 
+import pytest
+
 REPO_DIR = Path(__file__).resolve().parent.parent
 LIB_DIR = REPO_DIR / "claudlobby/_runtime_scripts"
 ALLOWLIST_PATH = Path(__file__).resolve().parent / "supervisor_ratchet_allowlist.json"
@@ -137,6 +139,7 @@ def _allowlist() -> dict[str, int]:
     return json.loads(ALLOWLIST_PATH.read_text())
 
 
+@pytest.mark.pin("the count of direct supervisor calls", steps="the note at the top of tests/test_supervisor_ratchet.py")
 def test_no_new_or_grown_direct_supervisor_calls():
     current = _current_counts()
     allowed = _allowlist()
@@ -208,6 +211,17 @@ def test_allowlist_has_no_zero_count_entries():
     )
 
 
+#: `start-again` in host-install-v1.sh removes a first start that did not finish, also when the installed version,
+#: its supervisor.sh included, is what is broken. It has this one line, for this account's own units only.
+START_AGAIN_LINE = '        result = self.runner(["/usr/bin/systemctl", "--user", *arguments], env=self.env, timeout=100)'
+START_AGAIN_VERBS = {"show", "stop", "start", "disable", "reset-failed", "daemon-reload"}
+
+
+def _start_again_calls(source):
+    """The first word of each call through START_AGAIN_LINE, None for one that is not written out."""
+    return [match[1] for match in re.finditer(r'\.call\(\s*(?:"([^"]*)")?', source)]
+
+
 def test_preinstall_native_calls_have_one_fixed_root_exception():
     """A pre-install root must never execute the user-owned bot adapter."""
     adapter = REPO_DIR / "claudlobby/preinstall/linux-system-v1.sh"
@@ -223,8 +237,16 @@ def test_preinstall_native_calls_have_one_fixed_root_exception():
             if path.name == "host-readiness-probe.sh" and (line == "systemctl=false; launchctl=false"
                     or re.fullmatch(r"if command -v (systemctl|launchctl) >/dev/null 2>&1; then \1=true; fi", line)):
                 continue
+            if path.name == "host-install-v1.sh" and line == START_AGAIN_LINE:
+                continue
             unexpected.append(f"{path.name}:{number}")
     assert not unexpected, f"new preinstall native door outside the fixed root bundle: {unexpected}"
+
+
+def test_start_again_asks_systemd_on_one_line_and_with_six_verbs():
+    source = (REPO_DIR / "claudlobby/preinstall/host-install-v1.sh").read_text()
+    assert source.splitlines().count(START_AGAIN_LINE) == 1
+    assert set(_start_again_calls(source)) == START_AGAIN_VERBS
 
 
 def test_fixed_root_exception_does_not_grow_into_bot_supervision():
@@ -239,8 +261,16 @@ def test_fixed_root_exception_does_not_grow_into_bot_supervision():
     current = {name: source.count(f'"/usr/bin/{name}"') for name in ("systemctl", "systemd-run", "loginctl", "launchctl")}
     # The team account (16-02 C2): one fixed useradd, and no other account tool.
     current["/usr/sbin/useradd"] = source.count('"/usr/sbin/useradd"')
-    assert source.count("[SYSTEMCTL,") == 5
-    assert current == {"systemctl": 1, "systemd-run": 1, "loginctl": 1, "launchctl": 0, "/usr/sbin/useradd": 1}
+    # show, --version, the trial's fixed manager effect, and the relay socket's
+    # activation: daemon-reload, enable --no-reload, daemon-reload, start, and
+    # disable --no-reload when the second check refuses (#3241).
+    assert source.count("[SYSTEMCTL,") == 8
+    # systemd-run: the card's own worker, and the unit that fetches the page browser
+    # once the card has completed. That one runs this same bundle and nothing else.
+    fetches = source[source.index("def page_browser_start("):].split("\n\n\n")[0]
+    assert fetches.count('"/usr/bin/systemd-run"') == 1
+    assert '"/bin/sh", str(artifact_path(record["artifact_sha256"])), "_page_browser", record["request_id"]])' in fetches
+    assert current == {"systemctl": 1, "systemd-run": 2, "loginctl": 1, "launchctl": 0, "/usr/sbin/useradd": 1}
     tools = ("useradd", "usermod", "userdel", "groupadd", "groupmod", "groupdel", "gpasswd", "chage", "passwd",
              "chpasswd", "adduser", "deluser", "newusers")
     assert re.findall(r'"/usr/s?bin/(' + "|".join(tools) + r')"', source) == ["useradd"]

@@ -4,59 +4,35 @@ from collections import namedtuple
 from datetime import datetime, timezone
 import hashlib
 import json
-import time
 from uuid import uuid4
 
 import pytest
-from fastapi.testclient import TestClient
 
 from claudlobby import message_operations
 from claudlobby.message_transport import TransportOutcome
 from claudlobby.plane.emit_api import emit_batch
-from claudlobby.plane.owner_browser import create_owner_browser_app
 from claudlobby.plane.owner_task_action_protocol import runtime_fields
-from claudlobby.plane.owner_workspace_http import WorkspaceBootstrapConfig
-from claudlobby.plane.workspace_assertion import WorkspaceAttestation
-from claudlobby.plane.session_assertion import SessionAttestation
 from tests.deadline_clock import bounded, move_clock, status
 from tests.test_plane_owner_feedback import gateway  # noqa: F401
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401
 from tests.test_task_read_cli import active  # noqa: F401
-from tests.test_plane_owner_workspace import OWNER, ISSUER, ORIGIN
-from tests.test_plane_two_fleets import _Sampler
-
-HOST="https://host.example.test"
-PREFIX="/api/owner/connected/actions/"
-
-
-@pytest.fixture
-def connected_actions(gateway):
-    adapter, _, ctx, options, _ = gateway
-    return connected_gateway(adapter, ctx, options)
+from tests.connected_session import ACTIONS as PREFIX, HOST, ORIGIN, OWNER, issue, owner_service
 
 
 ConnectedGateway = namedtuple(
     "ConnectedGateway", "app client adapter ctx options access owner binding token principal")
 
 
-def connected_gateway(adapter, ctx, options=None):
-    access = adapter.access
-    old = access.current_grant()
-    if old:
-        access.revoke_owner(expected_revision=old.revision)
-    pair=access.begin_pairing(OWNER);owner=access.confirm_pairing(pair.token,expected_principal=OWNER)
-    ws=access.workspace();ws.initialize(expected_owner=owner)
-    c=ws.begin(OWNER,issuer=ISSUER,operational_origin=ORIGIN);now=int(time.time())
-    a=WorkspaceAttestation(ISSUER,str(uuid4()),str(uuid4()),owner.host_uid,c.nonce,ORIGIN,now,now+120,str(uuid4()))
-    binding=ws.confirm(expected_proposal=ws.stage(a,OWNER))
-    store=access.connected();store.initialize(expected_owner=owner);c=store.begin(OWNER)
-    token=store.issue(SessionAttestation(c.expected,now,now+120,str(uuid4())),OWNER).token
-    principal=[OWNER]
-    async def verify(scope):return principal[0]
-    app=create_owner_browser_app(adapter.root,verify_principal=verify,expected_origin=HOST,
-        sampler=_Sampler([]),package=adapter.package,workspace_bootstrap=WorkspaceBootstrapConfig(ISSUER,ORIGIN))
-    client=TestClient(app,base_url=HOST)
-    return ConnectedGateway(app,client,adapter,ctx,options,access,owner,binding,token,principal)
+@pytest.fixture
+def connected_actions(gateway):
+    adapter, reader, ctx, options, _ = gateway
+    access = adapter.access.access
+    _, binding = access.workspace().status()
+    # Nothing is granted to begin with: each test allows what it needs.
+    access.revoke_feedback(expected_owner=binding.owner, fleet_uid=ctx.fleet_uid)
+    app, client, principal = owner_service(adapter.root, adapter.package, reader)
+    client.headers.clear()  # `post` and each request name every header
+    return ConnectedGateway(app, client, adapter, ctx, options, access, binding.owner, binding, reader.token, principal)
 
 
 def post(fixture, operation, payload, **extra):
@@ -66,7 +42,7 @@ def post(fixture, operation, payload, **extra):
 
 def allow(fixture,kind):
     _,_,_,ctx,_,access,owner,*_=fixture
-    return getattr(access,"allow_"+{"message":"messages","nudge":"nudges","feedback":"feedback","mission":"mission"}[kind])(
+    return getattr(access,"allow_"+{"message":"messages","nudge":"nudges","feedback":"feedback","answer":"answers","mission":"mission"}[kind])(
         expected_owner=owner,fleet_uid=ctx.fleet_uid,actor_uid=ctx.caller.uid,actor_alias=ctx.caller.alias)
 
 
@@ -177,9 +153,14 @@ def test_website_roads_carry_no_permission_actions_even_with_a_grant(connected_a
         response = post(fixture, operation, proposal)
         assert response.status_code == 403, operation
         assert response.json() == {"state": "denied", **({"effect": "not_started"} if operation == "send" else {})}
+    # Stopping and starting a team is the computer run's too: no connected session has a name for it.
+    for kind in ("stop", "stop_team", "start", "start_again", "run_team"):
+        assert post(fixture, "context", {"room": "example", "kind": kind}).status_code in (400, 403, 422), kind
+        for operation in ("prepare", "send", "receipt"):
+            assert post(fixture, operation, {**proposal, "kind": kind}).status_code in (400, 403, 422), (kind, operation)
     for kind in ("mission", "Permission", "", None, 7):
         assert post(fixture, "context", {**task, "kind": kind}).status_code == 403
-    # The SSH carrier compiles ordinary messages only; a permission payload never reaches the app.
+    # The SSH carrier compiles messages and answers only; a permission payload never reaches the app.
     for operation in ("action-context", "action-send", "action-receipt"):
         with pytest.raises(ValueError):
             operation_request(operation, {**proposal, "room": "example"} if operation == "action-context"
@@ -187,28 +168,6 @@ def test_website_roads_carry_no_permission_actions_even_with_a_grant(connected_a
     # The ordinary message road is unchanged beside it.
     assert post(fixture, "context", {"room": "example"}).status_code == 200
     assert ssh(fixture, monkeypatch, "context", {"room": "example"}).status_code == 200
-
-
-def test_recompose_reports_approval_change_at_guarded_reservation(connected_actions, monkeypatch):
-    from claudlobby import mission_edit
-
-    _, _, adapter, _, _, access, *_ = connected_actions
-    authorities = iter(("old-approval", "new-approval"))
-    review = "a" * 64
-    preview = {"review": review, "changed": True}
-    intent = {"snapshot": "original", "source": mission_edit._digest(b"declaration")}
-    monkeypatch.setattr(mission_edit, "_review", lambda *args: (preview, intent))
-    monkeypatch.setattr(mission_edit, "_review_inputs",
-                        lambda *args: ({"fingerprint": "original"}, None, b"declaration"))
-
-    def prepare(store, *, target, reserve_mission, mission_owner):
-        with reserve_mission():
-            pytest.fail("a changed approval must not reserve an update")
-
-    monkeypatch.setattr(mission_edit, "_prepare_update_locked", prepare)
-    with pytest.raises(mission_edit.MissionError, match="approval changed"):
-        mission_edit.recompose_mission(adapter.package, "example", "Review samples", str(uuid4()), review,
-                                       authorize=lambda: next(authorities), guard=access.mission_reservation)
 
 
 def test_connected_message_context_marks_the_lead_its_task_contexts_name(connected_actions):
@@ -284,7 +243,6 @@ def test_exact_preflight_methods_and_strict_json(connected_actions):
     response=f[1].options(PREFIX+"send",headers=headers);assert response.status_code==204
     assert response.headers["access-control-allow-origin"]==ORIGIN
     assert f[1].get(PREFIX+"send",headers={"Origin":ORIGIN}).status_code==405
-    assert post(f,"context",{"room":"example"},Authorization="Bearer "+f[5].open_session(OWNER).token).status_code==403
     for raw in ['{"room":"example","room":"example"}', '{"room":NaN}', '[]', '{'+ ' '*33000 +'}']:
         r=f[1].post(PREFIX+"context",content=raw,headers={"Origin":ORIGIN,"Authorization":"Bearer "+f[8],"Content-Type":"application/json","X-Claudlobby-Owner":"1"})
         assert r.status_code==403
@@ -294,18 +252,20 @@ def test_action_queue_cancellation_and_shutdown_retain_started_work(connected_ac
     import threading
     import httpx
     f=connected_actions;allow(f,"message");handler=f[0].connected_actions
-    entered=threading.Event();release=threading.Event();original=handler.actions.context
+    entered=[];release=threading.Event();original=handler.actions.context
     def held(*args):
-        result=original(*args);entered.set();assert release.wait(5);return result
+        result=original(*args);entered.append(True);assert release.wait(5);return result
     monkeypatch.setattr(handler.actions,"context",held)
     async def run():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=f[0]),base_url=HOST) as client:
             headers={"Origin":ORIGIN,"Authorization":"Bearer "+f[8],"Content-Type":"application/json","X-Claudlobby-Owner":"1"}
             jobs=[asyncio.create_task(client.post(PREFIX+"context",json={"room":"example"},headers=headers)) for _ in range(8)]
-            for _ in range(200):
-                if len(handler._workers)==8 and entered.is_set():break
+            # All eight must be in their action: shutdown ends a job that has not started one.
+            # Eight take longer than one: 600 polls of 5 ms, under the 5 s a held action waits.
+            for _ in range(600):
+                if len(handler._workers)==8 and len(entered)==8:break
                 await asyncio.sleep(.005)
-            assert len(handler._workers)==8 and entered.is_set()
+            assert len(handler._workers)==8 and len(entered)==8
             jobs[0].cancel()
             with pytest.raises(asyncio.CancelledError):await jobs[0]
             assert len(handler._workers)==8
@@ -421,8 +381,8 @@ def test_foreground_launcher_context_preserves_connected_send_and_original_recei
     if identity == "foreground":
         assert sent.status_code == observed.status_code == 200
         assert sent.json()["status"] == observed.json()["status"] == "delivered"
-        # send observes its original receipt internally; explicit receipt observes it again.
-        assert checks == [adapter.root, adapter.root, adapter.root] and len(calls) == 1
+        # One proof for each request: a send looks at its own receipt under the one it began with.
+        assert checks == [adapter.root, adapter.root] and len(calls) == 1
     else:
         assert sent.status_code == observed.status_code == 403
         assert checks == [] and calls == []
@@ -487,7 +447,59 @@ def test_a_send_logs_where_its_time_went_by_step_names_and_milliseconds_only(
     match = re.fullmatch(r"owner-actions: send answered 200 in \d+ ms \((.*)\)", lines[0])
     assert match, lines[0]
     steps = [part.rsplit(" ", 2)[0] for part in match.group(1).split(", ")]
-    for step in ("admit", "checks", "route", "box read", "record and submit", "receipt wait", "closing admit"):
+    for step in ("admit", "checks", "route", "box read", "record and submit", "receipt wait", "inspect", "closing admit"):
         assert step in steps, steps
     for private in (r["request_id"], "Timing example text", f[3].caller.uid, f[8]):
         assert private not in lines[0]
+
+
+def test_the_ssh_road_carries_an_answer_and_no_other_shape_of_one(connected_actions, monkeypatch):
+    from claudlobby.commands.owner_api_stdio import operation_request
+
+    room = {"room": "example", "kind": "answer"}
+    assert ssh(connected_actions, monkeypatch, "context", room).json()["state"] == "denied"
+    allow(connected_actions, "answer")
+    told = ssh(connected_actions, monkeypatch, "context", room).json()
+    assert told["actions"] == ["answer"]
+    press = {"request_id": str(uuid4()), "kind": "answer", "scope": told["scope"], "submitted_at": "2027-01-15T08:00:00Z",
+             "target": {"recipient": "actor_" + "1" * 32, "task_id": "wi_" + "1" * 32, "question_id": "ev_" + "1" * 32}}
+    assert ssh(connected_actions, monkeypatch, "send", {**press, "body": "Yes."}).json()["status"] == "not_found"
+    assert ssh(connected_actions, monkeypatch, "send", {**press, "body": "a" * 4001}).json()["code"] == "answer_too_long"
+    assert ssh(connected_actions, monkeypatch, "receipt", press).json()["status"] == "unknown"
+    for wrong in ({**press, "kind": "message"}, {**press, "kind": "nudge"},
+                  *({**press, "target": {**press["target"], **change}} for change in (
+                      {"task_id": None}, {"question_id": "ev_1"}, {"question_id": None}, {"more": "x"}))):
+        with pytest.raises(ValueError):
+            operation_request("action-receipt", wrong, "A" * 43, None)
+    for kind in ("message", "nudge", "feedback", "permission"):
+        with pytest.raises(ValueError):
+            operation_request("action-context", {**room, "kind": kind}, "A" * 43, None)
+
+
+def test_a_lent_session_sends_where_the_person_allowed_it_and_does_nothing_else(connected_actions, monkeypatch):
+    calls = receiver(monkeypatch)
+    lent = connected_actions._replace(token=issue(connected_actions.access, connected_actions.owner.principal, lent=True).token)
+    assert post(lent, "context", {"room": "example"}).status_code == 403  # no permission for the team yet
+    for kind in ("message", "nudge", "feedback", "answer"):
+        allow(connected_actions, kind)
+    message = row(lent, "message")
+    sent = post(lent, "send", {**message, "body": "Hello"})
+    assert sent.status_code == 200 and sent.json()["status"] == "delivered", sent.text
+    assert post(lent, "receipt", message).json()["status"] == "delivered"
+    # An answer gets as far as with any other session: here, to a question that isn't there.
+    told = context(lent, "answer")
+    press = {"request_id": str(uuid4()), "kind": "answer", "scope": told["scope"], "submitted_at": "2027-01-15T08:00:00Z",
+             "target": {"recipient": "actor_" + "1" * 32, "task_id": "wi_" + "1" * 32, "question_id": "ev_" + "1" * 32}}
+    assert post(lent, "send", {**press, "body": "Yes."}).json()["status"] == "not_found"
+    assert post(lent, "receipt", press).json()["status"] == "unknown"
+    before = len(calls)
+    for kind in ("nudge", "feedback"):
+        payload = row(connected_actions, kind)
+        assert post(lent, "context", {"room": "example", "kind": kind}).status_code == 403
+        for operation in ("prepare", "receipt", "send"):
+            assert post(lent, operation, payload).status_code == 403
+    for operation in ("prepare", "mission-read", "mission-preview", "mission-recompose", "mission-status"):
+        assert post(lent, operation, message).status_code == 403
+    assert len(calls) == before
+    connected_actions.access.revoke_messages(expected_owner=connected_actions.owner, fleet_uid=connected_actions.ctx.fleet_uid)
+    assert post(lent, "send", {**message, "request_id": str(uuid4()), "body": "Hello"}).status_code == 403

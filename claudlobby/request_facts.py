@@ -15,8 +15,16 @@ import sqlite3
 from .request_receipts import ExpectedFact, FACT_FAMILIES, ReceiptError
 
 
+# F17(c) preserves format-1 hashes and field names. The first committed row
+# keeps the real caller session even when a different session retries.
+_SESSION_COLUMNS = ("session_uid", "sender_session_uid")
+
+
 def _hash(values: dict) -> str:
     values = dict(values)
+    for name in _SESSION_COLUMNS:
+        if name in values:
+            values[name] = None
     if values.get("detail") is not None and not values.get("detail_truncated"):
         # Ingest serializes JSON detail. Key order is not semantic identity.
         values["detail"] = json.loads(values["detail"])
@@ -29,8 +37,8 @@ def expected_fact(item, *, host_uid: str, fleet_uid: str, parties: dict[str, str
     """Project an already validated, capture-transformed item without a write.
 
     Callers freeze identities first. Missing aliases refuse instead of minting
-    during preparation. Clock fields are observations, not retry semantics;
-    schema, scope, provenance, links and every family field are included.
+    during preparation. Clocks and caller sessions describe the attempt.
+    Omit clocks and hash session columns as null on both sides of the proof.
     Use emit_api.validate_item and its capture owner before calling this.
     """
     from .plane.ingest import _envelope, _family_values
@@ -65,8 +73,7 @@ def reconcile_facts(conn: sqlite3.Connection, facts: tuple[ExpectedFact, ...]) -
     unavailable payload stay unknown and cannot authorize replay as new work.
     Caller must keep the request lock and any domain lock while acting on proof.
     """
-    from .plane.ingest import CONSTRUCT_TABLES
-    from .plane.contracts import WIRE_TO_KIND
+    from .plane.registries import CONSTRUCT_TABLES, WIRE_TO_KIND
 
     if not facts or len({fact.event_id for fact in facts}) != len(facts):
         raise ReceiptError("expected atomic batch must contain distinct facts")

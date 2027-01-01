@@ -32,7 +32,8 @@
     "form": "^human:[a-z][a-z0-9]*(?:-[a-z0-9]+)*$",
     "nameLength": [2, 40],
     "decisionKeys": ["actor_alias", "approve", "digest", "proposal_id", "type"],
-    "declineAlias": null
+    "declineAlias": null,
+    "namedNo": ["answer_request"]
   },
   "result": {
     "state": "answered",
@@ -41,10 +42,10 @@
   "requests": {
     "operation": "setup-requests",
     "input": [],
-    "answer": ["more", "requests", "version"],
+    "answer": ["more", "requests", "unread", "version"],
     "row": ["answerable", "asked_at", "asked_by", "fleet", "kind", "permission_id", "project", "task_title"],
     "rowsMax": 20,
-    "state": { "path": ["team", "requests_waiting"], "max": 99 }
+    "state": { "path": ["team", "requests_waiting"], "max": 99, "cannotTell": null }
   },
   "refusals": ["not_here", "not_started", "no_team", "request_gone", "not_waiting", "no_alias", "request_unreadable", "branch_moved", "busy", "use_full_guide", "setup_denied", "preview_lapsed"]
 }

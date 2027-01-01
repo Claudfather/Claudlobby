@@ -14,10 +14,12 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -96,6 +98,11 @@ class Canary:
     @property
     def marker(self):
         return self.base / ".canary"
+
+    @property
+    def removal(self):
+        """Holds the command that removes this canary, for a person: nothing here runs it."""
+        return self.base / ".remove-with"
 
     def binding(self):
         info = self.base.lstat()
@@ -372,7 +379,7 @@ def _stop_bot(canary, adapter, publication, native, bot, file):
     # Only an exact pre-effect refusal permits a second stop.
     for delay in (1, None):
         try:
-            canary.command("--fleet", FLEET, "bot", "stop", bot)
+            canary.command("--fleet", FLEET, "bot", "stop", bot, "--now")
             return
         except _Refusal as exc:
             if native.manager != "Darwin" or delay is None or not exc.transient_bot_inventory(bot, file.name):
@@ -385,6 +392,13 @@ def _stop_bot(canary, adapter, publication, native, bot, file):
             # particular definition must still be present after the read.
             if not file.is_file() or file.is_symlink():
                 raise
+
+
+def _removal_command(identifier):
+    """`canary down` with the CLI that is running now, as a person types it. An environment can name another one."""
+    program = Path(sys.argv[0]).absolute()
+    cli = [sys.executable, "-m", "claudlobby"] if program.name == "__main__.py" else [str(program)]
+    return shlex.join([*cli, "canary", "down", identifier])
 
 
 def _teardown(canary, adapter):
@@ -439,13 +453,14 @@ def up(*, with_undeclared_dir=False, worker_activity=None, manager_dialog=False,
     other_options = any((with_undeclared_dir, worker_activity, manager_dialog, with_projects, with_env_tiers))
     if tokenless_bridge and (other_options or slow_manager or with_legacy_pulse):
         raise CanaryError("tokenless bridge needs a separate canary")
-    # Original pulse keeps episode and pane clocks per bot name, even
-    # across fleets in one installation. Only the prompt delay can be
+    # The legacy check counts the alerts in the manager's pane, and every
+    # roster's pulse sends its own there. Only the prompt delay can be
     # combined with the otherwise standalone legacy check.
     if with_legacy_pulse and other_options:
         raise CanaryError("legacy pulse needs a separate canary, optionally with --slow-manager")
     resources = get_resources()
     canary = Canary(secrets.token_hex(10))
+    removal = _removal_command(canary.id)
     canary.base.mkdir(mode=0o700)
     try:
         canary.mark()
@@ -458,6 +473,7 @@ def up(*, with_undeclared_dir=False, worker_activity=None, manager_dialog=False,
         adapter = Adapter(resources)
         try:
             (canary.base / "tmp").mkdir()
+            canary.removal.write_bytes(os.fsencode(removal))
             config = Path.home() / ".config/claudlobby"
             config.mkdir(parents=True)
             (config / "system.yaml").write_text(f"host:\n  unit_prefix: {canary.prefix}\n")
@@ -475,13 +491,14 @@ def up(*, with_undeclared_dir=False, worker_activity=None, manager_dialog=False,
                                    before_replace=lambda: canary.mark(snapshot["fingerprint"]))
             # The missing-token scenario must observe the failed worker start itself.
             starts = _start(canary, adapter, native, bots=("manager",) if tokenless_bridge else BOTS)
-            return {**canary.describe(), "manager": native.manager, "start_seconds": starts}
+            return {**canary.describe(), "manager": native.manager, "start_seconds": starts,
+                    "remove": removal}
         except BaseException as exc:
             try:
                 _teardown(canary, adapter)
             except Exception as cleanup:
                 raise CanaryError(f"canary {canary.id} retained after {type(exc).__name__}, "
-                                  f"teardown unproved: {cleanup}") from exc
+                                  f"teardown unproved: {cleanup}. Remove with: {removal}") from exc
             raise
 
 
@@ -489,6 +506,11 @@ def down(identifier):
     canary = Canary(identifier)
     resources = get_resources()
     with canary.locked(), _isolated(canary):
+        if Path(__file__).resolve().is_relative_to(canary.base):
+            # The canary's own CLI holds its runtime lock for as long as this command runs, and the removal needs
+            # that lock for itself. It would stop both bots and the recorder first and refuse then.
+            raise CanaryError("a canary's own CLI cannot remove it. Nothing was stopped. "
+                              f"Run: {os.fsdecode(canary.removal.read_bytes())}")
         _teardown(canary, Adapter(resources))
     return {"id": identifier, "removed": True}
 
@@ -677,7 +699,7 @@ def _stop_worker_server(canary, adapter, files):
     # The fixture lock excludes sweeps and other canary operations. The
     # private CLI uses the bot lifecycle lock for starts, stops and restarts.
     # Hold both from the first live observation through the adapter effect.
-    with _operation_lock(canary.install.data_root):
+    with _operation_lock(canary.install.data_root, "canary server stop"):
         _, binding = _servers(canary, adapter, files, require_current=True)
         if adapter.read("svc_activation_stop_private_server", *binding) != "effect-attempted\n":
             raise CanaryError("private server stop was not confirmed")

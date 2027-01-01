@@ -68,7 +68,7 @@ def _body(args):
     try:
         return MessageBody.from_input(value)
     except MessagePayloadError as exc:
-        raise CommandFailure("invalid_argument", "message body is empty, invalid or over the byte cap") from exc
+        raise CommandFailure("invalid_argument", str(exc)) from exc
 
 
 def _answer_human(selected, origin, parent, body, *, request_id, current) -> CommandOutput:
@@ -120,10 +120,14 @@ OPENING_MAX = 500
 def _opening_body(text):
     """The opening's text: one paragraph of at most ``OPENING_MAX`` code points, under the team goal's
     character rules (no control, line or paragraph separator, format, private-use or unassigned
-    character, the zero-width joiner aside). ``invalid_argument`` (``opening_format``) otherwise."""
+    character, the zero-width joiner aside), or the rules of the names a person gives, which it may
+    repeat (``shown_text.py``). ``invalid_argument`` (``opening_format``) otherwise."""
     from ..message_payload import MessageBody, MessagePayloadError
     from ..plane.team_start import _one_paragraph
-    if not isinstance(text, str) or len(text) > OPENING_MAX or not _one_paragraph(text):
+    from ..shown_text import has_hidden
+    from .setup import one_paragraph_goal
+    if (not isinstance(text, str) or len(text) > OPENING_MAX
+            or not _one_paragraph(text) and (not one_paragraph_goal(text) or has_hidden(text))):
         why = (f"it is {len(text)} characters, more than {OPENING_MAX}" if isinstance(text, str)
                and len(text) > OPENING_MAX else "it is empty, starts or ends with a space, or holds a line break or "
                "a control or formatting character")
@@ -203,8 +207,7 @@ def open_with_person(args, *, sleep=None, clock=None) -> CommandOutput:
     except AlreadyOpened as exc:
         raise already from exc
     except NotGoallessStart as exc:
-        raise CommandFailure("conflict", "not_a_goalless_start: only the lead of a team started with no goal "
-                             "opens with its person", data={"reason": "not_a_goalless_start"},
+        raise CommandFailure("conflict", f"not_a_goalless_start: {exc}", data={"reason": "not_a_goalless_start"},
                              release_id=release_id) from exc
     except ReceiptBusy as exc:
         raise CommandFailure("conflict", "another invocation holds the opening", retryable=True,
@@ -263,15 +266,67 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
                      kind=kind, parent_message_id=parent_message_id,
                      retry_uncertain=retry_uncertain, caller_context=caller_context,
                      require_durable_request=require_durable_request, replay_only=replay_only)
+    return _answer(result)
+
+
+def _answer(result) -> CommandOutput:
     data = result.data
     if data.get("delivery") == "held":
-        # The recipient is restarting for an update; the update delivers this once when it is back.
+        # Its recipient is restarting for an update, or is not free (--when-idle). The framework delivers this once.
+        more = "" if data.get("held_for") == "idle" else " Do not resend it or escalate."
         return CommandOutput(data, release_id=result.release_id,
                              lines=(f"{data['message_id']}\trecording={data['recording']}\tdelivery=held",
-                                    f"{data['delivery_note']}. Do not resend it or escalate."))
+                                    f"{data['delivery_note']}.{more}"))
     return CommandOutput(data, release_id=result.release_id,
                          lines=(f"{data['message_id']}\trecording={data['recording']}\t"
                                 "delivery=received",))
+
+
+def _minutes(args) -> int | None:
+    """How long the message may wait for a free recipient, or None for a send that goes in now."""
+    from ..task_defaults import WHEN_IDLE_MOST_MINUTES
+    minutes = getattr(args, "when_idle", None)
+    if minutes is None:
+        return None
+    if not 1 <= minutes <= WHEN_IDLE_MOST_MINUTES:
+        raise CommandFailure("invalid_argument", f"--when-idle is a number of minutes from 1 to {WHEN_IDLE_MOST_MINUTES}")
+    if args.retry_uncertain:
+        raise CommandFailure("invalid_argument", "--when-idle and --retry-uncertain do not go together: the same command "
+                                                 "without --retry-uncertain says how the message stands")
+    return minutes
+
+
+def _send_to_each(args, body, request_id, minutes, *, selected, origin, release) -> CommandOutput:
+    """One message to several bots of one team (#1636). Every name and route is checked before the first send."""
+    from .. import message_several
+    from ..application_messages import deliver_bound_message as deliver_one
+    from ..application_waiting import send_when_free
+    from ..message_context import MessageContextError, resolve_message_route
+    from ..runtime_admission import runtime_release_id, runtime_route_matches
+
+    team, bots = message_several.one_team((args.to, *args.more_to), own=origin.fleet.name, selected=selected.fleet.name)
+    routes = []
+    for bot in bots:
+        try:
+            route = resolve_message_route(f"{team}/{bot}", root=selected.paths.root, fleet=selected.fleet.name,
+                                          package=selected.paths.package)
+        except MessageContextError as exc:
+            raise CommandFailure("conflict", f"{exc}. Nothing was sent", release_id=runtime_release_id(release)) from exc
+        if (not runtime_route_matches(release, route)
+                or route.caller.alias != f"bot:{origin.fleet.name}/{origin.bot_id}"):
+            raise CommandFailure("release_mismatch", "message route differs from selected release",
+                                 release_id=runtime_release_id(release))
+        routes.append(route)
+
+    def deliver(route, own, retry):
+        if minutes is not None:
+            return send_when_free(route, body=body, request_id=own, kind=args.kind, minutes=minutes).data
+        return deliver_one(route, body=body, request_id=own, kind=args.kind, retry_uncertain=retry,
+                           require_durable_request=True).data
+
+    return message_several.send_to_each(routes, body=body, kind=args.kind, request_id=request_id,
+                                        retry_uncertain=args.retry_uncertain, waits=minutes is not None,
+                                        deliver=deliver)
 
 
 def scope_failure(exc, release_id):
@@ -309,7 +364,7 @@ def dispatch(args, *, expected_identity=None) -> CommandOutput:
     from ..message_queries import MessageQueryError, show_message
     from ..operation_context import (bind_task_context, resolve_operation_scope,
                                      resolve_task_mutation_context)
-    from ..report_payload import ReportPayload, ReportPayloadError
+    from ..report_payload import ReportPayload, ReportPayloadError, one_pull_request
     from ..request_receipts import ReceiptBusy, ReceiptConflict, ReceiptError
     from ..runtime_admission import (RuntimeIdentity, mutation_admission,
                                      runtime_release_id, runtime_route_matches)
@@ -324,13 +379,16 @@ def dispatch(args, *, expected_identity=None) -> CommandOutput:
         from . import operator_messages
         sending = args.public_command == "message.send"
         operator_send = sending and not is_generated_caller()
+        minutes = _minutes(args)
+        if not is_generated_caller():
+            operator_messages.bots_only(args)
         request_id = (operator_messages.check_id(args) if operator_send else
                       canonical_request_id(args.request_id))
         is_report = args.public_command == "fleet.reports.submit"
         body = report = None
         if is_report:
             report = ReportPayload(args.status, summary=args.summary, percent=args.percent,
-                                   pr_url=args.pr, pr_role=args.pr_role,
+                                   pr_url=one_pull_request(args.pr), pr_role=args.pr_role,
                                    artifacts=tuple(args.artifact), issues=tuple(args.issue), skill=args.skill)
         else:
             body = _body(args)
@@ -377,6 +435,8 @@ def dispatch(args, *, expected_identity=None) -> CommandOutput:
             human_ctx = (resolve_task_mutation_context(root=selected.paths.root,
                          fleet=selected.fleet.name, package=selected.paths.package)
                          if origin is None else None)
+            if sending and getattr(args, "more_to", None):
+                return _send_to_each(args, body, request_id, minutes, selected=selected, origin=origin, release=release)
             parent_message_id = None
             target = args.to if args.public_command == "message.send" else None
             if is_report:
@@ -420,6 +480,12 @@ def dispatch(args, *, expected_identity=None) -> CommandOutput:
             if expected_identity and (route.host_uid != expected_identity["host_uid"]
                                       or route.caller.alias != expected_identity["operator"]):
                 raise CommandFailure("conflict", "operator binding differs from the message route")
+
+            if minutes is not None:
+                from ..application_waiting import send_when_free
+                return _answer(send_when_free(route, body=body, request_id=request_id,
+                                              kind=args.kind if sending else "chat", minutes=minutes,
+                                              parent_message_id=parent_message_id))
 
             def deliver():
                 return deliver_bound_message(

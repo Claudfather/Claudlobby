@@ -17,7 +17,8 @@ where the real reader is the subject. NRestarts comes from a `systemctl` stub
 on PATH. Each caller's cause is pinned where that caller is driven: keepalive
 in tests/test_supervisor_lifecycle.sh, the rolling and weekly restarts in
 tests/test_rolling_restart.sh, `bot start` and `bot restart` in
-tests/test_bot_operations.py, and the host update's restore in
+tests/test_bot_operations.py, a bot's own restart in
+tests/test_restart_record.py, and the host update's restore in
 tests/test_update_services.py.
 """
 
@@ -401,6 +402,14 @@ def test_a_start_that_names_no_cause_notes_nothing(tmp_path):
     assert proc.returncode == 0, proc.stderr
     assert calls[-1] == "--user enable --now fixture-worker.service|"
     assert not (bot / "data/.start-cause").exists()
+
+
+def test_a_user_manager_that_does_not_answer_is_no_script_error(tmp_path):
+    """As in a container: the start has no count of retries, and goes on."""
+    proc = _bash(tmp_path, 'systemctl() { return 1; }; emit_script_error() { echo "$*" >&2; }; set -euo pipefail\n'
+                 'install_error_trap "$BOT"; cause="$(start_cause_take "$BOT")"; echo "$cause"',
+                 BOT=_bot(tmp_path), BOT_SERVICE="tmux.worker")
+    assert (proc.stdout, proc.stderr) == ("unattributed\n", "")
 
 
 def _start_slices() -> tuple[str, str]:

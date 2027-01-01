@@ -1,8 +1,10 @@
 """Start a paired, linked computer with no team: its own services and timers only.
 
-The card's scope is read from this computer's host jobs, with any planned
-settings change applied, before anything is written: no record, render,
-database or configuration exists until the card is approved. An approved start
+The card names the owner, workspace and website user this computer's records
+hold, and lists what is installed, read from its host jobs with any planned
+settings change applied. Nothing is written before that: no record, render,
+database or configuration exists until the card is approved, and a yes counts
+only for the owner and link it named. An approved start
 prepares one first install that names no team files and dispatches its updater
 job. ``start`` never waits for that job and never continues a record; a record
 that stopped is continued with ``host update continue``.
@@ -10,6 +12,7 @@ that stopped is continued with ``host update continue``.
 
 from __future__ import annotations
 
+from dataclasses import asdict
 import hashlib
 import json
 import os
@@ -17,6 +20,7 @@ from pathlib import Path
 import tempfile
 
 from ..command_result import CommandFailure
+from ..paths import waiting_team_file
 
 WORD = "START-WORKSPACE"
 ACTION = "start_workspace"
@@ -105,21 +109,23 @@ def start_scope(paths, *, directory, manager, owner_plan=None) -> dict:
     """Everything an approved start installs, read without rendering or writing a record.
 
     Services and jobs use the composer's own rule for which host jobs compose a
-    unit. The updater's job unit and the installation's programs use the names
-    the installers use.
+    unit. The updater's job unit, the notice of a restart (when this computer has
+    it on; it comes last, once all the rest is up) and the installation's programs
+    use the names the installers use.
     """
     from ..composer import _host_job_armed
-    from ..config import host_override_path, host_unit_name
-    from ..update_job import update_job_label
+    from ..config import composed_host_jobs, host_override_path, host_unit_name
+    from ..update_job import RESTART_NOTICE, restart_notice_on, update_job_label
     from .db import db_file
 
     installation = paths.package.installation
     jobs, prefix = _planned_jobs(owner_plan)
-    armed = {name: item for name, item in jobs.items() if _host_job_armed(name, item)}
+    armed = {name: item for name, item in composed_host_jobs(jobs).items() if _host_job_armed(name, item)}
     suffix = {"Linux": ".service", "Darwin": ".plist"}.get(manager)
     if suffix is None:
         raise CommandFailure("conflict", "a start requires a Linux or macOS user service manager")
     job = update_job_label(installation) + suffix
+    notice = update_job_label(installation, RESTART_NOTICE) + suffix if restart_notice_on(jobs) else None
     return {
         "database": str(db_file(paths.root)),
         "native_directory": str(directory),
@@ -129,6 +135,7 @@ def start_scope(paths, *, directory, manager, owner_plan=None) -> dict:
         "jobs": sorted(host_unit_name(name, prefix=prefix)
                        for name, item in armed.items() if item.get("unit") != "service"),
         "updater_job": str(Path(directory) / job),
+        "restart_notice_job": notice and str(Path(directory) / notice),
         "installation_files": [str(installation.cli), str(installation.bin / "claudlobby-update"),
                                str(installation.bin / job)],
         "settings": ({"path": owner_plan["binding"]["override"], "sha256": owner_plan["binding"]["sha256"]}
@@ -157,7 +164,8 @@ def _directory(directory, directories):
 
 
 def _admit(store, owner_plan):
-    """Paired, linked, no guided setup retained, and any planned settings for this binding."""
+    """The workspace link, with its owner, once this computer is paired and linked, no guided setup is
+    retained and any planned settings are for this link."""
     from ..config import host_override_path
     from .owner_access import AccessDenied, AccessUnavailable
     from .owner_setup import OwnerSetup
@@ -181,9 +189,23 @@ def _admit(store, owner_plan):
         if (binding.issuer != planned["config"].get("workspace_issuer")
                 or binding.operational_origin != planned["config"].get("workspace_origin")):
             raise CommandFailure("conflict", "the planned settings name a different workspace than the one linked")
+    return binding
 
 
-def _approved(paths, store, installation, *, owner_plan, selected, scope, done):
+def for_whom(binding, does, limits) -> dict:
+    """A card's words for the owner, workspace and website user, under the keys their own cards use, and one line
+    that says what the yes ``does`` for them and its ``limits``."""
+    principal = binding.owner.principal
+    return {
+        "principal": asdict(principal), "host_uid": binding.owner.host_uid,
+        "workspace_id": binding.workspace_id, "app_user_id": binding.subject,
+        "issuer": binding.issuer, "operational_origin": binding.operational_origin,
+        "effects": [f"{does} for owner {principal.subject} ({principal.namespace}), "
+                    f"workspace {binding.workspace_id} and website user {binding.subject}; {limits}"],
+    }
+
+
+def _approved(paths, store, installation, *, binding, owner_plan, selected, scope, done):
     """Under one update lock: admit again, refuse any record, settle settings, prepare, dispatch.
 
     `done` records how far this call got, for the caller's report of a failure.
@@ -196,7 +218,9 @@ def _approved(paths, store, installation, *, owner_plan, selected, scope, done):
     except UpdateBusyError as exc:
         raise CommandFailure("conflict", "another update is running; nothing was changed") from exc
     try:
-        _admit(store, owner_plan)
+        if _admit(store, owner_plan) != binding:
+            raise CommandFailure("conflict", "this computer's owner or workspace link changed after approval; "
+                                             "nothing was started")
         if updates.load() is not None:
             raise CommandFailure("conflict", "a start refuses an existing update operation", hint=HINT)
         if owner_plan is None and _digest(scope["settings"]["path"]) != scope["settings"]["sha256"]:
@@ -259,16 +283,19 @@ def start(paths, store, terminal, *, consent=None, owner_plan=None, directory=No
         return _progress(paths.root, installation)
     if state != "fresh":
         raise CommandFailure("conflict", "only a fresh computer can be started; nothing was changed")
-    _admit(store, owner_plan)
+    if line := waiting_team_file(paths.root):
+        raise CommandFailure("conflict", line)
+    binding = _admit(store, owner_plan)
     manager, directories = _catalog(paths)
     selected = _directory(directory, directories)
-    scope = start_scope(paths, directory=selected, manager=manager, owner_plan=owner_plan)
+    scope = {**for_whom(binding, "start Claudlobby on this computer", "no team or messages"),
+             **start_scope(paths, directory=selected, manager=manager, owner_plan=owner_plan)}
     _say(terminal, json.dumps(scope, ensure_ascii=True) + "\n")
     _consent(terminal, WORD, consent, ACTION, scope)
     done = {"request_id": None, "committed": False}
     try:
-        dispatch = _approved(paths, store, installation, owner_plan=owner_plan, selected=selected,
-                             scope=scope, done=done)
+        dispatch = _approved(paths, store, installation, binding=binding, owner_plan=owner_plan,
+                             selected=selected, scope=scope, done=done)
         if dispatch is not None:
             _run_dispatched(installation, dispatch, done["request_id"])
     except CommandFailure:

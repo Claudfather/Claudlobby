@@ -13,6 +13,7 @@ def _reconcile(args) -> CommandOutput:
     from ..credentials import DeclarationsUnreadable, exits_nonzero, format_report, reconcile
     from ..env_tiers import ResolverUnavailable
     from ..paths import InvalidPathSelector
+    from .config_explain import unread_secret_files
 
     try:
         fleet, _ = generated_selectors(fleet=args.fleet, seed=args.seed)
@@ -23,6 +24,9 @@ def _reconcile(args) -> CommandOutput:
         raise CommandFailure("not_found", "fleet declaration is missing") from exc
     except ValueError as exc:
         raise CommandFailure("conflict", "fleet declaration cannot be loaded") from exc
+    refused = [said for bot in context.fleet.bots.values() for said in unread_secret_files(bot)]
+    if refused:
+        raise CommandFailure("conflict", "\n".join(refused))
     try:
         findings, scope = reconcile(context.paths, context.fleet)
     except ResolverUnavailable as exc:
@@ -50,7 +54,7 @@ def _key_lines(result) -> list[str]:
              f"request(s) in {found.seconds:.1f} s."]
     for group in result.report.groups:
         result_word = "not checked" if group.state == "unchecked" else group.result
-        lines.append(f"  {result_word:<16} {group.label} ({group.where}): {group.detail} "
+        lines.append(f"  {result_word:<16} {group.named}: {group.detail} "
                      f"[{', '.join(group.bots)}]")
     if result.report.unrecorded is not None:
         lines.append(f"{result.fleet}: {result.report.unrecorded}.")
@@ -61,11 +65,14 @@ def _key_lines(result) -> list[str]:
         lines.append(f"{result.fleet}: the record of key problems could not be used "
                      f"({result.report.record_unusable}); the message listing the failing keys: {delivery}.")
     for notice in result.report.notices:
-        lines.append(f"{result.fleet}: {notice.event}: {notice.group.label} ({notice.group.where})")
+        lines.append(f"{result.fleet}: {notice.event}: {notice.group.named}")
     return lines
 
 
-def _run_check(args, *, tick: bool) -> CommandOutput:
+def run_check(args, *, tick: bool = False, name: str | None = None, say=_key_lines,
+              record=None) -> CommandOutput:
+    """The key check now, of every key or of what tests ``name``. ``say`` gives its lines, and ``record`` is what
+    records the answers in place of ``key_problems.report``."""
     from ..activation_state import ActivationError
     from ..config_plan import PlanError
     from ..context import resolve_paths
@@ -78,7 +85,7 @@ def _run_check(args, *, tick: bool) -> CommandOutput:
         raise CommandFailure("invalid_argument", "selected credential check cannot use the seed fleet")
     try:
         root = resolve_paths(root=args.root).root
-        result = check_credentials(root=root, fleet=args.fleet)
+        result = check_credentials(root=root, fleet=args.fleet, name=name, record=record)
     except CredentialCheckError as exc:
         raise CommandFailure("conflict", str(exc), data={"fleet": args.fleet}) from exc
     except InvalidPathSelector as exc:
@@ -88,10 +95,11 @@ def _run_check(args, *, tick: bool) -> CommandOutput:
         # under the refusal: an activation holding the host clears by itself (#2515).
         raise CommandFailure("conflict", "selected credential scope cannot be verified",
                              hint=str(exc)) from exc
-    lines = _key_lines(result)
+    lines = say(result)
     if result.fleet_source_changed:
         lines.append((f"{result.fleet}: fleet.yaml differs from current configuration; this run checked "
-                      "the committed roster. Apply the authored change through host update."
+                      "the committed roster. Apply the edit with `claudlobby config apply`. A bot or a team "
+                      "added or removed by hand is not applied that way."
                       if runtime_provenance(result) else
                       f"{result.fleet}: fleet.yaml has changed since activation; this run checked "
                       "the activated roster, and the change is checked once it is activated."))
@@ -126,12 +134,12 @@ def tick(args) -> int:
 
     args.fleet = args.tick_fleet
     args.seed = None
-    return execute("host.credentials.check", lambda: _run_check(args, tick=True), json_output=False)
+    return execute("host.credentials.check", lambda: run_check(args, tick=True), json_output=False)
 
 
 def dispatch(args) -> CommandOutput:
     if args.public_command == "host.credentials.reconcile":
         return _reconcile(args)
     if args.public_command == "host.credentials.check":
-        return _run_check(args, tick=False)
+        return run_check(args)
     raise CommandFailure("invalid_argument", "unsupported credential command")

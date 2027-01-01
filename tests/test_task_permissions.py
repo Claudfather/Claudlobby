@@ -1,12 +1,17 @@
 """Permission decisions over the existing real task and Plane fixtures."""
 
+from contextlib import closing
 from dataclasses import replace
+import json
+import os
+import sqlite3
 from uuid import uuid4
 
 import pytest
 
 from claudlobby import task_operations as tasks, task_permissions as permissions
 from claudlobby.plane import PLANE_SCHEMA_VERSION
+from claudlobby.plane.db import db_file
 from claudlobby.plane.identity import resolve_party
 from claudlobby.request_receipts import ReceiptConflict
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401
@@ -120,6 +125,29 @@ def test_lost_commit_response_reuses_original_fact_and_never_reapproves(estate, 
     monkeypatch.setattr(emit_api, "emit_batch", emit)
     assert _decision(human, permission, request_id=request_id).replayed
     assert conn.execute("SELECT COUNT(*) FROM events WHERE emitter=?", (permissions.EMITTER,)).fetchone()[0] == 2
+
+
+def unreadable_task(monkeypatch):
+    """After this, the task view that `_commit` can build fails, as it does on a Plane that stops answering."""
+    def fail(*_args, **_kwargs):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(tasks, "show_task", fail)
+
+
+def test_a_recorded_request_and_decision_are_answered_when_the_task_view_fails(estate, monkeypatch):
+    ctx, conn, worker, human, task = _setup(estate)
+    unreadable_task(monkeypatch)
+    permission = _request(worker, task)
+    assert permission.state == "pending"
+    request_id = str(uuid4())
+    first = _decision(human, permission, request_id=request_id)
+    assert (first.permission.state, first.recording, first.replayed) == ("approved", "committed", False)
+    assert _decision(human, permission, request_id=request_id).replayed
+    assert conn.execute("SELECT COUNT(*) FROM events WHERE emitter=?", (permissions.EMITTER,)).fetchone()[0] == 2
+    # A command that answers with the task still says so when the task cannot be read.
+    with pytest.raises(tasks.TaskOperationUnavailableError):
+        tasks.accept(worker, str(uuid4()), task.assignment_id)
 
 
 @pytest.mark.parametrize("damage", ["truncate", "missing_revocation_proof"])
@@ -248,6 +276,42 @@ def test_pending_requests_surface_in_board_detail_and_team_counts(estate):
     assert not read()["attention"]
     _decision(human, first, "revoke")
     assert not read()["attention"]
+
+
+def test_a_request_nobody_can_approve_any_more_asks_for_no_attention(estate):
+    from fastapi.testclient import TestClient
+    from claudlobby.plane.view import create_app
+    from tests.package_fixtures import source_package
+
+    ctx, conn, worker, human, moved = _setup(estate)
+    early = tasks.admit(ctx, str(uuid4()), title="Asked for before anybody had it")
+    ended = tasks.assign(ctx, str(uuid4()), tasks.admit(ctx, str(uuid4()), title="Ends unanswered").task_id,
+                         bot_id="worker")
+    client = TestClient(create_app(ctx.root, package=source_package()))
+    waits = ["permission_pending"]
+
+    def reasons(task):
+        board = client.get("/api/tasks?fleet=example").json()["data"]
+        card = next(row for row in board["tasks"] if row["task_id"] == task.task_id)
+        detail = client.get("/api/tasks/" + task.task_id + "?fleet=example").json()["data"]["task"]
+        overview = client.get("/api/overview").json()["data"]
+        team = next(row for row in overview["fleets"] if row["alias"] == "example")
+        assert team["attention"] == board["attention_count"] == sum(row["attention"] for row in board["tasks"])
+        assert card["attention_reason"] == detail["attention_reason"]
+        assert card["permission_pending"] == detail["permission_pending"] == len(card["attention_reason"])
+        assert not detail["permission_incomplete"]
+        return card["attention_reason"]
+
+    _request(worker, moved), _request(ctx, early), _request(worker, ended)
+    assert reasons(moved) == reasons(early) == reasons(ended) == waits
+    tasks.reassign(ctx, str(uuid4()), moved.task_id, bot_id="other", reason="Another pair of hands")
+    assert reasons(moved) == [] and reasons(early) == waits
+    given = tasks.assign(ctx, str(uuid4()), early.task_id, bot_id="worker")
+    assert reasons(early) == []
+    _request(worker, given)
+    assert reasons(early) == waits
+    tasks.withdraw(ctx, str(uuid4()), ended.task_id, reason="Not needed any more")
+    assert reasons(ended) == []
 
 
 def test_permission_discovery_does_not_invent_decisions_or_hide_unknowns(estate, monkeypatch):
@@ -410,6 +474,44 @@ def test_git_permission_cli_binds_full_runtime_across_terminal_approval(active, 
         assert checked['data']['allowed'] and checked['data']['source_revision'] == snapshot['revision']
 
 
+def test_a_notice_prepared_by_an_older_release_is_sent_again_without_a_conflict(active, monkeypatch):
+    """A replay keeps the emitter its receipt recorded, so an update between the two does not stop it."""
+    from claudlobby import application_messages, message_operations, message_payload, operation_context
+    from claudlobby.application_permissions import decide_and_notify_permission
+    from tests.test_message_write_cli import _human
+    from tests.test_plane_owner_messages import native_receiver
+    root, package, snapshot = _git_cli(active, monkeypatch)
+    _human(monkeypatch, package.installation)
+    monkeypatch.setattr(message_operations, 'read_recipient_box', lambda *a, **k: None)
+    monkeypatch.setattr(application_messages, '_RECEIPT_WAIT_S', 0)
+    calls = native_receiver(monkeypatch, received=False)
+    human = operation_context.resolve_task_mutation_context(
+        root=root, fleet='example', operator_alias='human:owner', package=package)
+    task = tasks.admit(human, str(uuid4()), title='Selected work')
+    permission = _request(replace(human, caller=human.bots['manager'], caller_fleet_uid=human.fleet_uid), task)
+    request_id = str(uuid4())
+
+    def decide(**options):
+        return decide_and_notify_permission(human, package, request_id, permission.permission_id,
+            decision='approve', scope_sha256=permission.scope.digest, reason='Reviewed the exact scope.',
+            source_revision=snapshot['revision'], config_fingerprint=snapshot['fingerprint'], **options)[1]
+
+    with monkeypatch.context() as older_release:
+        older_release.setattr(message_payload, 'PERMISSION_NOTICE_EMITTER', message_payload.MESSAGE_EMITTER)
+        assert decide() == 'unknown' and len(calls) == 1
+    conflicts = []
+    deliver = application_messages.deliver_bound_message
+
+    def watch(*args, **kwargs):
+        try:
+            return deliver(*args, **kwargs)
+        except ReceiptConflict as exc:
+            conflicts.append(str(exc))
+            raise
+    monkeypatch.setattr(application_messages, 'deliver_bound_message', watch)
+    assert decide(resend=True) != 'failed' and conflicts == []
+
+
 def test_permission_show_refuses_uninitialized_current_identities(cold, capsys):
     from claudlobby import active_config
     from tests.test_task_write_cli import _call, _counts
@@ -430,21 +532,21 @@ def test_permission_show_refuses_uninitialized_current_identities(cold, capsys):
 def test_list_waiting_permissions_keeps_pending_requests_newest_first_and_bounded(estate):
     ctx, conn, worker, human, task = _setup(estate)
     options = dict(root=ctx.root, host_uid=ctx.host_uid, fleet_uid=ctx.fleet_uid)
-    assert permissions.list_waiting_permissions(conn, limit=20, **options) == ((), False)
+    assert permissions.list_waiting_permissions(conn, limit=20, **options) == ((), False, False)
     first, second, third, fourth = (_request(worker, task) for _ in range(4))
     _decision(human, second)
     _decision(human, third, "decline")
-    items, more = permissions.list_waiting_permissions(conn, limit=20, **options)
-    assert [item[0] for item in items] == [fourth, first] and more is False
+    items, more, unread = permissions.list_waiting_permissions(conn, limit=20, **options)
+    assert [item[0] for item in items] == [fourth, first] and more is False and unread is False
     assert all(item[0].state == "pending" and isinstance(item[1], str) for item in items)
-    items, more = permissions.list_waiting_permissions(conn, limit=1, **options)
+    items, more, unread = permissions.list_waiting_permissions(conn, limit=1, **options)
     assert [item[0] for item in items] == [fourth] and more is True
     # Another fleet's requests are not listed.
-    assert permissions.list_waiting_permissions(conn, limit=20, **{**options, "fleet_uid": "fleet_" + "0" * 32}) == ((), False)
+    assert permissions.list_waiting_permissions(conn, limit=20, **{**options, "fleet_uid": "fleet_" + "0" * 32}) == ((), False, False)
     # An answered request leaves the list, whichever way it was answered; nothing is a standing grant.
     _decision(human, fourth)
     _decision(human, first, "decline")
-    assert permissions.list_waiting_permissions(conn, limit=20, **options) == ((), False)
+    assert permissions.list_waiting_permissions(conn, limit=20, **options) == ((), False, False)
     assert conn.execute("SELECT name FROM sqlite_master WHERE name LIKE '%grant%'").fetchall() == []
 
 
@@ -454,25 +556,149 @@ def test_list_waiting_permissions_skips_a_request_it_cannot_prove(estate):
     proven, forged = _request(worker, task), _request(worker, task)
     conn.execute("UPDATE events SET detail_truncated=1 WHERE source_ref=? AND event='permission_requested'",
                  ("permission:" + forged.permission_id,))
-    items, more = permissions.list_waiting_permissions(conn, limit=20, **options)
-    assert [item[0] for item in items] == [proven] and more is False
+    items, more, unread = permissions.list_waiting_permissions(conn, limit=20, **options)
+    assert [item[0] for item in items] == [proven] and more is False and unread is False
 
 
-def test_the_scan_is_bounded_like_the_task_list(estate, monkeypatch):
+def test_a_request_whose_reference_is_not_text_does_not_cost_the_others_their_answer(estate):
     ctx, conn, worker, human, task = _setup(estate)
-    _request(worker, task)
-    seen = []
-    real = conn.execute
+    options = dict(root=ctx.root, host_uid=ctx.host_uid, fleet_uid=ctx.fleet_uid, limit=20)
+    odd, proven = _request(worker, task), _request(worker, task)
+    conn.execute("UPDATE events SET source_ref=? WHERE event_id=?", (b"\xff", odd.request_event_id))
+    items, more, unread = permissions.list_waiting_permissions(conn, **options)
+    assert [item[0] for item in items] == [proven] and more is False and unread is True
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+def test_list_waiting_permissions_says_when_it_could_not_read_one(estate):
+    """The rest of the list still comes, whether the proof is damaged or cannot be opened."""
+    ctx, conn, worker, human, task = _setup(estate)
+    options = dict(root=ctx.root, host_uid=ctx.host_uid, fleet_uid=ctx.fleet_uid, limit=20)
+    damaged, proven = _request(worker, task), _request(worker, task)
+
+    def listed():
+        items, more, unread = permissions.list_waiting_permissions(conn, **options)
+        return [item[0] for item in items], more, unread
+    assert listed() == ([proven, damaged], False, False)
+    folder = ctx.root / "state/requests" / ctx.fleet_uid
+    detail = json.loads(conn.execute("SELECT detail FROM events WHERE event_id=?", (damaged.request_event_id,)).fetchone()[0])
+    receipt = folder / (detail["operation_request_id"] + ".json")
+    receipt.write_text("{")
+    assert listed() == ([proven], False, True)
+    receipt.chmod(0)
+    assert listed() == ([proven], False, True)
+
+
+def test_a_list_walks_the_records_the_same_few_times_however_many_requests_there_are(estate):
+    """Nothing indexes the records by request, so a walk for each request would take longer than a read may on
+    a computer with a long record."""
+    ctx, conn, worker, human, task = _setup(estate)
+    options = dict(root=ctx.root, host_uid=ctx.host_uid, fleet_uid=ctx.fleet_uid)
+    asked = []
 
     class Spy:
         def __getattr__(self, name):
             return getattr(conn, name)
 
         def execute(self, sql, params=()):
-            seen.append(sql)
-            return real(sql, params)
-    permissions.list_waiting_permissions(Spy(), limit=20, root=ctx.root, host_uid=ctx.host_uid, fleet_uid=ctx.fleet_uid)
-    assert any("LIMIT 1001" in sql for sql in seen)
+            asked.append((sql, params))
+            return conn.execute(sql, params)
+
+    def walks(read):
+        """The reads of the events table that seek neither one event nor the few requests."""
+        asked.clear()
+        read()
+        assert any("event='permission_requested'" in sql for sql, _params in asked)
+        plans = [conn.execute("EXPLAIN QUERY PLAN " + sql, params).fetchall() for sql, params in asked
+                 if sql.startswith("SELECT") and "FROM events" in sql]
+        return sum(not any("event_id=?" in row[-1] or "idx_events_permission_requests" in row[-1] for row in plan)
+                   for plan in plans)
+    waiting = lambda: permissions.list_waiting_permissions(Spy(), limit=20, **options)  # noqa: E731
+    of_task = lambda: permissions.list_task_permissions(Spy(), task.task_id, **options)  # noqa: E731
+    assert walks(waiting) == 0, "a team that never asked costs no walk"
+    _request(worker, task)
+    one = walks(waiting), walks(of_task)
+    for _ in range(4):
+        _decision(human, _request(worker, task))
+    assert (walks(waiting), walks(of_task)) == one and one[0] == 1
+
+
+def test_a_page_of_tasks_reads_the_permission_records_once_and_answers_as_task_by_task(estate):
+    from claudlobby.plane import view
+    from claudlobby.task_queries import show_task
+
+    ctx, _conn, _worker, human, _task = _setup(estate)
+
+    def read(fetch):
+        with closing(view._ro_conn(db_file(ctx.root))) as conn:
+            asked = []
+            conn.set_trace_callback(asked.append)
+            answer = fetch(conn, "example", root=ctx.root)
+            return answer, sum("source_ref IN (SELECT value FROM json_each" in sql for sql in asked)
+
+    assert read(view._fetch_tasks)[1] == read(view._fetch_task_summary)[1] == 0, "nobody asked"
+    made = []
+    for size in (1, 10):
+        while len(made) < size:
+            task = tasks.admit(ctx, str(uuid4()), title=f"Task {len(made)}")
+            made.append((task, _request(ctx, task)))
+        for fetch in (view._fetch_tasks, view._fetch_task_summary):
+            assert read(fetch)[1] == 1
+    # Each task keeps its own answer: approved, declined, unproven, ended, and a second request.
+    _decision(human, made[0][1])
+    _decision(human, made[1][1], "decline")
+    lost = _decision(human, made[2][1])
+    (ctx.root / "state/requests" / ctx.fleet_uid / (lost.request_id + ".json")).unlink()
+    tasks.withdraw(ctx, str(uuid4()), made[3][0].task_id, reason="Not needed")
+    _request(ctx, made[4][0])
+    board, histories = read(view._fetch_tasks)
+    summary = read(view._fetch_task_summary)[0]
+    assert histories == 1 and summary["attention_count"] == board["attention_count"]
+    cards = {card["task_id"]: card for card in board["tasks"]}
+    assert [(cards[task.task_id]["permission_pending"], cards[task.task_id]["permission_incomplete"])
+            for task, _permission in made[:6]] == [(0, False), (0, False), (0, True), (0, False), (2, False), (1, False)]
+    with closing(view._ro_conn(db_file(ctx.root))) as conn:
+        for task, _permission in made:
+            alone = view._permission_attention(conn, ctx.root, show_task(conn, task.task_id, fleet_uid=ctx.fleet_uid))
+            card = cards[task.task_id]
+            assert (card["permission_pending"], card["permission_incomplete"]) == alone
+
+
+def test_older_requests_are_looked_at_once_and_only_for_one_with_no_answer(estate, monkeypatch):
+    """``more`` on the command line follows the same rule, and the query seeks the older requests by index
+    and walks the recorded answers once, never once for each request."""
+    ctx, conn, worker, human, task = _setup(estate)
+    monkeypatch.setattr(permissions, "WAITING_SCAN", 1)
+    asked = []
+
+    class Spy:
+        def __getattr__(self, name):
+            return getattr(conn, name)
+
+        def execute(self, sql, params=()):
+            asked.append((sql, params))
+            return conn.execute(sql, params)
+    listed = lambda: permissions.list_waiting_permissions(  # noqa: E731
+        Spy(), limit=20, root=ctx.root, host_uid=ctx.host_uid, fleet_uid=ctx.fleet_uid)
+    first, second, third = (_request(worker, task) for _ in range(3))
+    _decision(human, second)
+    items, more, unread = listed()
+    assert [item[0] for item in items] == [third] and more is unread is True
+    _decision(human, first, "decline")
+    asked.clear()
+    items, more, unread = listed()
+    assert [item[0] for item in items] == [third] and more is unread is False
+    (query, params), = [(sql, params) for sql, params in asked if "MAX(ingest_seq)" in sql]
+    plan = [row[-1] for row in conn.execute("EXPLAIN QUERY PLAN " + query, params)]
+    assert any("idx_events_permission_requests" in step and "ingest_seq<?" in step for step in plan), plan
+    assert not any("CORRELATED" in step or step.startswith("SCAN r") for step in plan), plan
+    assert not any(step.startswith("SCAN events") for step in plan), plan
+    _decision(human, second, "revoke")  # answered twice, and still not waiting
+    assert listed()[1:] == (False, False)
+    # A decision no history could hold decides nothing, so nobody can say that the request is answered.
+    conn.execute("UPDATE events SET detail_truncated=1 WHERE source_ref=? AND event='permission_declined'",
+                 ("permission:" + first.permission_id,))
+    assert listed()[1:] == (True, True)
 
 
 def test_cli_list_shows_waiting_requests_the_same_as_the_workspace_list(active, monkeypatch, capsys, tmp_path):
@@ -495,7 +721,7 @@ def test_cli_list_shows_waiting_requests_the_same_as_the_workspace_list(active, 
                       "--reason", "Ready", "--request-id", str(uuid4()))["data"]
     rows = _call(capsys, root, "task", "permission", "list")["data"]["requests"]
     assert len(rows) == 1
-    assert set(rows[0]) == {"permission_id", "kind", "asked_by", "task_id", "task_title", "target", "asked_at"}
+    assert set(rows[0]) == {"permission_id", "kind", "asked_by", "task_id", "task_title", "target", "asked_at", "open"}
     assert (rows[0]["permission_id"], rows[0]["kind"], rows[0]["task_id"], rows[0]["target"]) == (
         requested["permission_id"], "deploy", tid, "the shop to production")
     assert rows[0]["asked_by"] == "manager" and rows[0]["task_title"] == "Improve signup"
@@ -506,7 +732,7 @@ def test_cli_list_text_and_empty_line(active, monkeypatch, capsys):
     from types import SimpleNamespace
     from claudlobby.plane import team_answer
     root, release = active
-    monkeypatch.setattr(team_answer, "cli_rows", lambda *a, **k: ([], False))
+    monkeypatch.setattr(team_answer, "cli_rows", lambda *a, **k: ([], False, False))
     args = SimpleNamespace(permission_action="list", seed=False, root=str(root), fleet=None, json=False)
     for key, value in {"FLEET_NAME": "example", "BOT_ID": "manager", "CLAUDLOBBY_ROOT": str(root),
                        "FLEET_ROOT": str(root), "BOT_DIR": str(root / "runtime/bots/manager"),
@@ -514,7 +740,17 @@ def test_cli_list_text_and_empty_line(active, monkeypatch, capsys):
         monkeypatch.setenv(key, value)
     assert dispatch(args).lines == ("No requests waiting.",)
     row = {"permission_id": "perm_" + "0" * 32, "kind": "merge", "asked_by": "lead", "task_id": "wi_x",
-           "task_title": "T", "target": "shop: branch b at " + "a" * 40, "asked_at": "t", "project": "shop", "branch": "b"}
-    monkeypatch.setattr(team_answer, "cli_rows", lambda *a, **k: ([row], True))
+           "task_title": "T\x1b[2J", "target": "shop: branch b at " + "a" * 40, "asked_at": "t", "project": "shop", "branch": "b", "open": True}
+    unread = "Some requests could not be read, so more may be waiting than are listed."
+    monkeypatch.setattr(team_answer, "cli_rows", lambda *a, **k: ([], False, True))
+    told = dispatch(args)
+    assert told.lines == (unread,) and told.data["unread"] is True
+    monkeypatch.setattr(team_answer, "cli_rows", lambda *a, **k: ([row], True, True))
+    assert dispatch(args).lines[1:] == (unread,)
+    monkeypatch.setattr(team_answer, "cli_rows", lambda *a, **k: ([row], True, False))
     lines = dispatch(args).lines
     assert lines[0].split("\t")[:3] == ["perm_" + "0" * 32, "merge", "lead"] and len(lines) == 2
+    assert "T\\u001b[2J" in lines[0] and "\x1b" not in lines[0]
+    monkeypatch.setattr(team_answer, "cli_rows", lambda *a, **k: ([row, {**row, "open": False}], False, False))
+    lines = dispatch(args).lines
+    assert lines[1] == lines[0] + "\tits work has ended or moved on: it can only be declined"

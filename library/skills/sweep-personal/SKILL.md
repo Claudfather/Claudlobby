@@ -119,10 +119,10 @@ honest one-line version is **one anchored field, four self-reported ones.**
 **IMPORTANT: The subagent needs full permissions.** It will:
 - Read many files across the repo (Glob, Grep, Read)
 - Search code patterns (Grep)
-- Create GitHub issues (mcp__github__create_issue)
+- Create GitHub issues (`gh issue create`)
 - Run the Skill tool
 
-If the subagent can't create issues due to permissions, the sweep fails silently. Ensure GitHub MCP tools are in the allow list.
+If the subagent can't create issues due to permissions, the sweep fails silently. Make sure that the bot may run `gh issue create`. Without a `gh` login, use the GitHub server's tools where the team has them.
 
 **Step 4: Process results**
 

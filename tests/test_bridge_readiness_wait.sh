@@ -113,7 +113,7 @@ assert_eq "no_token + declared EXPECT_NO_TOKEN=1: prints no_token" "no_token" "$
 BOT4_REAL="$T/bot4-real"; mkdir -p "$BOT4_REAL"
 printf 'BOT_NAME=real\n' > "$BOT4_REAL/bot.conf"
 call_wait "$BOT4_REAL" 2 "" ""
-assert_eq "no_token, real bot (no EXPECT_NO_TOKEN): times out, returns 1" "1" "$_WBRS_RC"
+assert_eq "no_token, real bot (no EXPECT_NO_TOKEN): not ready, returns 1" "1" "$_WBRS_RC"
 assert_eq "no_token, real bot (no EXPECT_NO_TOKEN): prints no_token" "no_token" "$_WBRS_OUT"
 
 # (E) A probe that recovers on the CLOCK rather than on a call count -- proves

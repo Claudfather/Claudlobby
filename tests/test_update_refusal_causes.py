@@ -6,12 +6,13 @@
 - the foreign launchd refusal names the job, the anchor, where it was found, and a next step;
 - the operator check that `host update apply` and `continue` run first names the drifted units
   or the foreign job that stopped it;
-- operator hints name `host update apply`, not the retired activation.
+- operator hints name `config apply`, not the retired activation.
 """
 from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -31,7 +32,7 @@ from tests.test_supervision_inventory import Observations
 from tests.test_update_operation import initial_store  # noqa: F401
 
 REPO = Path(__file__).resolve().parents[1]
-APPLY = "host update apply FULL_COMMIT_SHA"
+APPLY = "claudlobby config apply"
 
 
 # ---------------------------------------------------------------- host update names the cause
@@ -103,7 +104,8 @@ def test_a_drift_refusal_lists_every_unit_in_the_json_result(tmp_path, operator)
     rows = [{"path": f"/data/runtime/bots/b{n}/b{n}.service", "state": "missing"} for n in range(12)]
     refused = _refusal(tmp_path, operator, UnitDriftError(rows))
     assert refused.data["drift"] == rows
-    assert refused.data["cause"].startswith("12 current generated units differ from their committed configuration")
+    assert refused.error.hint == "Run claudlobby config apply: it puts a missing file back as it was published"
+    assert refused.data["cause"].startswith("12 service files are not as they were published")
     assert len(refused.data["cause"]) == 500
 
 
@@ -171,7 +173,7 @@ def test_the_drift_check_names_every_unit_that_differs_missing_or_changed(curren
         current_git_declarations(host.snapshot, "Linux")
     assert list(refused.value.rows) == [{"path": str(missing), "state": "missing"},
                                         {"path": str(changed), "state": "changed: other bytes and mode"}]
-    assert str(refused.value) == ("2 current generated units differ from their committed configuration: "
+    assert str(refused.value) == ("2 service files are not as they were published: "
                                   f"{missing} (missing), {changed} (changed: other bytes and mode)")
     assert isinstance(refused.value, PlanError)
 
@@ -182,7 +184,7 @@ def test_one_unit_that_differs_is_named_as_before(current_runtime):
     unit.chmod(0o600)
     with pytest.raises(UnitDriftError) as refused:
         current_git_declarations(host.snapshot, "Linux")
-    assert str(refused.value) == ("current generated unit differs from its committed configuration: "
+    assert str(refused.value) == ("a service file is not as it was published: "
                                   f"{unit} (changed: other mode)")
 
 
@@ -226,7 +228,7 @@ def test_a_drift_refusal_read_against_a_candidate_says_whether_it_keeps_each_uni
                            {"source": "/data/gone.service", "platform": "Darwin"}]}
     named = UnitDriftError(rows).against(candidate, "Linux")
     assert [row["candidate"] for row in named.rows] == ["keeps", "drops"]
-    assert str(named) == ("2 current generated units differ from their committed configuration: "
+    assert str(named) == ("2 service files are not as they were published: "
                           "/data/kept.service (missing; the candidate keeps it), "
                           "/data/gone.service (changed: other bytes; the candidate drops it)")
 
@@ -353,16 +355,19 @@ def test_of_two_anchors_of_one_length_the_same_one_is_named_whichever_comes_firs
 
 # ---------------------------------------------------------------- operator hints name the Git update door
 
-HINT_SOURCES = ("claudlobby/ignition.py", "claudlobby/doctor.py", "claudlobby/validator.py",
-                "claudlobby/commands/scaffolding.py", "claudlobby/_runtime_scripts/install-bot.sh",
-                "claudlobby/_runtime_scripts/install-bot-systemd.sh",
-                "claudlobby/_runtime_scripts/manager-checkin.sh", "claudlobby/_runtime_scripts/vault-sync.sh")
+HINT_SOURCES = ("ignition.py", "doctor.py", "validator.py", "switches.py", "_runtime_scripts/reconcile-fleet.sh")
 
 
-@pytest.mark.parametrize("source", HINT_SOURCES)
-def test_an_operator_hint_names_the_git_update_not_the_retired_activation(source):
-    text = (REPO / source).read_text()
-    assert "host activate" not in text and APPLY in text
+def test_no_hint_names_the_retired_activation_or_leaves_a_commit_to_fill_in():
+    """Whoever only edited a setting has no software revision to select."""
+    texts = {path.relative_to(REPO / "claudlobby").as_posix(): path.read_text()
+             for path in (REPO / "claudlobby").rglob("*") if path.suffix in (".py", ".sh")}
+    found = {(name, old) for name, text in texts.items()
+             for old in re.findall(r"host activate|host update apply (?:<|FULL_COMMIT|COMMIT)", text)}
+    assert found == {
+        # It tells nobody to run it.
+        ("_runtime_scripts/notify-behind.sh", "host activate")}
+    assert [name for name in HINT_SOURCES if not re.search("APPLY_SETTINGS|host update apply", texts[name])] == []
 
 
 def _provenance(tmp_path, *, record=None, changed=False):
@@ -384,41 +389,11 @@ def _provenance(tmp_path, *, record=None, changed=False):
 def test_each_manifest_provenance_warning_names_the_update_that_records_it(tmp_path, case):
     detail = _provenance(tmp_path, record={"schema": "unknown"} if case == "unknown schema" else None,
                          changed=case == "changed manifest")
-    assert f"`claudlobby --root <data-root> {APPLY}`" in detail, detail
+    assert f"`{APPLY}`" in detail, detail
     assert "config plan" not in detail and "host activate" not in detail, detail
 
 
 # ---------------------------------------------------------------- item 4 of #2954: the lines that said activate
-
-def test_config_diff_names_the_git_update_where_a_runtime_directory_is_missing(fleet_dir):
-    """`config diff` said "activate a configuration plan first" for a bot or the fleet's
-    timers that were never composed."""
-    from claudlobby.config import load_fleet
-    from claudlobby.diff import diff_bot, diff_fleet_timers
-    from claudlobby.paths import Paths
-    from tests.package_fixtures import git_package
-
-    paths = Paths(root=fleet_dir, package=git_package(fleet_dir))
-    fleet, merged = load_fleet(paths.fleet_yaml)
-    for text in (diff_bot("lead", fleet, paths), diff_fleet_timers(fleet, paths, merged)):
-        assert f"does not exist — apply the configuration with `claudlobby --root <data-root> {APPLY}` first" in text
-        assert "activate" not in text and "plan" not in text, text
-
-
-@pytest.mark.parametrize("case", ["no record", "unknown schema"])
-def test_config_diff_names_the_update_that_records_the_manifest_provenance(tmp_path, case):
-    """Its manifest line said "stage and activate a release" to record the provenance."""
-    from claudlobby.diff import manifest_header
-
-    paths = _paths(tmp_path, in_git=True)
-    if case == "unknown schema":
-        (paths.runtime / "composed.json").write_text(json.dumps({"schema": "unknown"}))
-    header = manifest_header(_fleet(), paths)
-    # The unknown-schema line begins a sentence with it: "Apply the configuration with".
-    named = f"apply the configuration with `claudlobby --root <data-root> {APPLY}` to record"
-    assert named.lower() in header.lower(), header
-    assert "activate" not in header.lower() and "release" not in header, header
-
 
 def test_a_backup_of_an_input_changed_since_it_was_applied_names_the_git_update(tmp_path):
     """The refusal said "review and activate it first"."""
@@ -433,7 +408,7 @@ def test_a_backup_of_an_input_changed_since_it_was_applied_names_the_git_update(
     with pytest.raises(ActivationRefusal) as refused:
         _capture_source(source, Path("fleet.yaml"), {}, expected=applied)
     assert str(refused.value) == ("backup configuration changed since it was applied; review it, then apply it "
-                                  f"with `claudlobby --root <data-root> {APPLY}` first")
+                                  f"with `{APPLY}` first")
 
 
 @pytest.mark.parametrize("schema", [1, 2])
@@ -486,10 +461,10 @@ def test_the_operator_check_names_each_drifted_unit_that_stopped_it(current_runt
     changed.write_bytes(changed.read_bytes() + b"# edited by hand\n")
     with pytest.raises(CommandFailure) as refused:
         require_operator_context(root)
-    cause = ("2 current generated units differ from their committed configuration: "
+    cause = ("2 service files are not as they were published: "
              f"{missing} (missing), {changed} (changed: other bytes)")
     assert (refused.value.error.code, refused.value.error.message, refused.value.data) == (
-        "unavailable", f"operator ancestry could not be verified: {cause}", {"cause": cause})
+        "unavailable", cause, {"cause": cause})  # what is wrong and nothing about the check that met it
     assert isinstance(refused.value.__cause__, UnitDriftError)
 
 

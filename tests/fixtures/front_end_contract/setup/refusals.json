@@ -1,0 +1,58 @@
+{
+  "door": "Every setup operation",
+  "about": "How the setup door says no. The reason is never given: `denied` covers them all.",
+  "command_line": "None: these are the door's own.",
+  "guesses": {},
+  "cases": {
+    "no-session": {
+      "about": "No session, or one that ended. Connect again.",
+      "world": "setup",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {}
+      },
+      "status": 403,
+      "answer": {
+        "state": "denied"
+      }
+    },
+    "a-field-too-many": {
+      "about": "The fields must be exactly the ones in the samples. A wrong body is 403, not 400.",
+      "world": "setup",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {
+          "room": "x"
+        }
+      },
+      "status": 403,
+      "answer": {
+        "state": "denied"
+      }
+    },
+    "an-unknown-operation": {
+      "about": "No operation by that name.",
+      "world": "setup",
+      "request": {
+        "post": "/api/owner/connected/setup/teams",
+        "body": {}
+      },
+      "status": 404,
+      "answer": {
+        "state": "denied"
+      }
+    },
+    "another-website": {
+      "about": "The same request, sent from a page of another website (its Origin header).",
+      "world": "setup",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {}
+      },
+      "status": 403,
+      "answer": {
+        "state": "denied"
+      }
+    }
+  }
+}

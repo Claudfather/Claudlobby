@@ -124,6 +124,12 @@ FLEET_WORKSTREAM_RECORDED_SQL = (
     "SELECT 1 FROM workstreams WHERE workstream_id = ? AND fleet_uid = ?"
 )
 
+# The project that each workstream of the fleet names, an archived one's too.
+# Binds (fleet_uid,).
+FLEET_WORKSTREAM_PROJECTS_SQL = (
+    "SELECT workstream_id, project_key FROM workstreams WHERE fleet_uid = ?"
+)
+
 # The newest READABLE `reports_acked` event among a set of uids (subject OR
 # actor — an ack lands on the viewer's own actor; the uids span every alias
 # variant the bot minted, the R2a rule). Decoded by SQLite: a row whose detail
@@ -229,21 +235,15 @@ _DELIVERY_MATCH = (
     " AND c.command_type = 'task' AND c.recipient_uid = a.assignee_uid"
     " AND c.fleet_uid = a.fleet_uid AND c.host_uid = a.host_uid")
 _DELIVERY_MSG = (
-    "COALESCE(a.dispatch_msg_id, (SELECT c.msg_id FROM communications c"
+    "COALESCE(a.dispatch_msg_id, (SELECT c.msg_id FROM communications c INDEXED BY idx_intents_work_item"
     " WHERE" + _DELIVERY_MATCH + " ORDER BY c.ingest_seq DESC LIMIT 1))")
 _TX_EXISTS = ("EXISTS (SELECT 1 FROM events e WHERE e.kind='transmission'"
               f" AND e.msg_id = {_DELIVERY_MSG} AND e.event <> 'received')")
-_TX_ACTIVATED = ("EXISTS (SELECT 1 FROM events e WHERE e.kind='transmission'"
+_TX_SUBMITTED = ("EXISTS (SELECT 1 FROM events e WHERE e.kind='transmission'"
                  f" AND e.msg_id = {_DELIVERY_MSG}"
                  f" AND e.event IN ({_TX_ACTIVATION}))")
 _TX_FAILED = ("EXISTS (SELECT 1 FROM events e WHERE e.kind='transmission'"
               f" AND e.msg_id = {_DELIVERY_MSG} AND e.event='failed')")
-
-# The resolved delivery message per assignment, for the board's delivery field.
-# Format with ph = the assignment_id placeholders.
-ASSIGNMENT_DELIVERY_MSG_SQL = (
-    f"SELECT a.assignment_id, {_DELIVERY_MSG} AS msg_id FROM assignments a"
-    " WHERE a.assignment_id IN ({ph})")
 
 # One assignment's delivery messages for `assignment show` (#2379), oldest
 # first: each communication _DELIVERY_MATCH accepts. With the row's legacy
@@ -265,6 +265,17 @@ DELIVERY_ATTEMPTS_SQL = (
     "SELECT e.attempt_no, e.event, e.occurred_at FROM events e"
     " WHERE e.kind = 'transmission' AND e.msg_id = ? AND e.event <> 'received'"
     " AND e.host_uid = ? AND e.fleet_uid IS ? ORDER BY e.ingest_seq")
+# The same facts for many assignments at once (task_queries.read_instructions): the delivery messages of each and
+# the attempts at each message, oldest first. Both indexes are named: without planner statistics SQLite answers the
+# first from the fleet's index and the second from every transmission. Format each with ph = its placeholders.
+DELIVERIES_OF_ASSIGNMENTS_SQL = (
+    "SELECT a.assignment_id, c.msg_id FROM assignments a"
+    " JOIN communications c INDEXED BY idx_intents_work_item ON" + _DELIVERY_MATCH
+    + " WHERE a.assignment_id IN ({ph}) ORDER BY c.ingest_seq")
+ATTEMPTS_AT_DELIVERIES_SQL = (
+    "SELECT e.msg_id, e.host_uid, e.fleet_uid, e.attempt_no, e.event FROM events e INDEXED BY idx_events_msg"
+    " WHERE e.kind = 'transmission' AND e.msg_id IN ({ph}) AND e.event <> 'received' ORDER BY e.ingest_seq")
+PEOPLE_SQL = "SELECT uid FROM identity_registry WHERE uid IN ({ph}) AND kind = 'actor' AND alias LIKE 'human:%'"
 # When one ingested event happened, by its sequence (a receipt's instant).
 EVENT_OCCURRED_AT_SQL = "SELECT occurred_at FROM events WHERE ingest_seq = ?"
 
@@ -347,9 +358,19 @@ _RECEIPT_PARTIES_SQL = (
     "  AND recipient_fleet.alias=substr(recipient.alias, 5, instr(recipient.alias, '/') - 5)"
 )
 
+# The newest matching receipt is looked for first: a bot that confirms receipts
+# did so lately, while from the oldest every delivery recorded before its first
+# receipt is walked. A bot that never confirmed one still costs the whole walk.
 RECEIPT_HISTORY_SQL = (
-    "SELECT EXISTS (SELECT 1 FROM events e WHERE" + _RECEIPT_MATCH_SQL + ")"
+    "SELECT (SELECT e.ingest_seq FROM events e WHERE" + _RECEIPT_MATCH_SQL
+    + " ORDER BY e.ingest_seq DESC LIMIT 1) IS NOT NULL"
     + _RECEIPT_PARTIES_SQL + " WHERE c.msg_id=?"
+)
+
+# Selects a row where the message of the outer `communications` row has its receipt, matched as below.
+MESSAGE_RECEIVED_SQL = (
+    "SELECT 1" + _RECEIPT_PARTIES_SQL + " JOIN events e ON e.msg_id=c.msg_id AND" + _RECEIPT_MATCH_SQL
+    + " WHERE c.msg_id=communications.msg_id"
 )
 
 DELIVERY_STATUS_SQL = (
@@ -390,11 +411,19 @@ DELIVERY_STATUS_SQL = (
     " WHERE c.msg_id IN ({ph})"
 )
 
+# A message that DELIVERY_STATUS_SQL calls delivered went in, also where no submission-class fact is on record: nobody
+# saw its Enter, or its text was submitted later (#3001). For the arms and the status ladder it counts as activated.
+_TX_DELIVERED = ("EXISTS (SELECT 1 FROM (" + DELIVERY_STATUS_SQL.format(ph=_DELIVERY_MSG) + ") told"
+                 " WHERE told.delivery = 'delivered')")
+_TX_ACTIVATED = f"({_TX_SUBMITTED} OR {_TX_DELIVERED})"
+
 # --- the HUMAN arms (chunk M-A, #1481) ----------------------------------------
 # Two acts a person takes on ONE task, both already just task events: a
 # manager's `escalated` (it asks the human a question, and is NON-terminal —
 # the task stays open while the human decides) and the operator's `nudged`
-# (it asks the manager to act). Each holds only while it is the assignment's
+# (it asks the manager to act). A question that ``stays`` holds until it is
+# answered, taken back or its task ends, which SQL cannot prove: see
+# ``task_questions``. For an older question and a nudge, each holds only while it is the assignment's
 # NEWEST task event, so a later `progress`, a re-dispatch's `superseded`, a
 # withdrawal's `cancelled` or any terminal event clears it with no second
 # door and no state to reconcile. "Newest" is TASK_STATUS_SQL's own rule —
@@ -833,7 +862,7 @@ TASK_STATUS_SQL = (
     f"  WHEN {_DELIVERY_MSG} IS NULL THEN 'created_not_sent'"
     "  WHEN EXISTS (SELECT 1 FROM events x WHERE x.kind='transmission'"
     f"    AND x.msg_id = {_DELIVERY_MSG}"
-    f"    AND x.event IN ({_TX_OPEN})) THEN 'open'"
+    f"    AND x.event IN ({_TX_OPEN})) OR {_TX_DELIVERED} THEN 'open'"
     "  WHEN EXISTS (SELECT 1 FROM events x WHERE x.kind='transmission'"
     f"    AND x.msg_id = {_DELIVERY_MSG}"
     f"    AND x.event IN ({_TX_UNRESOLVED})"
@@ -908,12 +937,16 @@ _F11_COMPLETION_JOIN = (
 # MATERIALIZED arrived in SQLite 3.35.0, and an older library rejects it as a
 # syntax error. There the hint is left out: the same text returns the same
 # rows and computes the key at each reference, as before #2887.
+#
+# Only a removed entry is checked for a finished scan, and the check walks the
+# declarations on record. CASE runs it for a removed entry alone; `tombstone = 0
+# OR EXISTS (...)` ran it for every row.
 _REG_MATERIALIZED = "MATERIALIZED " if sqlite3.sqlite_version_info >= (3, 35, 0) else ""
 _REG_EFFECTIVE_ROWS = (
     "effective AS " + _REG_MATERIALIZED + "("
     " SELECT rs.ingest_seq, rs.host_uid, rs.entity_type, rs.entity_uid,"
     "  rs.tombstone, claudlobby_instant_key(rs.occurred_at) AS instant_key,"
-    "  (rs.tombstone = 0 OR " + _F11_COMPLETION_JOIN + ") AS f11_valid"
+    "  CASE WHEN rs.tombstone = 0 THEN 1 ELSE " + _F11_COMPLETION_JOIN + " END AS f11_valid"
     " FROM registry_snapshots rs"
 )
 _REG_EFFECTIVE = _REG_EFFECTIVE_ROWS + ")"
@@ -961,6 +994,24 @@ REG_CURRENT_POINT_SQL = (
 REG_CURRENT_KEYS_SQL = (
     "SELECT entity_type, entity_uid FROM (WITH " + _REG_EFFECTIVE_ROWS
     + " WHERE rs.host_uid = ?)" + _REG_CURRENT_FROM_EFFECTIVE + ")"
+)
+
+
+def reg_current_types_sql(n: int) -> str:
+    """Bind n types before computing instant keys. Enumerating all hosts
+    uses idx_registry_partition without hiding aliases shared by hosts."""
+    ph = ",".join("?" * n)
+    return (
+        "WITH " + _REG_EFFECTIVE_ROWS
+        + " WHERE rs.host_uid IN (SELECT DISTINCT host_uid FROM registry_snapshots)"
+        + f" AND rs.entity_type IN ({ph}))" + _REG_CURRENT_FROM_EFFECTIVE
+    )
+
+
+# One type alone, for a read every open screen repeats: no row of the library is keyed, sorted or parsed.
+# Its cost follows that type's whole history: about 13 ms for 20 bots with 100 versions each.
+REG_CURRENT_OF_TYPE_SQL = (
+    "SELECT entity_alias, payload FROM (" + reg_current_types_sql(1) + ")"
 )
 
 # SCD2 windows: each F11-valid row opens at its occurred_at and closes at
@@ -1178,9 +1229,6 @@ def checkin_rows_sql(*, since: bool = False, bot: bool = False, limit: bool = Fa
     if limit:
         sql += " LIMIT ?"
     return sql
-
-
-CHECKIN_ROWS_SQL = checkin_rows_sql()
 
 
 def _detail_json(col: str) -> str:

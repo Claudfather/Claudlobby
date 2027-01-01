@@ -1,4 +1,4 @@
-"""Registration for `project merge`, the project family's one verb that changes anything."""
+"""Registration for the project family's verbs beyond `list` and `show`."""
 
 from importlib import import_module
 
@@ -9,6 +9,38 @@ def _dispatch(args):
     return execute(args.public_command,
                    lambda: import_module(".project_merge", __package__).dispatch(args),
                    json_output=args.json, request_id=getattr(args, "request_id", None))
+
+
+def _look(args):
+    return execute(args.public_command, lambda: import_module(".project_look", __package__).dispatch(args),
+                   json_output=args.json)
+
+
+def _exchange(args):
+    return execute(args.public_command, lambda: import_module(".project_exchange", __package__).dispatch(args),
+                   json_output=args.json)
+
+
+def register_project_exchange(children):
+    for verb, text in (
+            ("bring-back", "Get the team's result as a new folder beside your own, which isn't changed"),
+            ("take-latest", "Give the team the newer files of the folder its project came from")):
+        parser = children.add_parser(verb, help=text, description=f"{text}. Without --yes it only shows what would happen.")
+        parser.add_argument("project", metavar="PROJECT", help="Name of a project that came from a folder here")
+        parser.add_argument("--yes", metavar="REVIEW", help="Do exactly what the review with this code showed")
+        parser.add_argument("--json", action="store_true", help="One schema-1 result object")
+        parser.set_defaults(func=_exchange, public_command=f"project.{verb}")
+
+
+def register_project_look(children):
+    text = "Look whether a folder on this computer can be given to a team; reads only"
+    look = children.add_parser("look", help=text, description=text)
+    look.add_argument("folder", metavar="FOLDER", help="A folder inside your home folder")
+    look.add_argument("--without-history", action="store_true",
+                      help="For a git project: today's files only, so key files in its history stay behind")
+    look.add_argument("--bots", type=int, default=1, metavar="N", help="How many bots would get a copy (default 1)")
+    look.add_argument("--json", action="store_true", help="One schema-1 result object")
+    look.set_defaults(func=_look, public_command="project.look")
 
 
 def register_project_merge(children):

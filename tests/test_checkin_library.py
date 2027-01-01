@@ -102,6 +102,32 @@ def test_the_degraded_rule_is_keyed_on_mode_omitted_per_field():
     assert "plane-known" in _flat(SKILL.read_text())
 
 
+def test_the_skill_states_the_bounds_the_record_door_enforces():
+    # a `considered` line over the bound was refused, and the skill never said the bound (#2214)
+    text = _flat(SKILL.read_text())
+    assert f"at most ten lines, each at most {cc.ITEM_MAX} characters" in text
+    assert f'<why not, at most {cc.ITEM_MAX} characters>"]' in text
+    assert f"`considered`, `unavailable` and `raise.held` each take at most {cc.LIST_MAX} lines" in text
+
+
+def test_the_skill_names_what_the_backlog_read_left_out():
+    assert "how many were not read: name that number in `rationale`" in _flat(SKILL.read_text())  # #2078
+
+
+def test_the_vault_is_asked_once_about_the_chosen_task():
+    # a lookup by project name returned the same notes on every check-in
+    text = _flat(SKILL.read_text())
+    assert text.count("claudron lookup --limit") == 1
+    decide = text.split("## DECIDE", 1)[1]
+    assert 'claudron lookup --limit 5 "<words>"' in decide
+    assert "two to four plain words" in decide and "do not ask again" in decide
+    assert "`knowledge_hits` is the number of notes that one lookup returned" in decide
+    assert "`null` when you did not ask" in decide
+    # the skill keys on the sentence core composes only for a wired bot
+    wired = "Claudron knowledge vault"
+    assert wired in decide and wired in (REPO / "templates" / "claude.md.j2").read_text()
+
+
 # --- the grants match the command lines the skill itself writes --------------------
 
 FORBIDDEN = ("Bash", "Bash(*)", "Bash(bash *)", "Bash(cat *)", "Bash(claudron *)", "Bash(sh *)", "Bash(gh *)",

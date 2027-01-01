@@ -4,7 +4,6 @@ from pathlib import Path
 
 import pytest
 
-from claudlobby.plane.owner_connector_observation import CONNECTOR_SOCKET
 from claudlobby.preinstall import workspace_trial_units as trial
 
 
@@ -58,7 +57,7 @@ def test_plan_uses_installed_owner_launcher_and_dedicated_paths():
         assert b"User=1001\nGroup=1002\nNoNewPrivileges=yes\nCapabilityBoundingSet=\n" in payload
         assert b"RuntimeDirectoryMode=0700\n" in payload
         assert b"ExecStartPre=" not in payload and b"ExecStartPost=" not in payload
-    assert f"--socket={CONNECTOR_SOCKET}".encode() in plan[CONNECTOR]
+    assert b"--socket=/run/claudlobby-workspace-connector/tailscaled.sock" in plan[CONNECTOR]
     assert b"--tun=userspace-networking --port=0" in plan[CONNECTOR]
     assert b"StateDirectoryMode=0700" in plan[CONNECTOR]
     home = Path(ACCOUNT["home"])

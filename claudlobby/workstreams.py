@@ -11,6 +11,10 @@ import os
 from datetime import datetime
 
 from .paths import Paths
+from .plain_words import visible
+
+#: The longest title that the list shows, in characters.
+LIST_TITLE = 60
 
 
 def lease_days_env() -> int:
@@ -79,20 +83,28 @@ def format_list(workstreams: dict) -> str:
         workstreams.values(),
         key=lambda w: (order.get(w.get("status", ""), 9), w.get("opened_ts", "")),
     )
-    header = f"{'ID':<28} {'STATUS':<9} {'OWNER':<10} {'LEASE':<10} NEXT"
+    from .finished_tasks import shortened
+
+    header = f"{'ID':<35} {'STATUS':<9} {'OWNER':<10} {'LEASE':<10} {'TITLE':<{LIST_TITLE}} NEXT"
     lines = [header, "-" * len(header)]
     for w in rows:
         lines.append(
-            f"{w.get('id', ''):<28} {w.get('status', ''):<9} "
+            f"{w.get('id', ''):<35} {w.get('status', ''):<9} "
             f"{(w.get('owner_bot') or '—'):<10} {_day(w.get('lease_expires_ts')):<10} "
-            f"{w.get('next') or ''}"
+            f"{visible(shortened(w.get('title'), LIST_TITLE)):<{LIST_TITLE}} {w.get('next') or ''}"
         )
-    return "\n".join(lines)
+    return "\n".join(map(visible, lines))
 
 
-def format_show(w: dict) -> str:
-    lines = [
-        f"{w.get('id', '')} — {w.get('title', '')}",
+def format_show(w: dict, found: dict) -> str:
+    """The workstream *w* with its tasks, as ``goal_tasks.read_goal`` *found* them: what waits for a person first."""
+    from .goal_tasks import goal_lines, left_out_line
+
+    lines = [f"{w.get('id', '')} — {w.get('title', '')}"]
+    if w.get("status") == "blocked" and (w.get("waiting_on") or "").startswith("human:"):
+        lines.append(f"the goal waits for {w['waiting_on']}: {w.get('blocked_note') or '(its note is not on record)'}")
+    lines += [
+        *goal_lines(found, w.get("fleet") or ""),
         f"  status:   {w.get('status', '')}",
         f"  fleet:    {w.get('fleet') or '—'}",
         f"  project:  {w.get('project') or '—'}",
@@ -106,10 +118,6 @@ def format_show(w: dict) -> str:
         lines.extend((f"  waiting on: {w.get('waiting_on') or 'unknown'}",
                       f"  block note: {w.get('blocked_note') or '—'}",
                       f"  blocked at: {w.get('blocked_at') or 'unknown'}"))
-    task_ids = w.get("task_ids") or []
-    if task_ids:
-        lines.append(f"  tasks:    {', '.join(task_ids)}")
-        lines.append(f"  open:     {', '.join(w.get('open_task_ids') or []) or 'none'}")
     if w.get("closed_ts"):
         closer = f" by {w['closed_by']}" if w.get("closed_by") else ""
         lines.append(f"  closed:   {w['closed_ts']}{closer}")
@@ -123,4 +131,4 @@ def format_show(w: dict) -> str:
         lines.append(
             f"  renewals: {len(renewals)} (last: {renewals[-1].get('note', '')})"
         )
-    return "\n".join(lines)
+    return "\n".join(map(visible, lines + left_out_line(found, w.get("id", ""))))

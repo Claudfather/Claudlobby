@@ -1,0 +1,3 @@
+### Added — `bot add` shows the file it needs, and `library list` says what each job does
+
+`claudlobby bot add` without `--config` answered only that the option is missing. Its second line, `hint` in the JSON, now shows the three lines that make a bot and names `claudlobby library list` for the jobs. The first line and the exit code are as before, and so is every other wrong line. `claudlobby library list` prints one plain sentence behind each shipped job, for example "code-review: Checks each change and gives a verdict. It commits no code and merges nothing."; in the JSON it is the job's new field `line`. A team's own file in the place of a shipped job keeps its bare name, and a job without a sentence and all other parts are listed as before.

@@ -7,21 +7,24 @@ import re
 from dataclasses import asdict
 
 from ..command_result import CommandFailure, CommandOutput
+from ..reference_hints import APPLY_SETTINGS
 
 
 def _enrollment_hint(name: str) -> str:
     return (f"host.jobs.{name}.enroll=false in the effective host configuration; "
             f"inspect claudlobby host job show {name} and claudlobby host doctor --switches. "
-            "To change enrollment, review this host's authored override, then use "
-            "the operator host update apply workflow. A run still requires committed configuration and installed native placement.")
+            f"To change enrollment, edit this host's override, then run {APPLY_SETTINGS}. "
+            "A run still requires committed configuration and installed native placement.")
 
 
 def dispatch(args) -> CommandOutput:
     if args.public_command == "host.job.run":
         return _run(args)
-    from ..config import load_host_jobs
+    if args.public_command == "host.job.status":
+        return _status(args)
+    from ..config import load_all_host_jobs
 
-    jobs = load_host_jobs()
+    jobs = load_all_host_jobs()
     if args.public_command == "host.job.list":
         items = [{"name": name, "enroll": cfg.get("enroll", True)}
                  for name, cfg in sorted(jobs.items())]
@@ -44,6 +47,32 @@ def dispatch(args) -> CommandOutput:
                          lines=(json.dumps(job, sort_keys=True),
                                 "Effective declaration only; installed/running state was not checked.",
                                 *((hint,) if hint else ())))
+
+
+def _status(args) -> CommandOutput:
+    """The computer's timed jobs and the selected team's (every team's when none is selected). Reads only."""
+    from .. import job_runs
+    from ..config_plan import PlanError
+    from ..context import generated_selectors, resolve_paths
+
+    if args.seed:
+        raise CommandFailure("invalid_argument", "host job status reads this computer's data, not the seed")
+    try:
+        fleet, _ = generated_selectors(fleet=args.fleet)
+        paths = resolve_paths(root=args.root)
+    except ValueError as exc:
+        raise CommandFailure("invalid_argument", "invalid host job fleet selector") from exc
+    if paths.package.installation is None:
+        raise CommandFailure("unavailable", "only an installed release has applied timed jobs")
+    try:
+        found = job_runs.survey(paths.root, paths.package, fleet)
+    except LookupError as exc:
+        raise CommandFailure("not_found", "the applied settings have no such team or no scheduler",
+                             data={"fleet": fleet}) from exc
+    except (PlanError, OSError, RuntimeError, ValueError) as exc:
+        raise CommandFailure("unavailable", "the applied settings cannot be read",
+                             hint="inspect claudlobby host doctor") from exc
+    return CommandOutput(job_runs.payload(found, fleet), lines=tuple(job_runs.lines(found)))
 
 
 def _run(args) -> CommandOutput:

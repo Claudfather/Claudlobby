@@ -1,0 +1,50 @@
+{
+  "door": "POST /api/owner/connected/setup/receipt",
+  "about": "The older guided setup: how a launch stands. Safe to ask again and again. Needs an approval given on the computer first; see setup/context.",
+  "command_line": "None. `claudlobby host update status` comes nearest: the update itself, without checking that it is this launch's.",
+  "guesses": {},
+  "cases": {
+    "the-same-launch": {
+      "about": "Still at work. It ended when `state` is `done`; `health_errors` then names what did not come up.",
+      "world": "setup",
+      "request": {
+        "post": "/api/owner/connected/setup/receipt",
+        "body": {
+          "generation": "00000000-0000-4000-8000-000000000002",
+          "request_id": "00000000-0000-4000-8000-000000000003",
+          "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000002",
+          "source_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 3,
+        "generation": "00000000-0000-4000-8000-000000000002",
+        "request_id": "00000000-0000-4000-8000-000000000003",
+        "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000002",
+        "source_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "state": "quiesce",
+        "launch_reserved": true,
+        "config_committed": false,
+        "health_errors": {}
+      }
+    },
+    "another-request": {
+      "about": "A request this approval did not make.",
+      "world": "setup",
+      "request": {
+        "post": "/api/owner/connected/setup/receipt",
+        "body": {
+          "generation": "00000000-0000-4000-8000-000000000002",
+          "request_id": "00000000-0000-4000-8000-000000000004",
+          "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000002",
+          "source_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "status": 403,
+      "answer": {
+        "state": "denied"
+      }
+    }
+  }
+}

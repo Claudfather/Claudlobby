@@ -29,11 +29,14 @@
 #   json_escape        — JSON-string escaping incl. control chars (#530)
 #   debounce_notify    — fire-once notification with file-based marker
 #   debounce_clear     — clear a debounce marker for re-firing
+#   episode_open       — since when a notice's problem lasts and how many went out
 #   resolve_bots_dir   — fleet-aware runtime/bots path resolution
 #   switch_is_on       — THE opt-out gate (polarity in one place; loud no-op)
 #
 # Context supplied by stateful callers:
 #   CLAUDLOBBY_ROOT — explicit mutable host data root (never the package dir)
+# Set by a script before it sources this file, and not exported:
+#   LIB_COMMON_NO_SCRATCH — 1: the script uses no temporary file (see "Safe temp files")
 # Variables set on source:
 #   _OS          — "Linux" or "Darwin"
 #   _HOMEBREW    — Homebrew prefix (macOS only; empty on Linux)
@@ -46,6 +49,8 @@ set -euo pipefail
 # Guard against double-sourcing
 [ -n "${_LIB_COMMON_LOADED:-}" ] && return 0
 _LIB_COMMON_LOADED=1
+# Set inside an admitted sweep only, never by an inherited environment.
+_published_alert_members=""
 
 # --- Resolved context --------------------------------------------------------
 # Loading pure helpers (JSON escaping, process inspection, supervisor state)
@@ -259,6 +264,24 @@ fleet_claude_bin() {
     printf 'claude'
 }
 
+# fleet_claude_source
+# Which of fleet_claude_bin's answers applies, as one word: env (CLAUDE_BIN),
+# setup (website setup's pin), staged (the fleet link) or path (the bare name,
+# looked up on the launch PATH). `host doctor` says from it who moves the
+# program (#1639).
+fleet_claude_source() {
+    if [ -n "${CLAUDE_BIN:-}" ]; then
+        printf 'env'
+    elif fleet_provider_claude >/dev/null; then
+        printf 'setup'
+    else
+        case "$(fleet_claude_bin)" in
+            */*) printf 'staged' ;;
+            *) printf 'path' ;;
+        esac
+    fi
+}
+
 # atomic_link_swap <link> <target>
 # Point <link> at <target> in ONE rename(2), so a reader at any instant finds
 # the old link or the new one, never neither (#1768: the fleet link every bot
@@ -278,7 +301,7 @@ atomic_link_swap() {
         printf 'atomic_link_swap: could not create %s\n' "$tmp" >&2
         return 1
     fi
-    if ! python3 -c '
+    if ! python3 -I -B -c '
 import os, sys
 try:
     os.replace(sys.argv[1], sys.argv[2])
@@ -326,7 +349,9 @@ fleet_claude_path() {
 # THE one reader of a Claude Code version (#1767, #1772). It RAN (exit 0) and
 # the first line of its stdout carries a parseable X.Y.Z: sets CLAUDE_VERSION and
 # returns 0. Otherwise it leaves CLAUDE_VERSION empty, sets CLAUDE_VERSION_WHY
-# and returns 1. There is deliberately NO sentinel value: a could-not-measure
+# and returns 1. CLAUDE_VERSION_UNREAD is then 1 when the measurement itself did
+# not happen (no way to bound the run, or it did not finish), which says nothing
+# against the binary. There is deliberately NO sentinel value: a could-not-measure
 # rendered as a string gets logged, compared, pinned and seeded like a version —
 # "unknown" once compared equal to itself and reported a broken binary as a
 # no-op. Callers branch on the return code, never on the text.
@@ -345,6 +370,7 @@ claude_version_bounder_available() {
 measure_claude_version() {
     CLAUDE_VERSION=""
     CLAUDE_VERSION_WHY=""
+    CLAUDE_VERSION_UNREAD=""
     local p out first said rc=0 re='[0-9]+\.[0-9]+\.[0-9]+' secs="${CLAUDE_VERSION_TIMEOUT_S:-10}"
     if [ "$#" -gt 0 ]; then p="$1"; else p="$(fleet_claude_path)"; fi
     if [ -z "$p" ]; then
@@ -353,6 +379,7 @@ measure_claude_version() {
     fi
     if ! claude_version_bounder_available; then
         CLAUDE_VERSION_WHY="timeout/gtimeout unavailable; no admitted Python to bound --version"
+        CLAUDE_VERSION_UNREAD=1
         return 1
     fi
     local python="" probe=""
@@ -463,6 +490,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     fi
     if [ "$rc" -eq 124 ]; then
         CLAUDE_VERSION_WHY="$p --version did not finish within ${secs}s"
+        CLAUDE_VERSION_UNREAD=1
         return 1
     fi
     # Could not measure: say why in the binary's own words. stderr is where a
@@ -564,11 +592,14 @@ session_cli_path() {
 # --- Browser processes ------------------------------------------------------
 # What makes a process a browser: anchored alternatives over its executable's
 # name, so `chrome-notes.sh` or a checkout named `playwright-tests` is not one.
-# `headless_shell` is what recent Playwright execs; the crashpad handlers are
-# the stragglers that outlive a browser. orphan-browser-reaper.sh reaps by it
-# and fleet-pulse's browser check reports by it (#2332), so the two never
-# disagree about what a browser is.
-BROWSER_EXE_PATTERN='^(chromium|chromium-browser|chrome|google-chrome|google-chrome-stable|Google Chrome|Google Chrome Helper|chrome_crashpad_handler|crashpad_handler|headless_shell|playwright|playwright.sh|msedge|Microsoft Edge)$'
+# Playwright's headless browser is `headless_shell` or, in newer builds,
+# `chrome-headless-shell`; the crashpad handlers are the stragglers that outlive
+# a browser. orphan-browser-reaper.sh reaps by it and fleet-pulse's browser check
+# reports by it (#2332): one list for both. The check reads an executable's own
+# name. The reaper reads a process's comm, which Linux cuts at 15 characters, so
+# the newer shell is in the list as `chrome-headless` too. The other long names
+# are not here in their cut form, so on Linux the reaper does not see them.
+BROWSER_EXE_PATTERN='^(chromium|chromium-browser|chrome|google-chrome|google-chrome-stable|Google Chrome|Google Chrome Helper|chrome_crashpad_handler|crashpad_handler|headless_shell|chrome-headless-shell|chrome-headless|playwright|playwright.sh|msedge|Microsoft Edge)$'
 
 # --- Portable external tools ------------------------------------------------
 # timeout(1) and flock(1) are GNU/util-linux — absent on a stock macOS host.
@@ -654,14 +685,34 @@ load_bot_conf() {
     . "$bot_dir/bot.conf"
 }
 
+# --- Plain files only --------------------------------------------------------
+
+# bot_files_are_plain BOT_DIR
+# Looks, without opening one, at the files of the bot's own folder that a keepalive tick opens: its log, the
+# unknown count, the composed settings, and every name in data/ that begins with a dot. False when one of them is
+# there and is neither a plain file nor a folder; NOT_PLAIN then names the first, quoted and cut to one short line.
+# A link counts as what it leads to, and one that leads nowhere as no file.
+bot_files_are_plain() {
+    local file
+    for file in "$1/keepalive.log" "$1/.keepalive-unknown-count" "$1/.claude/settings.local.json" "$1"/data/.*; do
+        if [ -e "$file" ] && [ ! -f "$file" ] && [ ! -d "$file" ]; then
+            NOT_PLAIN=$(LC_ALL=C; printf '%q' "${file#"$1"/}")
+            [ "${#NOT_PLAIN}" -le 80 ] || NOT_PLAIN="${NOT_PLAIN:0:77}..."
+            return 1
+        fi
+    done
+}
+
 # --- Restricted .env parser -------------------------------------------------
 
 # Safely parse a .env file without executing arbitrary shell code.
 # Accepts `[export ]KEY=VALUE` lines; rejects lines with $(), backticks, pipes, semicolons.
+# A line of exactly the form claudlobby writes (documentation/env-file-grammar.md) may hold any
+# of them: its single quotes make every character between them text.
 parse_env_file() {
     local file="${1:?Usage: parse_env_file /path/to/.env}"
     [ -f "$file" ] || return 0
-    local line key value
+    local line key value written="^export [A-Z_][A-Z0-9_]*='[ -&(-~]*'\$"
     # Positional parameters cannot be overwritten by accepted KEY assignments.
     set -- "$file" 0
     while IFS= read -r line || [ -n "$line" ]; do
@@ -670,19 +721,33 @@ parse_env_file() {
         case "$line" in
             ''|\#*) continue ;;
         esac
+        # The written form, export NAME='VALUE': the value is text, taken as it is.
+        # Only a line shaped like it pays for the subshell, where the C locale makes a range mean
+        # its ASCII characters.
+        case "$line" in
+            "export "*"='"*"'")
+                if (LC_ALL=C; [[ $line =~ $written ]]); then
+                    key="${line#export }"
+                    value="${line#*=\'}"
+                    export "${key%%=*}=${value%\'}"
+                    continue
+                fi
+                ;;
+        esac
         # Tolerate a leading `export ` (with any leading whitespace) — many
         # hand-written .env files use it. The value is still treated as data.
         line="${line#"${line%%[![:space:]]*}"}"
         case "$line" in
             export[[:space:]]*) line="${line#export}"; line="${line#"${line%%[![:space:]]*}"}" ;;
         esac
+        # Both checks read bytes, whatever the locale.
         # Only accept KEY=VALUE where KEY is a valid shell identifier
-        if ! printf '%s' "$line" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*='; then
+        if ! printf '%s' "$line" | LC_ALL=C grep -qE '^[A-Za-z_][A-Za-z0-9_]*='; then
             printf 'parse_env_file: %s:%s: invalid assignment\n' "$1" "$2" >&2
             continue
         fi
         # Reject lines with command substitution, backticks, pipes, semicolons
-        if printf '%s' "$line" | grep -qE '(\$\(|`|\||\;)'; then
+        if printf '%s' "$line" | LC_ALL=C grep -qE '(\$\(|`|\||\;)'; then
             printf 'parse_env_file: %s:%s: disallowed shell syntax\n' "$1" "$2" >&2
             continue
         fi
@@ -743,13 +808,20 @@ job_observation() {
 # nothing connecting that failure back to this one -- #1682's actual defect
 # was that the template bug was silent at the SOURCE, and by the time it
 # surfaced elsewhere, nothing named the helper that had actually failed.
-if ! _LC_TMPDIR=$(mktemp -d 2>/dev/null) && ! _LC_TMPDIR=$(mktemp -d -t 'lib-common.XXXXXXXXXX'); then
+#
+# A script that sets LIB_COMMON_NO_SCRATCH=1 gets no directory, so it also starts
+# when there is no room for one: disk-monitor.sh and tg-post.sh carry the alert
+# about a full disk, data-sweep.sh shows how much each bot keeps on it, and
+# fleet-memory-check.sh has an alert of its own to send.
+if [ "${LIB_COMMON_NO_SCRATCH:-}" = 1 ]; then
+    _LC_TMPDIR=""
+elif ! _LC_TMPDIR=$(mktemp -d 2>/dev/null) && ! _LC_TMPDIR=$(mktemp -d -t 'lib-common.XXXXXXXXXX'); then
     echo "lib-common.sh: cannot create a scratch directory for _LC_TMPDIR -- safe_mktemp cannot work, and any later failure in this script is a symptom of THIS one, not its own cause" >&2
     exit 1
 fi
 
 _lc_cleanup() {
-    rm -rf "$_LC_TMPDIR" 2>/dev/null || true
+    [ -z "$_LC_TMPDIR" ] || rm -rf "$_LC_TMPDIR" 2>/dev/null || true
 }
 
 # Source lib-common.sh before setting your own EXIT trap — this overwrites
@@ -758,6 +830,10 @@ _lc_cleanup() {
 trap '_lc_cleanup' EXIT
 
 safe_mktemp() {
+    if [ -z "$_LC_TMPDIR" ]; then
+        echo "safe_mktemp: no scratch directory, because this script sets LIB_COMMON_NO_SCRATCH" >&2
+        return 1
+    fi
     mktemp "$_LC_TMPDIR/tmp.XXXXXXXXXX"
 }
 
@@ -807,7 +883,7 @@ auth_curl_cfg() {
 json_escape() {
     case "$1" in
         *[[:cntrl:]]*)
-            printf '%s' "$1" | python3 -c 'import json, sys; sys.stdout.write(json.dumps(sys.stdin.read())[1:-1])'
+            printf '%s' "$1" | python3 -I -B -c 'import json, sys; sys.stdout.write(json.dumps(sys.stdin.read())[1:-1])'
             ;;
         *)
             printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
@@ -901,6 +977,30 @@ is_shared_project_origin() {
     [ "$(git --git-dir="$real" rev-parse --is-bare-repository 2>/dev/null)" = true ]
 }
 
+# leave_out_of_commits <copy>
+# For a new copy of a project without a top-level .gitignore: name packages and
+# caches in the copy's own ignore list (.git/info/exclude, never part of the
+# project), so "add everything" does not commit them. A name the project has
+# files under, on its default branch, is not listed. Neither is `.env`, `dist`
+# or `build`: git overwrites an ignored file without a word, and those can be
+# real work. A list that is a link belongs to somebody else and is left alone.
+# Always returns 0.
+leave_out_of_commits() {
+    local copy="$1" list="$1/.git/info/exclude" name tracked
+    if [ -e "$copy/.gitignore" ] || [ -L "$copy/.gitignore" ] || [ -L "$copy/.git/info" ] || [ -L "$list" ]; then
+        return 0
+    fi
+    mkdir -p "$copy/.git/info" || return 0
+    # The list a git template brings may end without a line break.
+    printf '\n' >>"$list" || return 0
+    for name in node_modules .venv __pycache__ .pytest_cache .DS_Store; do
+        # Not known whether the project has it: not listed, so nothing of the project is hidden.
+        tracked="$(git -C "$copy" ls-files -- ":(glob,icase)**/$name" ":(glob,icase)**/$name/**" || echo unknown)"
+        [ -n "$tracked" ] || printf '%s\n' "$name" >>"$list"
+    done
+    return 0
+}
+
 # clone_project_copies <bot_dir>
 # Each declared git project (CLAUDLOBBY_PROJECTS from bot.conf: space-separated
 # name=origin pairs) gets this bot's own copy at projects/<name>. A missing copy
@@ -913,7 +1013,8 @@ is_shared_project_origin() {
 # link or not a clone (not_a_clone), that clones another repository
 # (origin_differs), or that could not be cloned (clone_failed) records
 # project_clone_failed, so the bot's brief shows the copy missing; the bot still
-# starts. Always returns 0.
+# starts. A new copy may get an ignore list of its own (leave_out_of_commits).
+# Always returns 0.
 clone_project_copies() {
     local bot_dir="$1" entry name origin copy staging reason current
     [ -n "${CLAUDLOBBY_PROJECTS:-}" ] || return 0
@@ -933,6 +1034,7 @@ clone_project_copies() {
             reason="not_a_shared_repository"
         elif ! { rm -rf -- "$staging" \
                 && GIT_TERMINAL_PROMPT=0 git clone --quiet -- "$origin" "$staging" >>"$bot_dir/logs/startup.log" 2>&1 \
+                && leave_out_of_commits "$staging" 2>>"$bot_dir/logs/startup.log" \
                 && mv -- "$staging" "$copy"; }; then
             rm -rf -- "$staging" 2>/dev/null || true
             reason="clone_failed"
@@ -1098,8 +1200,9 @@ plane_emit_loss() {
 # Only rewrites when something would actually be dropped, so the common call
 # costs one awk and no write.
 plane_emit_loss_rotate() {
-    local f="$1" cutoff tmp
-    cutoff=$(( $(date +%s 2>/dev/null || printf 0) - ${PLANE_LOSS_WINDOW_S:-86400} ))
+    local f="$1" cutoff tmp window="${PLANE_LOSS_WINDOW_S:-86400}"
+    case "$window" in ''|*[!0-9]*) window=86400 ;; esac
+    cutoff=$(( $(date +%s 2>/dev/null || printf 0) - 10#$window ))
     [ "$cutoff" -gt 0 ] || return 0
     awk -F'\t' -v c="$cutoff" '$1 < c { n++ } END { exit(n ? 0 : 1) }' "$f" 2>/dev/null || return 0
     tmp="$f.$$"
@@ -1307,24 +1410,65 @@ check_tmux_session() {
 #   up        a live `bun server.ts` poller OWNED by this bot (exact, NUL-delimited
 #             TELEGRAM_STATE_DIR env match) whose parent is a live `claude`.
 #   no_bridge handle + token configured, but no such live owned bridge.
-#   no_token  handle configured but the resolved token is empty (the plugin exits
+#   no_token  handle configured but no token found for the plugin (it exits
 #             before writing bot.pid; a bounce cannot help — escalate, don't heal).
 #   no_handle the bot has no Telegram handle (not a channel bot; callers skip).
 #   unknown   a candidate poller exists but ownership can't be verified (its
 #             /proc/<pid>/environ is unreadable, or this is not Linux). Callers
 #             MUST NOT heal on `unknown`.
 # The token VALUE is not in bot.conf — only its var NAME (TELEGRAM_TOKEN_ENV_NAME)
-# is; the value lives in the .env chain, which keepalive/fleet-pulse never source.
-# Resolve it via source_env_tiered IN A SUBSHELL so the caller's env is untouched.
+# is; the value lives in the .env chain, which keepalive/fleet-pulse never source,
+# or in the channel folder. Resolve it IN A SUBSHELL so the caller's env is untouched.
+# _bot_named_token
+# Set _token to the value of the variable TELEGRAM_TOKEN_ENV_NAME names, or to
+# nothing. rc 1 when that is not a variable name (start-bot.sh runs the same case).
+_bot_named_token() {
+    _token=""
+    [ -n "${TELEGRAM_TOKEN_ENV_NAME:-}" ] || return 0
+    case "$TELEGRAM_TOKEN_ENV_NAME" in
+        [0123456789]*|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_]*)
+            return 1
+            ;;
+    esac
+    _token="${!TELEGRAM_TOKEN_ENV_NAME:-}"
+}
+
+# _bot_session_env <bot_dir>
+# Set the variables the bot's session gets, as start-bot.sh makes them: it loads
+# bot.conf and every .env tier, exports the named token as TELEGRAM_BOT_TOKEN, and
+# starts a session that reads the tiers and then bot.conf again. What bot.conf sets
+# stands; the exported token stands where no tier and no bot.conf sets that name.
+# _token_handed_down is then 1: a session gets it only from a tmux server this
+# start created. The Telegram names start empty: those of the caller are not this
+# bot's. Call it in a subshell. rc 1 when bot.conf cannot be loaded.
+_bot_session_env() {
+    TELEGRAM_STATE_DIR="" TELEGRAM_BOT_TOKEN="" TELEGRAM_TOKEN_ENV_NAME="" _token_handed_down=""
+    load_bot_conf "$1" >/dev/null 2>&1 || true
+    BOT_DIR="$1"
+    unset TELEGRAM_BOT_TOKEN
+    source_env_tiered 2>/dev/null || true
+    if [ -z "${TELEGRAM_BOT_TOKEN+set}" ]; then
+        _bot_named_token || true
+        TELEGRAM_BOT_TOKEN="$_token"
+        [ -z "$_token" ] || _token_handed_down=1
+    fi
+    load_bot_conf "$1" >/dev/null 2>&1 || return 1
+}
+
 # resolve_bot_telegram_token <bot_dir> [--cause]
-# Print the bot's Telegram token, resolved the way start-bot.sh resolves it:
-# bot.conf names the var (TELEGRAM_TOKEN_ENV_NAME); the value lives in the
-# tiered .env chain. Runs in a subshell so the calling env is untouched.
-# Empty output = no token reaches this bot. The key check (key_checks.py)
-# resolves the same variable through the same tiers (env_tiers.py), so it never
-# validates a token no bot actually runs with. A TELEGRAM_TOKEN_ENV_NAME
-# that is not a variable name reads no token, as an unset one does, with one
-# line on stderr that does not repeat it (start-bot.sh runs the same case).
+# Print the token the bot's Telegram plugin runs with, the first there is of:
+#   1. the var bot.conf names (TELEGRAM_TOKEN_ENV_NAME), which start-bot.sh
+#      exports as TELEGRAM_BOT_TOKEN;
+#   2. the TELEGRAM_BOT_TOKEN its session has (see _bot_session_env);
+#   3. the one in the channel folder's .env, which the plugin reads when its
+#      session has none.
+# A bot meant to have no token (bot_expects_no_token) has only the first: one
+# that a shared .env holds for other bots does not make it a Telegram bot.
+# Runs in a subshell so the calling env is untouched.
+# Empty output = no token reaches this bot. The key check (key_checks.py) looks
+# in 1 and 3 through the same tiers (env_tiers.py). A TELEGRAM_TOKEN_ENV_NAME
+# that is not a variable name gives no token, as an unset one does, with one
+# line on stderr that does not repeat it.
 # With --cause it prints, in place of the token, `not_a_name` for such a name
 # and nothing otherwise, never the token: the daily check names that cause in
 # its reason (#2975). It returns 0 either way, as a caller under an ERR trap
@@ -1332,28 +1476,121 @@ check_tmux_session() {
 resolve_bot_telegram_token() {
     local bot_dir="${1:?Usage: resolve_bot_telegram_token /path/to/bot/dir [--cause]}"
     (
-        load_bot_conf "$bot_dir" >/dev/null 2>&1 || true
-        # shellcheck disable=SC2030  # subshell-local by design: never touch the calling env
         # NO apostrophes in comments inside subshells scanned by bash 3.2 —
         # see the warning at bridge_state; gate: tests/test_bash_parse.py
-        BOT_DIR="$bot_dir"
-        source_env_tiered 2>/dev/null || true
-        _te="${TELEGRAM_TOKEN_ENV_NAME:-}"
-        if [ -n "$_te" ]; then
-            case "$_te" in
-                [0123456789]*|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_]*)
-                    # The mode is read from the arguments, which a sourced .env never sets.
-                    if [ "${2:-}" = --cause ]; then
-                        printf 'not_a_name'
-                    else
-                        printf 'resolve_bot_telegram_token: TELEGRAM_TOKEN_ENV_NAME is not a variable name, so no token is read for %s\n' "$bot_dir" >&2
-                    fi
-                    ;;
-                *) [ "${2:-}" = --cause ] || printf '%s' "${!_te:-}" ;;
-            esac
+        _bot_session_env "$bot_dir" || true
+        # The mode is read from the arguments, which a sourced .env never sets.
+        if ! _bot_named_token; then
+            if [ "${2:-}" = --cause ]; then
+                printf 'not_a_name'
+            else
+                printf 'resolve_bot_telegram_token: TELEGRAM_TOKEN_ENV_NAME is not a variable name, so no token is read through it for %s\n' "$bot_dir" >&2
+            fi
         fi
+        [ "${2:-}" != --cause ] || exit 0
+        if [ -z "$_token" ] && ! bot_expects_no_token "$bot_dir"; then
+            _token="${TELEGRAM_BOT_TOKEN:-}"
+            [ -n "$_token" ] || _token="$(channel_state_token "${TELEGRAM_STATE_DIR:-}")"
+        fi
+        printf '%s' "$_token"
     ) || true
 }
+
+# bot_token_state <bot_dir>
+# Whether the bot's Telegram plugin gets a token, as resolve_bot_telegram_token
+# finds it. Prints one of:
+#   token    there is one;
+#   none     there is none;
+#   unknown  a place it looks in could not be read the way the bot's session or the
+#            plugin reads it. Never say that such a bot has no token.
+bot_token_state() {
+    local bot_dir="${1:?Usage: bot_token_state /path/to/bot/dir}"
+    if ! _bot_token_places_read "$bot_dir"; then
+        printf 'unknown'
+    elif [ -n "$(resolve_bot_telegram_token "$bot_dir" 2>/dev/null)" ]; then
+        printf 'token'
+    else
+        printf 'none'
+    fi
+}
+
+# _lines <text> <regex>: how many lines match. -1 when that could not be asked.
+_lines() {
+    local count
+    # Inside, as install_error_trap says: a count of 0 is no error.
+    count="$(printf '%s\n' "$1" | LC_ALL=C grep -cE "$2" || true)"
+    printf '%s' "${count:--1}"
+}
+
+# rc 0 when bot.conf, every .env tier and the channel folder's .env were each read,
+# or proved absent, and hold only what this library reads as their real reader does.
+# The session sources a .env as shell; parse_env_file takes it as text. So every
+# line must be a comment or ONE assignment that runs nothing and sets nothing else,
+# and a line that mentions a name the answer hangs on must give it a plain value.
+_bot_token_places_read() (
+    [ -r "$1/bot.conf" ] || exit 1
+    _bot_session_env "$1" || exit 1
+    channel="$TELEGRAM_STATE_DIR"
+    conf="$(cat "$1/bot.conf")"
+    begin="(^|[^A-Za-z0-9_])"
+    # Unless one of them names the folder, the plugin may read one of its own choice.
+    [ -n "$channel" ] || exit 1
+    names="(TELEGRAM_(BOT_TOKEN|STATE_DIR|TOKEN_ENV_NAME))"
+    named="" assigned=1 given=""
+    if _bot_named_token && [ -n "$TELEGRAM_TOKEN_ENV_NAME" ]; then
+        named="$TELEGRAM_TOKEN_ENV_NAME"
+        names="$names|$named"
+        given="^[[:space:]]*(export[[:space:]]+)?$named="
+    fi
+    if [ -n "$_token" ]; then
+        assigned="$(_lines "$conf" "$begin$named=")"
+    elif [ -n "$TELEGRAM_BOT_TOKEN" ]; then
+        # Whether the session has it hangs on who started tmux.
+        [ -z "$_token_handed_down" ] || exit 1
+    fi
+    set="^[[:space:]]*(export[[:space:]]+)?"
+    word="('[^']*'|\"[^\"\`\\]*\"|[^][:space:]'\"\`;|&<>()\\])*"
+    one="^[[:space:]]*(#.*)?\$|${set}[A-Za-z_][A-Za-z0-9_]*=$word([[:space:]]+(#.*)?)?\$"
+    runs='\$[([]|\$\{[A-Za-z0-9_]*[^A-Za-z0-9_}]' # also ${A:=b} and ${A:?b}
+    where="$set(HOME|BOT_DIR|FLEET_NAME|FLEET_ROOT|CLAUDLOBBY_ROOT)=" # moves a tier
+    mention="^[[:space:]]*(($names)|[^#[:space:]](.*[^A-Za-z0-9_])?($names))([^A-Za-z0-9_]|\$)"
+    plain="$set($names)=('[^';|]*'|\"[^\"\`\$\\;|]*\"|[A-Za-z0-9_:/.,@%+=-]*)\$"
+    while IFS= read -r row; do
+        [ "${row##*$'\t'}" != unresolved ] || continue # this tier does not apply
+        path="${row#*$'\t'}"
+        path="${path%$'\t'*}"
+        case "$path" in /*) ;; *) exit 1 ;; esac
+        if [ -f "$path" ]; then
+            held="$(trap - ERR; cat "$path" 2>/dev/null)" || exit 1
+            case "$held" in *$'\r'*) exit 1 ;; esac
+            if [ "${row%%$'\t'*}" = channel ]; then
+                # The plugin takes the first line that begins with the name, as it is.
+                first="$(grep -m1 '^TELEGRAM_BOT_TOKEN=' "$path" 2>/dev/null || true)"
+                first="${first#*=}"
+                case "$first" in *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_:.-]*) exit 1 ;; esac
+                [ "$first" = "$(channel_state_token "$channel")" ] || exit 1
+            else
+                all="$(_lines "$held" "")"
+                mentions="$(_lines "$held" "$mention")"
+                [ "$all" -ge 0 ] && [ "$(_lines "$held" "$one")" = "$all" ] || exit 1
+                [ "$(_lines "$held" "$runs")" = 0 ] && [ "$(_lines "$held" "$where")" = 0 ] || exit 1
+                [ "$mentions" -ge 0 ] && [ "$(_lines "$held" "$plain")" = "$mentions" ] || exit 1
+                [ -z "$given" ] || [ "$(_lines "$held" "$given")" = 0 ] || assigned=1
+            fi
+            continue
+        fi
+        [ ! -e "$path" ] || exit 1 # there, and not a file: nobody can tell
+        # Not there, unless a folder on the way cannot be searched or a link
+        # leads nowhere: climb to the nearest thing that does exist.
+        while [ -n "$path" ] && [ ! -e "$path" ]; do
+            [ ! -L "$path" ] || exit 1
+            path="${path%/*}"
+        done
+        [ -d "${path:-/}" ] && [ -x "${path:-/}" ] || exit 1
+    done < <(env_tier_rows; printf 'channel\t%s/.env\tabsent\n' "$channel")
+    # A named token that no file sets is one of the caller: the session may not have it.
+    [ "$assigned" -gt 0 ]
+)
 
 # channel_state_token <state_dir>
 # The Telegram token a channel state dir holds (its .env TELEGRAM_BOT_TOKEN), read
@@ -1426,12 +1663,12 @@ bridge_state() {
     pidfile="$state_dir/bot.pid"
     if [ -z "$state_dir" ] || [ ! -f "$pidfile" ]; then printf '%s' "no_bridge"; return 1; fi
 
-    pid="$(tr -cd '0-9' < "$pidfile" 2>/dev/null)" || true
+    pid="$(trap - ERR; tr -cd '0-9' < "$pidfile" 2>/dev/null)" || true
     if [ -z "$pid" ]; then printf '%s' "no_bridge"; return 1; fi
 
     # One ps for the target pid (-ww: no arg truncation). A non-empty line proves
     # the pid is alive and yields comm + ppid + full args in a single call.
-    psline="$(ps -ww -o comm=,ppid=,args= -p "$pid" 2>/dev/null)" || true
+    psline="$(ps -ww -o comm=,ppid=,args= -p "$pid" 2>/dev/null || true)"
     if [ -z "$psline" ]; then printf '%s' "no_bridge"; return 1; fi
     read -r comm ppid args <<<"$psline"
 
@@ -1479,7 +1716,7 @@ bridge_state() {
         # so each KEY=VALUE is its own line for the exact match (mirrors the Linux
         # NUL split). A space-bearing value would split — macOS home dirs carry
         # none. Empty (a ps with no env support, or the pid gone) → unknown.
-        environ_lines="$(ps eww -p "$pid" 2>/dev/null | tr '[:space:]' '\n')"
+        environ_lines="$(ps eww -p "$pid" 2>/dev/null | tr '[:space:]' '\n' || true)"
         if [ -z "$environ_lines" ]; then printf '%s' "unknown"; return 1; fi
     fi
     if ! grep -qxF "TELEGRAM_STATE_DIR=$state_dir" <<<"$environ_lines"; then
@@ -1504,7 +1741,7 @@ bridge_state() {
     pcomm=""
     for _hop in 1 2 3 4 5 6 7 8; do
         [ -n "$_anc" ] && [ "$_anc" -gt 1 ] || break
-        psline="$(ps -o ppid=,comm= -p "$_anc" 2>/dev/null)" || true
+        psline="$(ps -o ppid=,comm= -p "$_anc" 2>/dev/null || true)"
         [ -n "$psline" ] || break
         _claude_pid="$_anc"                              # the pid we are ABOUT to describe
         read -r _anc pcomm <<<"$psline"                  # _anc advances to the parent
@@ -1610,7 +1847,7 @@ claude_cwd_slug() {
 # (2026-10-21T16-05-25-798Z.jsonl), so the greatest name is the newest session; a
 # name of any other shape is not read, and neither is a session that started
 # before the bot's spawn marker (data/.spawn, stamped as start-bot.sh starts the
-# session), which is a previous session's.
+# session; the two are compared by milliseconds), which is a previous session's.
 channel_mcp_log() {
     local bot_dir="${1:?Usage: channel_mcp_log <bot_dir>}"
     local slug dir newest spawn floor LC_ALL=C
@@ -1627,14 +1864,15 @@ channel_mcp_log() {
     newest="${logs[${#logs[@]}-1]}"
     if [ ! -e "$newest" ]; then printf 'no channel MCP log in %s' "$dir"; return 1; fi
     newest="${newest##*/}"
-    spawn="$(stat_mtime "$bot_dir/data/.spawn" 2>/dev/null || true)"
+    spawn="$(stat_mtime_ms "$bot_dir/data/.spawn" 2>/dev/null || true)"
     if [ -n "$spawn" ]; then
-        floor="$(epoch_to_iso_utc "$spawn" 2>/dev/null || true)"
+        floor="$(epoch_to_iso_utc "${spawn%.*}" 2>/dev/null || true)"
         if [ -z "$floor" ]; then printf 'cannot read the session start %s' "$spawn"; return 1; fi
         floor="${floor//:/-}"
-        if [[ "${newest:0:19}" < "${floor:0:19}" ]]; then
+        floor="${floor%Z}-${spawn#*.}"
+        if [[ "${newest:0:23}" < "$floor" ]]; then
             printf 'no channel MCP log in %s from the session started at %s (newest %s)' \
-                "$dir" "${floor:0:19}" "$newest"
+                "$dir" "$floor" "$newest"
             return 1
         fi
     fi
@@ -1691,7 +1929,7 @@ channel_refused_report() {
     mkdir -p "$bot_dir/data" 2>/dev/null || true
     printf '%s\n' "$key" > "$marker" 2>/dev/null || true
     emit_failure_alert "$(dirname "$bot_dir")" "channel_refused" \
-        "${bot_dir##*/} Telegram channel refused by Claude Code ($where): inbound messages never reach the session, while the poller and outbound replies keep working. Claude Code: \"${reason:-no reason given}\". The login refuses the plugin (its account or its org managed settings), so a restart on the same login comes up refused again; allow the plugin for that login." || true
+        "${bot_dir##*/} Telegram channel refused by Claude Code ($where): inbound messages never reach the session, while the poller and outbound replies keep working. Claude Code: \"${reason:-no reason given}\". The login refuses the plugin (its account or its org managed settings), so a restart on the same login comes up refused again; allow the plugin for that login." "${bot_dir##*/}" || true
 }
 
 # channel_refused_clear <bot_dir>
@@ -1727,7 +1965,8 @@ channel_refused_clear() {
 # (alerted once per session through channel_refused_report), and
 # `unknown:channel<TAB>why` when no decision can be read, which is not ready.
 # bridge_state cannot see a skip: the poller it proves is alive, ours and under a
-# live claude either way. A log with no decision yet is re-read for up to
+# live claude either way. The session's log can come after the poller, and the
+# decision after the log: one wait covers both, a look each second for up to
 # CHANNEL_DECISION_WAIT_S seconds (default 10).
 bridge_bringup_verify() {
     local bot_dir="${1:?Usage: bridge_bringup_verify <bot_dir> <bots_dir> [timeout]}"
@@ -1774,12 +2013,16 @@ bridge_bringup_verify() {
             rm -f "$marker" 2>/dev/null || true
             local log kind detail cwait="${CHANNEL_DECISION_WAIT_S:-10}" cwaited=0
             case "$cwait" in ''|*[!0-9]*) cwait=10 ;; esac
-            kind=unknown
-            detail="$(channel_mcp_log "$bot_dir" || true)"
-            case "$detail" in /*) log="$detail" ;; *) log="" ;; esac
-            while [ -n "$log" ]; do
-                IFS=$'\t' read -r kind detail <<<"$(channel_decision "$log")"
-                if [ "$kind" != pending ] || [ "$cwaited" -ge "$cwait" ]; then break; fi
+            while :; do
+                detail="$(channel_mcp_log "$bot_dir" || true)"
+                case "$detail" in
+                    /*)
+                        log="$detail"
+                        IFS=$'\t' read -r kind detail <<<"$(channel_decision "$log")"
+                        [ "$kind" = pending ] || break ;;
+                    *) kind=unknown ;; # no log of this session yet
+                esac
+                if [ "$cwaited" -ge "$cwait" ]; then break; fi
                 sleep 1
                 cwaited=$((cwaited + 1))
             done
@@ -1805,7 +2048,7 @@ bridge_bringup_verify() {
                 printf '%s' "expected:no_token"
             else
                 emit_failure_alert "$bots_dir" "bridge_down" \
-                    "$bot_id Telegram bridge no_token at bring-up — token unset; escalate, cannot heal" || true
+                    "$bot_id Telegram bridge no_token at bring-up — token unset; escalate, cannot heal" "$bot_id" || true
                 printf '%s' "missing:no_token"
             fi ;;
         unknown)
@@ -1818,7 +2061,7 @@ bridge_bringup_verify() {
             mkdir -p "$bot_dir/data" 2>/dev/null || true
             : > "$marker" 2>/dev/null || true
             emit_failure_alert "$bots_dir" "bridge_down" \
-                "$bot_id Telegram bridge not ours at bring-up — a poller is up but owned by another session; inbound dark for THIS session until the holder exits" || true
+                "$bot_id Telegram bridge not ours at bring-up — a poller is up but owned by another session; inbound dark for THIS session until the holder exits" "$bot_id" || true
             printf '%s' "missing:not_mine" ;;
         *) # no_bridge (or an empty read) — a verified-dark bridge
             mkdir -p "$bot_dir/data" 2>/dev/null || true
@@ -1835,7 +2078,7 @@ bridge_bringup_verify() {
                 heal_note="inbound dark until restart, manager decides"
             fi
             emit_failure_alert "$bots_dir" "bridge_down" \
-                "$bot_id Telegram bridge down at bring-up — poller not delivering (tmux dispatch still works; $heal_note)" || true
+                "$bot_id Telegram bridge down at bring-up — poller not delivering (tmux dispatch still works; $heal_note)" "$bot_id" || true
             printf '%s' "missing:no_bridge" ;;
     esac
 }
@@ -1899,6 +2142,14 @@ bridge_fence_write() {
 #                                                       read stays in here so
 #                                                       the caller keeps one
 #                                                       call)
+#   no_token, and bot_token_state says none         -> no_token: return 1 at
+#                                                       once, as waiting cannot
+#                                                       bring one. A token that
+#                                                       could not be read keeps
+#                                                       the whole wait
+#   the tmux pair is given, and the window waits at  -> first_use: return 1 at
+#   one of Claude's first-use screens                  once, as it does not get
+#   (pane_first_use)                                   past one by itself
 #   the tmux pair is given and the session is gone  -> "crashed": return 2,
 #                                                       at once, ahead of the
 #                                                       poll
@@ -1908,8 +2159,8 @@ bridge_fence_write() {
 # (this file's own test suite, driving bridge_state's state machine directly)
 # omits them and the crash check is simply skipped.
 #
-# Prints exactly one state on stdout -- up, no_handle, no_token, not_mine,
-# no_bridge, unknown, or crashed -- and nothing else: no timestamps, no log
+# Prints exactly one state on stdout -- up, no_handle, no_token, first_use,
+# not_mine, no_bridge, unknown, or crashed -- and nothing else: no timestamps, no log
 # lines. start-bot.sh owns every POLL_START/READY/CRASH/TIMEOUT line and the
 # elapsed-time arithmetic they print; this function only answers "is it
 # ready, and if not, what did bridge_state last say".
@@ -1918,7 +2169,7 @@ wait_bridge_ready_state() {
     local timeout_s="${2:?wait_bridge_ready_state needs a timeout in seconds}"
     local session_pid="${3:-}" pretoken="${4:-}"
     local tmux_session="${5:-}" tmux_socket="${6:-}"
-    local state="" started last now delta
+    local state="" started last now delta token_checked=""
     # The clock-step fold threshold, decoupled from the ceiling (see header):
     # max(timeout_s, 60). Digits-only guard so a malformed ceiling falls back
     # to the floor rather than aborting the poll on an arithmetic error.
@@ -1946,8 +2197,20 @@ wait_bridge_ready_state() {
                     printf '%s' "$state"
                     return 0
                 fi
+                # Asked once: the token this loop polls with never changes.
+                if [ -z "$token_checked" ]; then
+                    token_checked=1
+                    if [ "$(bot_token_state "$bot_dir")" = none ]; then
+                        printf '%s' "$state"
+                        return 1
+                    fi
+                fi
                 ;;
         esac
+        if [ -n "$tmux_session" ] && window_first_use "$tmux_socket" "$tmux_session" >/dev/null; then
+            printf '%s' "first_use"
+            return 1
+        fi
         now=$(date +%s)
         delta=$((now - last))
         if [ "$delta" -lt 0 ] || [ "$delta" -gt "$_step_s" ]; then
@@ -1971,7 +2234,11 @@ wait_bridge_ready_state() {
 # A boot that logged its channel refused (BRIDGE_REFUSED) or its channel decision
 # unread (BRIDGE_UNVERIFIED) after the marker has answered (#2423): return 1 at
 # once, WAIT_BRIDGE_READY_OUTCOME refused or unknown, where a ceiling reached
-# returns 1 with the outcome empty.
+# returns 1 with the outcome empty. So has one that logged BRIDGE_MISSING
+# no_token, when the bot is known to have no token (bot_token_state): outcome
+# no_token. A token that could not be read keeps the whole ceiling. And so has one
+# that logged FIRST_USE, while its window still waits there: the outcome is
+# bot_first_use's line. An earlier start can have logged it after the same marker.
 #
 # Why a marker, not a byte offset (#696 review, finding 1): log-rotate.sh keeps
 # only a line-count tail, so a rotation mid-restart-window invalidates a byte
@@ -2017,6 +2284,11 @@ wait_bridge_ready() {
         case "$after" in
             *BRIDGE_REFUSED*) WAIT_BRIDGE_READY_OUTCOME=refused; return 1 ;;
             *BRIDGE_UNVERIFIED*) WAIT_BRIDGE_READY_OUTCOME=unknown; return 1 ;;
+            *'BRIDGE_MISSING no_token'*)
+                if [ "$(bot_token_state "$bot_dir")" = none ]; then WAIT_BRIDGE_READY_OUTCOME=no_token; return 1; fi ;;
+            *FIRST_USE*)
+                WAIT_BRIDGE_READY_OUTCOME="$(bot_first_use "$bot_dir" || true)"
+                [ -z "$WAIT_BRIDGE_READY_OUTCOME" ] || return 1 ;;
         esac
         [ "$waited" -ge "$ceiling" ] && return 1
         sleep "$step"
@@ -2126,7 +2398,7 @@ mcp_auth_cache_note() {
         printf 'AUTH_CACHE_UNKNOWN — could not read %s: no python3 to parse it. This is NOT evidence the cache is clear.\n' "$f"
         return 0
     fi
-    out="$(python3 - "$f" 2>/dev/null <<'PY'
+    out="$(trap - ERR; python3 -I -B - "$f" 2>/dev/null <<'PY'
 import json, os, sys, datetime
 
 path = sys.argv[1]
@@ -2305,7 +2577,7 @@ _resolve_cross_fleet_bot_dir() {
 #      when FLEET_NAME is unset, or the production fail-fast on an empty socket).
 tmux_socket_for_session() {
     local target
-    target=$(_session_candidate_dir tmux_socket_for_session "$@") || return $?
+    target=$(trap - ERR; _session_candidate_dir tmux_socket_for_session "$@") || return $?
     tmux_socket_for_bot "$target"
 }
 
@@ -2358,6 +2630,11 @@ resolve_peer_socket() {
     if [ -n "$explicit" ]; then
         printf '%s' "$explicit"
         return 0
+    fi
+    if [ -n "$_published_alert_members" ]; then
+        bot_in_fleet "$session" "$_published_alert_members" || return 1
+        tmux_socket_for_bot "$bots_dir/$session"
+        return
     fi
     tmux_socket_for_session "$session" "$bots_dir" 2>/dev/null || true
 }
@@ -2444,11 +2721,11 @@ bot_subreaper_lost() {
     local socket="${1?Usage: bot_subreaper_lost <socket>}" server="" up="" name="" try
     [ "$_OS" = Linux ] && [ -n "$socket" ] || return 0
     for try in 1 2; do
-        server=$(bot_tmux "$socket" display-message -p '#{pid}' 2>/dev/null) || return 0
+        server=$(trap - ERR; bot_tmux "$socket" display-message -p '#{pid}' 2>/dev/null) || return 0
         case "$server" in ''|*[!0-9]*) return 0 ;; esac
-        up=$(awk '{ sub(/.*\) /, ""); print $2 }' "/proc/$server/stat" 2>/dev/null) || return 0
+        up=$(trap - ERR; awk '{ sub(/.*\) /, ""); print $2 }' "/proc/$server/stat" 2>/dev/null) || return 0
         case "$up" in ''|*[!0-9]*) return 0 ;; esac
-        name=$(cat "/proc/$up/comm" 2>/dev/null) || return 0
+        name=$(trap - ERR; cat "/proc/$up/comm" 2>/dev/null) || return 0
         [ "$name" = bot-subreaper ] && return 0
         [ "$try" = 2 ] || sleep 1
     done
@@ -2533,8 +2810,11 @@ emit_fleet_event() {
     printf -v _detail '{"source":"%s","legacy_ts":"%s","data":%s}' "$_src" "$ts" "$data_json"
     printf -v _batch '{"events":[{"event_type":"system","emitter":"%s","source_ref":"fleet-events:sha:%s","fleet":"%s","occurred_at":"%s","payload":{"event":"%s","subject_kind":"%s","subject":"%s","data":%s}}]}' \
         "$_src" "$_key" "$_fleet" "$_utc" "$event_type" "$_kind" "$(json_escape "$_subj")" "$_detail"
+    local _bound="${FLEET_EVENT_EMIT_TIMEOUT_S:-10}"
+    case "$_bound" in ''|*[!0-9]*) _bound=10 ;; esac
+    _bound=$((10#$_bound))
     # stderr passes through: a failed or reaped emission is DISCLOSED, that is the contract
-    plane_emit_bounded emit_fleet_event "${FLEET_EVENT_EMIT_TIMEOUT_S:-10}" "$_batch"
+    plane_emit_bounded emit_fleet_event "$_bound" "$_batch"
     FLEET_EVENT_RC="$PLANE_EMIT_LAST_RC"
     PLANE_EMIT_LAST_RC="$_outer_rc"
     return 0
@@ -2560,7 +2840,7 @@ fleet_event_recorded() {
     local type="$1" needle="$2" since="$3" bot="$4" rows
     local fleet="${FLEET_NAME:-${CLAUDLOBBY_FLEET:-}}"
     [ -n "$fleet" ] && [ -n "$bot" ] && [ -n "${CLAUDLOBBY_ROOT:-}" ] || return 3
-    rows=$(python3 -S -E "${BASH_SOURCE[0]%/*}/plane-lookup.py" --root "$CLAUDLOBBY_ROOT" --events \
+    rows=$(trap - ERR; python3 -S -E "${BASH_SOURCE[0]%/*}/plane-lookup.py" --root "$CLAUDLOBBY_ROOT" --events \
         --fleet "$fleet" --bot "$bot" --type "$type" --since "$since" 2>/dev/null) || return 3
     case "$rows" in *"$needle"*) return 0 ;; esac
     return 1
@@ -2946,6 +3226,7 @@ _pane_send_payload() {
     # this runs inside startup and watchdog paths, and a typo in an env file
     # must not be able to strand a bot.
     case "$max" in ''|*[!0-9]*) max=$_PANE_SEND_CHUNK_BYTES_DEFAULT ;; esac
+    max=$((10#$max))
     if [ "$max" -le 0 ]; then
         # The pre-#1493 shape, including the absent -l. The probe's control arm
         # has to exercise the primitive as production ran it; a control that
@@ -3036,7 +3317,14 @@ _PANE_SEND_ENTER_TRIES_DEFAULT=4
 # instead of the literal text, so no text probe can see an unsubmitted large
 # payload. Matching the placeholder is what lets a stuck dispatch — the failure
 # this helper exists for — be detected at all.
-_PANE_PASTE_COLLAPSE_MARKER='[Pasted text'
+#
+# Claude Code writes "[Pasted text #N]", or "[Pasted text #N +M lines]" when the
+# block has line breaks ("+1 line" for one). The box wraps it as it wraps words,
+# so its readers drop every blank first and one drawn over two rows reads as one
+# on a single row (#3309). The marker is its start; the pattern is the whole of
+# it, M as group 2, with bracket expressions because awk -v eats backslashes.
+_PANE_PASTE_COLLAPSE_MARKER='[Pastedtext'
+_PANE_PASTE_CHIP_RE='[[]Pastedtext#[0-9]+([+]([0-9]+)lines?)?[]]'
 # RETIRED (#1082). This was a fixed-length prefix meant to dodge the input box's
 # wrapping — "a probe beyond this straddles a wrap point and cannot match any
 # single rendered line". The reasoning was right and the remedy could not work:
@@ -3103,11 +3391,8 @@ _PANE_BOX_UNVERIFIED='unverified'  # armed but unclassifiable (content without a
 _PANE_BOX_UNWAITED='unwaited'      # wait not armed — no observation, so no opinion
 # Prompt-glyph anchor. Alternation rather than a [>❯] bracket expression so the
 # multibyte glyph stays one literal byte sequence under any locale — byte-safe by
-# construction rather than by luck. (_IDLE_PATTERN_BASE below spells the same
-# glyph set as a bracket; that form did NOT misbehave under LC_ALL=C when tested
-# against these fixtures, so this is a consistency gap to collapse later, not a
-# live defect — folding the two onto one glyph constant means touching a gated
-# SSOT that every idle consumer reads, which does not belong in this change.)
+# construction rather than by luck. _IDLE_PATTERN_BASE below spells it the same
+# way, for the same reason (#2072).
 _PANE_INPUT_GLYPH_RE='^[[:space:]]*(>|❯)'
 # The top border of an input box taller than the pane. Claude Code keeps the
 # box's last rows in view and draws "↑ N more" inside its top border, at the
@@ -3154,6 +3439,8 @@ pane_input_region() {
 # still pending" is "is it visible" asked of the box alone. Delegating rather than
 # repeating the match keeps one home for what counts as the payload — the literal
 # text or the collapsed-paste placeholder — so the two can never disagree about it.
+# An empty box is asked first (_pane_box_is_empty): it holds nothing, whatever its
+# hint or the lines under it say.
 # ── #1236 verify-tick instrumentation ────────────────────────────────────────
 # INSTRUMENT ONLY. Nothing below changes a single decision pane_send_verified
 # makes; it records why the decision came out the way it did.
@@ -3186,7 +3473,7 @@ pane_input_region() {
 # reconstruction that drifts from the decision it explains is worse than none.
 #
 #   no-region      no prompt glyph at all: the box is not drawn yet
-#   empty-box      glyph present, nothing after it
+#   empty-box      glyph present, nothing or only a hint after it
 #   below-floor    text present, ALL of it under the floor
 #   not-substring  text at or over the floor, none of it part of the payload
 #   held           the predicate sees the payload
@@ -3207,9 +3494,8 @@ _pane_trace_candidate() {
         fi
         return 0
     fi
-    if printf '%s\n' "$region" | grep -qF -e "$_PANE_PASTE_COLLAPSE_MARKER"; then
-        printf 'held'; return 0
-    fi
+    if _pane_box_is_empty "$region" "$payload"; then printf 'empty-box'; return 0; fi
+    if _pane_shows_paste "$region"; then printf 'held'; return 0; fi
     [ -n "$payload" ] || { printf 'no-payload'; return 0; }
     floor=$_PANE_MIN_VISIBLE_MATCH
     [ "${#payload}" -lt "$floor" ] && floor=${#payload}
@@ -3253,7 +3539,8 @@ EOF
 # the strand suppressed and implicated timing, when the instrument caused it.
 #
 # So the tick does the cheapest thing that loses no information: dump the raw
-# frame. Derive any fields offline from those bytes. No forks, no subshells,
+# frame, as the look got it from pane_capture. Derive any fields offline from
+# those bytes. No forks, no subshells,
 # no command substitution: those are what cost the 202ms.
 _pane_verify_trace() {
     [ -n "${PANE_VERIFY_TRACE:-}" ] || return 0
@@ -3267,6 +3554,7 @@ pane_holds_unsubmitted() {
     region=$(pane_input_region "$1")
     # No prompt line in view: a box taller than the pane (#2669).
     [ -n "$region" ] || { pane_box_end_shows_payload "$1" "$2"; return; }
+    _pane_box_is_empty "$region" "$2" && return 1
     pane_shows_payload "$region" "$2"
 }
 
@@ -3320,7 +3608,7 @@ pane_await_input_box() {
     local ticks="${PANE_READY_TICKS:-0}"
     [ "$ticks" -gt 0 ] || { printf '%s\n' "$_PANE_BOX_UNWAITED"; return 0; }
     while [ "$tick" -lt "$ticks" ]; do
-        pane=$(bot_tmux "$socket" capture-pane -t "$session" -p 2>/dev/null) \
+        pane=$(trap - ERR; bot_tmux "$socket" capture-pane -t "$session" -p 2>/dev/null) \
             || { printf '%s\n' "$_PANE_BOX_UNVERIFIED"; return 0; }
         # Ready on a glyph — the box exists, send into it. Matches the glyph SSOT
         # directly rather than through pane_input_region: the question here is
@@ -3371,9 +3659,6 @@ pane_await_input_box() {
 # The collapse marker counts: a payload past the paste threshold renders as
 # [Pasted text #N] and its literal text appears nowhere, so matching on text alone
 # would read a landed paste as a vanished one.
-#
-# One grep, two literals — the alternative runs both patterns on every clear pane,
-# which is the common case.
 # _PANE_MIN_VISIBLE_MATCH — floor on how much rendered text may vouch for a
 # payload. REVERSED containment needs one, and it is load-bearing rather than
 # tidy: the empty string is a substring of every payload, so an EMPTY box would
@@ -3419,6 +3704,44 @@ _pane_strip_chrome() {
     printf '%s' "$s"
 }
 
+# _pane_shows_paste <text>
+# Returns 0 when <text> shows a paste placeholder, on one row or wrapped over
+# two. The awk reads all of its input, so it cannot close the pipe on a long
+# capture and have pipefail turn a match into a miss (#2428). Text without a
+# "[", such as the empty box a submit leaves, pays no fork.
+_pane_shows_paste() {
+    case "$1" in *'['*) ;; *) return 1 ;; esac
+    printf '%s\n' "$1" | LC_ALL=C awk -v marker="$_PANE_PASTE_COLLAPSE_MARKER" '
+        { gsub(/[ \t\r]/, ""); gsub("\302\240", ""); text = text $0 }
+        END { exit (index(text, marker) ? 0 : 1) }'
+}
+
+# _pane_box_is_empty <region> <payload>
+# Returns 0 when the input box (pane_input_region's output) is empty: its line
+# holds only a hint, which pane_capture prints as Try "...", or nothing at all
+# with the rule under the box right below it. Such a box shows no payload,
+# whatever its hint or the lines under it say.
+#
+# The box's rule starts in column 0 and the rows typed into a box are indented,
+# so a payload that begins with a blank line, or a rule of its own, is no empty
+# box. A region that begins with an indented row begins inside a payload, where a
+# wrap put the prompt sign, so it is never an empty box (as _held_box_region reads
+# it). A payload that itself begins with Try " looks like a hint here, so for it
+# only a bare box is empty, and the rest is compared as any text is. No fork:
+# this runs on every look of every send.
+_pane_box_is_empty() {
+    local text="${1%%$'\n'*}"
+    text="${text//$'\302\240'/ }"
+    case "$text" in [[:space:]]*) return 1 ;; esac
+    case "$text" in '❯'*) text="${text#❯}" ;; *) text="${text#>}" ;; esac
+    text="${text#"${text%%[![:space:]]*}"}"
+    case "$text" in
+        '') case "${1#*$'\n'}" in '─'*) return 0 ;; esac ;;
+        'Try "'*'"') case "${2#"${2%%[![:space:]]*}"}" in 'Try "'*) ;; *) return 0 ;; esac ;;
+    esac
+    return 1
+}
+
 pane_shows_payload() {
     # REVERSED CONTAINMENT (#1082). The old test asked "is the whole probe
     # visible on some single line" — and `grep -F` matches within ONE line while
@@ -3442,23 +3765,23 @@ pane_shows_payload() {
     # payload but not of its first N characters.
     local pane="$1" payload="$2" floor line stripped
     # Collapsed paste — the box shows a placeholder INSTEAD of any payload text,
-    # so no containment test of either direction can see it. Checked first, as
-    # a bash pattern (#2428): piped into grep -q, which exits at the marker,
-    # the pane lines still to be written met a closed pipe, and pipefail read
-    # the marker as absent, so a held paste passed for submitted.
-    [[ $pane == *"$_PANE_PASTE_COLLAPSE_MARKER"* ]] && return 0
+    # so no containment test of either direction can see it. Checked first.
+    _pane_shows_paste "$pane" && return 0
     [ -n "$payload" ] || return 1
     floor=$_PANE_MIN_VISIBLE_MATCH
     [ "${#payload}" -lt "$floor" ] && floor=${#payload}
-    while IFS= read -r line; do
+    # The lines are split off in the shell. A here-document can need a file (see
+    # first_bot_with_conf_any_fleet), and with no room for one a payload still in
+    # the box read as submitted, so no retry Enter was pressed.
+    while [ -n "$pane" ]; do
+        line=${pane%%$'\n'*}
+        pane=${pane:$((${#line} + 1))}
         stripped=$(_pane_strip_chrome "$line")
         [ "${#stripped}" -ge "$floor" ] || continue
         # Quoted inside the pattern so glob metacharacters in the rendering are
         # literal, not wildcards.
         case "$payload" in *"$stripped"*) return 0 ;; esac
-    done <<EOF
-$pane
-EOF
+    done
     return 1
 }
 
@@ -3490,14 +3813,14 @@ pane_shows_payload_end() {
     printf '%s\n' "$1" | _PANE_PROBE="$2" LC_ALL=C awk \
         -v floor="$_PANE_MIN_VISIBLE_MATCH" -v marker="$_PANE_PASTE_COLLAPSE_MARKER" '
         function squeeze(s) { gsub(/[ \t\r\n]/, "", s); gsub("\302\240", "", s); return s }
-        index($0, marker) { pasted = 1 }
         { box = box $0 }
         END {
-            if (pasted) exit 0
+            b = squeeze(box)
+            if (index(b, marker)) exit 0
             p = squeeze(ENVIRON["_PANE_PROBE"]); n = length(p)
             if (n == 0) exit 1
             k = (n < floor) ? n : floor
-            exit (index(squeeze(box), substr(p, n - k + 1)) ? 0 : 1)
+            exit (index(b, substr(p, n - k + 1)) ? 0 : 1)
         }'
 }
 
@@ -3514,12 +3837,22 @@ pane_shows_payload_end() {
 #
 # It answers only for a capture with NO prompt-glyph line (a capture with one is
 # pane_input_region's), and only at the box's bottom edge: the payload's last
-# characters must END the text above the first rule, where
-# pane_shows_payload_end accepts them anywhere in the region. That anchor stands
-# in for the glyph. Text that merely contains the payload's end, such as a
+# characters, or its paste placeholder, must END the text above the first rule,
+# where pane_shows_payload_end accepts them anywhere in the region. That anchor
+# stands in for the glyph. Text that merely contains the payload's end, such as a
 # transcript above a dialog's rule, has other lines between that end and the
 # rule. The tail and the blanks are pane_shows_payload_end's. A box under a
 # "↑ N more" border is read from that border down (_pane_box_end).
+#
+# The placeholder counts because Claude Code folds the last chunks of a long
+# message into one while the box shows the chunks before it as text; without it
+# the Enter was withheld and the message stayed in the box (#3309). Fewer than
+# _PANE_MIN_VISIBLE_MATCH last characters drawn after it are the end too. It
+# names no message, so in every stretch of text before a placeholder the last
+# _PANE_MIN_VISIBLE_MATCH bytes must be in this payload: a box that ends in
+# another message's text and placeholder does not show this one's end. A box
+# that shows placeholders and no text counts. The bound is
+# pane_shows_payload_end's: later chunks that are still unread are not seen.
 pane_box_end_shows_payload() {
     [ -n "$2" ] || return 1
     _pane_box_end "$1" "$2"
@@ -3539,7 +3872,8 @@ pane_box_end_held() {
 # _pane_box_end <pane_text> <payload>
 # The two predicates above in one awk pass, under LC_ALL=C: the glyph (U+276F)
 # and the rule (U+2500, alone on its line, as _held_box_squeezed reads it) are
-# matched as bytes. An empty <payload> asks only whether the box holds text.
+# matched as bytes. An empty <payload> asks only whether the box holds text, a
+# placeholder included.
 # A "↑ N more" border (_HELD_MARK_RE) starts the box afresh: a glyph-like line
 # above it is transcript and one inside it is a row of the box's text, so
 # neither counts, and a pure rule above it is not the box's. A prompt line at
@@ -3548,7 +3882,7 @@ pane_box_end_held() {
 _pane_box_end() {
     printf '%s\n' "$1" | _PANE_PROBE="$2" LC_ALL=C awk \
         -v re="$_PANE_INPUT_GLYPH_RE" -v mark="$_HELD_MARK_RE" \
-        -v floor="$_PANE_MIN_VISIBLE_MATCH" '
+        -v chip="$_PANE_PASTE_CHIP_RE" -v floor="$_PANE_MIN_VISIBLE_MATCH" '
         function squeeze(s) { gsub(/[ \t\r\n]/, "", s); gsub("\302\240", "", s); return s }
         $0 ~ mark { mk = 1; glyph = 0; rule = 0; box = ""; next }
         mk && /^(\342\235\257|>)/ { mk = 0; glyph = 1 }
@@ -3563,7 +3897,13 @@ _pane_box_end() {
             p = squeeze(ENVIRON["_PANE_PROBE"]); n = length(p)
             if (n == 0) exit 0
             k = (n < floor) ? n : floor
-            exit (m >= k && substr(b, m - k + 1) == substr(p, n - k + 1)) ? 0 : 1
+            if (m >= k && substr(b, m - k + 1) == substr(p, n - k + 1)) exit 0
+            while (match(b, chip)) {
+                seen = 1; t = substr(b, 1, RSTART - 1); b = substr(b, RSTART + RLENGTH)
+                if (length(t) > floor) t = substr(t, length(t) - floor + 1)
+                if (t != "" && !index(p, t)) exit 1
+            }
+            exit ((seen && b == substr(p, n - length(b) + 1)) ? 0 : 1)
         }'
 }
 
@@ -3584,8 +3924,10 @@ _pane_box_end() {
 # which run under the recipient's send lock, so the cancel is a locked keystroke.
 _pane_leave_mode() {
     local socket="$1" target="$2" look mode attached
-    look=$(bot_tmux "$socket" display-message -p -t "$target" '#{pane_in_mode} #{session_attached}' 2>/dev/null) || return 1
-    read -r mode attached <<< "$look"
+    look=$(trap - ERR; bot_tmux "$socket" display-message -p -t "$target" '#{pane_in_mode} #{session_attached}' 2>/dev/null) || return 1
+    # Split in the shell. A here-string can need a file (see first_bot_with_conf_any_fleet),
+    # and with no room for one the payload was typed and its Enter not pressed.
+    mode=${look%% *} attached=${look#* }
     case "$mode" in 0) return 0 ;; ''|*[!0-9]*) return 1 ;; esac
     case "$attached" in ''|*[!0-9]*) return 1 ;; esac
     if [ "$attached" -gt 0 ]; then
@@ -3593,7 +3935,7 @@ _pane_leave_mode() {
         return 4
     fi
     bot_tmux "$socket" send-keys -t "$target" -X cancel >/dev/null 2>&1 || true
-    mode=$(bot_tmux "$socket" display-message -p -t "$target" '#{pane_in_mode}' 2>/dev/null) || mode=
+    mode=$(trap - ERR; bot_tmux "$socket" display-message -p -t "$target" '#{pane_in_mode}' 2>/dev/null) || mode=
     [ "$mode" = 0 ] && return 0
     printf 'recipient-mode-not-left'
     return 4
@@ -3602,8 +3944,9 @@ _pane_leave_mode() {
 # _pane_await_payload_shown <socket> <session> <text> <box> <repair>
 # The gate between the keystrokes and the Enter (#1236): poll until the input
 # box shows the END of the payload (pane_shows_payload_end). rc 0 = shown, so
-# the Enter may go; rc 1 = not shown within the budget, or the pane could not
-# be read, so the Enter must be withheld.
+# the Enter may go; rc 1 = not shown within the budget, rc 2 = the pane could
+# not be read, and for both the Enter must be withheld. An empty box shows
+# nothing: neither its hint nor the lines under it count (_pane_box_is_empty).
 #
 # Why the Enter waits. A TUI that has not yet read the keystrokes reads them and
 # the Enter in ONE read, and Claude Code keeps that CR in the box as an invisible
@@ -3640,10 +3983,10 @@ _pane_await_payload_shown() {
     while [ "$tick" -lt "$ticks" ]; do
         [ "$tick" -eq 0 ] || sleep "$_PANE_VERIFY_POLL_S"
         tick=$((tick + 1))
-        pane=$(bot_tmux "$socket" capture-pane -t "$session" -p 2>/dev/null) || return 1
+        pane=$(trap - ERR; pane_capture "$socket" "$session" 2>/dev/null) || return 2
         # No box at all (a blank pane has not drawn yet): nothing to rule on,
         # keep waiting. Blankness by builtin first, as pane_await_input_box
-        # does, so a pre-draw wait pays no fork per tick.
+        # does, so a pre-draw wait pays for its capture alone.
         case "$pane" in *[![:space:]]*) ;; *) continue ;; esac
         region=$(pane_input_region "$pane")
         if [ -z "$region" ]; then
@@ -3651,7 +3994,9 @@ _pane_await_payload_shown() {
             pane_box_end_shows_payload "$pane" "$text" && return 0
             continue
         fi
-        pane_shows_payload_end "$region" "$text" && return 0
+        if ! _pane_box_is_empty "$region" "$text" && pane_shows_payload_end "$region" "$text"; then
+            return 0
+        fi
         # The pre-draw repair is ruled ONCE, on the first frame with a box, as
         # it was when it ran after the Enter: the whole-frame scan costs forks
         # per line, and the same frame keeps giving the same answer.
@@ -3813,7 +4158,7 @@ _pane_with_send_lock() {
         elif ! { exec 9<>"$file"; } 2>/dev/null; then
             why="cannot open $file"
         else
-            python3 -S -E -c "$_PANE_SEND_LOCK_PY" 9 "$wait" \
+            python3 -I -S -c "$_PANE_SEND_LOCK_PY" 9 "$wait" \
                 "bot=${BOT_ID:-${BOT_NAME:-?}} door=${0##*/} what=$what" || rc=$?
             if [ "$rc" -eq 0 ]; then
                 "$@" || exit $?
@@ -3821,7 +4166,9 @@ _pane_with_send_lock() {
             fi
             if [ "$rc" -eq 75 ]; then
                 IFS= read -r holder <&9 || true
-                _pane_send_lock_refused "$what" "$socket" "$session" "$wait" "$holder"
+                # A look types nothing (supervisor.sh, svc_stop_look): no send was missed.
+                [ "$what" = look ] ||
+                    _pane_send_lock_refused "$what" "$socket" "$session" "$wait" "$holder"
                 exit 75
             fi
             why="the lock helper failed (rc $rc)"
@@ -3854,18 +4201,25 @@ pane_send_key() {
 #
 # Returns 0 once the payload was submitted (seen in the box, then gone; or sent
 # with the verify off), 1 when a keystroke could not be sent, and 3 when it was
-# not submitted (#1236): the box never showed the payload, so the Enter was
-# withheld, or it still held the payload after the last Enter. A 3 is not a
+# not submitted (#1236): the box never showed the payload, or could not be read,
+# so the Enter was withheld, or it still held the payload after the last Enter.
+# When the pane cannot be read after an Enter, nobody knows whether it took the
+# text: 0 as well, since a 3 would have some callers send it again, and a
+# pane_send: stderr line says so. A 3 is not a
 # failure to deliver: the text is in the box, or may still arrive there, typed
 # and unsubmitted. A caller under set -e must handle it, since nothing a send
 # leaves behind is a crash. Returns 4 when a fresh capture under the send lock
 # proves the input box already holds text: no new payload or Enter is sent, and
-# the existing input is left untouched. Unreadable captures are not held proof.
-# It returns 4 too, typing nothing, when that capture shows a menu
-# (pane_is_menu), which would read the keystrokes as choices. With
+# the existing input is left untouched. It returns 4 too, typing nothing, when
+# that capture shows a menu (pane_is_menu), which would read the keystrokes as
+# choices, or one of Claude's first-use screens (pane_first_use), which reads an
+# Enter the same way; and when the capture, or the look at the pane's mode after
+# it, failed twice, one tick apart, since nobody knows then what the keystrokes
+# would meet. A capture of a blank screen is no failure. With
 # PANE_SEND_IDLE_ONLY=1, for a sender that types only into an idle pane, it
-# returns 4 as well when that capture shows a running turn (pane_is_busy) or
-# could not be read. Each refusal names itself on a pane_send: stderr line.
+# returns 4 as well when that capture shows a running turn (pane_is_busy). Each
+# refusal names itself on a pane_send: stderr line, and in _PANE_SEND_WHY, which
+# every other end leaves empty.
 #
 # The keystrokes go out as N chunks of at most PANE_SEND_CHUNK_BYTES, not as one
 # send-keys — see _pane_send_payload and the knobs above for the measurement
@@ -3888,8 +4242,94 @@ pane_send_verified() {
     # #2036: the WHOLE send, from the wait for a box to the last verify tick and
     # any repair, holds the recipient's send lock, so no other sender's
     # keystrokes can land between our chunks, or between them and our Enter.
+    local rc=0
+    _PANE_SEND_WHY=""
     _pane_with_send_lock payload "${PANE_SEND_LOCK_WAIT_S:-}" "$socket" "$session" \
-        _pane_send_verified_locked "$socket" "$session" "$text" || return $?
+        _pane_send_numbered "$socket" "$session" "$text" || rc=$?
+    if [ "$rc" -ge 100 ] && [ -n "${_PANE_SEND_REFUSALS[$((rc - 100))]:-}" ]; then
+        _PANE_SEND_WHY="${_PANE_SEND_REFUSALS[$((rc - 100))]}" rc=4
+    fi
+    return "$rc"
+}
+
+# Why a send typed nothing (rc 4), for its caller, which need not look again. The
+# send runs in the lock's subshell, and only a number leaves that one: there a 4
+# becomes 100 and the reason's place in this list.
+_PANE_SEND_WHY=""
+_PANE_SEND_REFUSALS=(recipient-stopping recipient-unreadable recipient-busy recipient-first-use recipient-input-held recipient-menu-open recipient-copy-mode recipient-mode-not-left)
+_pane_send_numbered() {
+    local rc=0 place
+    _pane_send_verified_locked "$@" || rc=$?
+    [ "$rc" -eq 4 ] || return "$rc"
+    for place in "${!_PANE_SEND_REFUSALS[@]}"; do
+        [ "${_PANE_SEND_REFUSALS[$place]}" != "$_PANE_SEND_WHY" ] || return $((100 + place))
+    done
+    return 4
+}
+
+# _pane_send_refuse <session> <reason>: says and records why the send types
+# nothing. An idle-only sender's own request records a pane that was busy or could
+# not be read, so that is no send_miss.
+_pane_send_refuse() {
+    _PANE_SEND_WHY="$2"
+    case "${PANE_SEND_IDLE_ONLY:-}:$2" in
+        1:recipient-busy|1:recipient-unreadable) ;;
+        *) emit_fleet_event send_miss dispatch \
+               "$(printf '{"session":"%s","reason":"%s"}' "$(json_escape "$1")" "$2")" ;;
+    esac
+    printf 'pane_send: %s; no payload or Enter was sent\n' "$2" >&2
+}
+
+# _pane_send_not_entered <session> <reason>: the payload is typed, and no Enter follows.
+_pane_send_not_entered() {
+    emit_fleet_event send_unsubmitted dispatch \
+        "$(printf '{"session":"%s","reason":"%s"}' "$(json_escape "$1")" "$2")"
+    printf 'pane_send: %s; payload typed, Enter not pressed\n' "$2" >&2
+}
+
+# stop_is_waiting <socket>
+# Is a stop on record for the bot on this socket (claudlobby/stop_request.py)? The
+# file is named by the service label, which is also the socket's name. Not yet for a
+# lead that waits for its team to stop: it still works, and takes their last reports.
+stop_is_waiting() {
+    local request="${CLAUDLOBBY_ROOT:-.}/state/stop-requests/${1:-}.json"
+    [ -n "${1:-}" ] && [ -e "$request" ] && ! grep -q '"waits_for": "team"' "$request" 2>/dev/null
+}
+
+# bot_is_stopping <bot_dir>
+# Is any stop on record for this bot? For a caller that would restart it: a lead that
+# waits for its team is not restarted either.
+bot_is_stopping() {
+    local socket
+    socket=$(tmux_socket_for_bot "$1" 2>/dev/null) || return 1
+    [ -n "$socket" ] && [ -e "${CLAUDLOBBY_ROOT:-.}/state/stop-requests/$socket.json" ]
+}
+
+# bot_left_alone <bot_dir>
+# Is this bot to be left alone (claudlobby/leave_alone.py, #4075)? Prints until when and returns 0 while its
+# note stands, never longer than 72 hours from the time of its file. Anything but the one line that leave_alone.py
+# writes, whose pattern there (_LINE) is the same, counts for those 72 hours.
+_LEAVE_ALONE_LINE='^\{"by": "[A-Za-z0-9:/._@-]{1,128}", "reason": "([] !#-[^-~]|\\["\\bfnrt]|\\u[0-9a-f]{4})+", "set_at": "([0-9TZ:-]{20})", "set_epoch": ([1-9][0-9]{0,10}), "until": "([0-9TZ:-]{20})", "until_epoch": ([1-9][0-9]{0,10})\}'$'\n''$'
+bot_left_alone() {
+    local file="$1/data/.leave-alone" line="" LC_ALL=C begin end now from until
+    [ -e "$file" ] || [ -L "$file" ] || return 1
+    from=$(trap - ERR; stat_mtime "$file" 2>/dev/null) || return 1
+    [ "$(stat_mtime "$1/data/.spawn" 2>/dev/null || echo 0)" -le "$from" ] || return 1
+    now=$(date +%s)
+    until=$((from + 259200))
+    # read succeeds at a NUL or past 16 KB, and neither is in a note. Its times as text are the same times, and it may
+    # end a second later: the time of a file can lag a moment behind the clock.
+    if [ -f "$file" ] && [ ! -L "$file" ] && ! IFS= read -r -d '' -n 16385 line 2>/dev/null <"$file" \
+        && [[ $line =~ $_LEAVE_ALONE_LINE ]]; then
+        begin=${BASH_REMATCH[3]} end=${BASH_REMATCH[5]}
+        if [ "$end" -gt "$begin" ] && [ "$end" -le $((begin + 259200)) ] && [ "$end" -le $((until + 1)) ] \
+            && [ "$(epoch_to_iso_utc "$begin")" = "${BASH_REMATCH[2]}" ] \
+            && [ "$(epoch_to_iso_utc "$end")" = "${BASH_REMATCH[4]}" ]; then
+            until=$end
+        fi
+    fi
+    [ "$now" -lt "$until" ] || return 1
+    epoch_to_iso_utc "$until"
 }
 
 # _pane_send_verified_locked <socket> <session> <text>
@@ -3902,6 +4342,15 @@ _pane_send_verified_locked() {
     # a substring of the payload but NOT of its first N characters — so truncating
     # here would silently reintroduce half the bug.
     local probe="$text"
+
+    # A bot that is stopping takes nothing new: it would start another step, and the
+    # stop would never come. Asked under this lock, which the stop's own look takes
+    # after it is on record, so no send slips in behind that look. PANE_SEND_ACCEPTED=1
+    # is for a message the bot was already owed (message_transport.send).
+    if [ "${PANE_SEND_ACCEPTED:-}" != 1 ] && stop_is_waiting "$socket"; then
+        _pane_send_refuse "$session" recipient-stopping
+        return 4
+    fi
 
     # Wait for a box to send into (#860). A pre-draw send is lost outright: the
     # keystrokes reach a TUI that does not exist yet. Best-effort — a pane that
@@ -3920,57 +4369,55 @@ _pane_send_verified_locked() {
     # A previous send may have typed text but withheld its Enter. Appending a
     # new payload would submit both as one prompt. Inspect after readiness and
     # under the same recipient lock as the write; never clear or submit the hold.
-    local before captured=0
-    if before=$(bot_tmux "$socket" capture-pane -t "$session" -p 2>/dev/null); then
-        captured=1
+    # A look that fails is taken once more, a tick later. When that one fails too,
+    # text or a menu may be there unseen, so nothing is typed, whoever sends.
+    local before
+    if ! before=$(trap - ERR; pane_capture "$socket" "$session" 2>/dev/null); then
+        sleep "$_PANE_VERIFY_POLL_S"
+        if ! before=$(trap - ERR; pane_capture "$socket" "$session" 2>/dev/null); then
+            _pane_send_refuse "$session" recipient-unreadable
+            return 4
+        fi
     fi
     # PANE_SEND_IDLE_ONLY=1 (see above): this capture is the last look before
     # the first keystroke. The sender looked before it waited for a compaction
     # and for this lock, and a turn can start in those waits, as when the
     # previous holder's Enter starts one. Busy is asked first, as that look
-    # asks it. Not a send_miss: the sender's request records why it sent
-    # nothing. A turn that starts while the payload is typed is not caught.
-    if [ "${PANE_SEND_IDLE_ONLY:-}" = 1 ]; then
-        if [ "$captured" = 0 ]; then
-            printf 'pane_send: recipient-unreadable; no payload or Enter was sent\n' >&2
-            return 4
-        fi
-        if pane_is_busy "$before"; then
-            printf 'pane_send: recipient-busy; no payload or Enter was sent\n' >&2
-            return 4
-        fi
+    # asks it. A turn that starts while the payload is typed is not caught.
+    if [ "${PANE_SEND_IDLE_ONLY:-}" = 1 ] && pane_is_busy "$before"; then
+        _pane_send_refuse "$session" recipient-busy
+        return 4
     fi
-    if [ "$captured" = 1 ] && { pane_is_held "$before" || pane_box_end_held "$before"; }; then
-        emit_fleet_event send_miss dispatch \
-            "$(printf '{"session":"%s","reason":"recipient-input-held"}' \
-                "$(json_escape "$session")")"
-        printf 'pane_send: recipient-input-held; no payload or Enter was sent\n' >&2
+    # Before the two below: the text style reads as held text, the security notes as neither.
+    if pane_first_use "$before" >/dev/null; then
+        _pane_send_refuse "$session" recipient-first-use
+        return 4
+    fi
+    if pane_is_held "$before" || pane_box_end_held "$before"; then
+        _pane_send_refuse "$session" recipient-input-held
         return 4
     fi
     # A menu takes typed keys as choices (pane_is_menu), so nothing goes into
     # one: not the payload, whose digits or line feed could choose an option by
     # its position, and not an Enter.
     if pane_is_menu "$before"; then
-        emit_fleet_event send_miss dispatch \
-            "$(printf '{"session":"%s","reason":"recipient-menu-open"}' \
-                "$(json_escape "$session")")"
-        printf 'pane_send: recipient-menu-open; no payload or Enter was sent\n' >&2
+        _pane_send_refuse "$session" recipient-menu-open
         return 4
     fi
     # #3301: a pane in a tmux mode (copy mode) takes the payload as key bindings.
     # Left first when no client is attached; with one attached, or when the mode
-    # stays, nothing is typed. An unreadable look is refused only where an
-    # unreadable capture is (idle-only), as above.
+    # stays, nothing is typed. A look that fails is taken once more and then
+    # refused, as the capture above.
     local mode_rc=0 mode_why
-    mode_why=$(_pane_leave_mode "$socket" "$session") || mode_rc=$?
-    if [ "$mode_rc" -eq 4 ]; then
-        emit_fleet_event send_miss dispatch \
-            "$(printf '{"session":"%s","reason":"%s"}' \
-                "$(json_escape "$session")" "$mode_why")"
-        printf 'pane_send: %s; no payload or Enter was sent\n' "$mode_why" >&2
-        return 4
-    elif [ "$mode_rc" -ne 0 ] && [ "${PANE_SEND_IDLE_ONLY:-}" = 1 ]; then
-        printf 'pane_send: recipient-unreadable; no payload or Enter was sent\n' >&2
+    mode_why=$(trap - ERR; _pane_leave_mode "$socket" "$session") || mode_rc=$?
+    if [ "$mode_rc" -eq 1 ]; then
+        sleep "$_PANE_VERIFY_POLL_S"
+        mode_rc=0
+        mode_why=$(trap - ERR; _pane_leave_mode "$socket" "$session") || mode_rc=$?
+    fi
+    if [ "$mode_rc" -ne 0 ]; then
+        [ "$mode_rc" -ne 1 ] || mode_why=recipient-unreadable
+        _pane_send_refuse "$session" "$mode_why"
         return 4
     fi
 
@@ -3980,8 +4427,10 @@ _pane_send_verified_locked() {
         mkdir -p "$PANE_VERIFY_TRACE" 2>/dev/null || true
         printf '%s' "$probe" > "$PANE_VERIFY_TRACE/payload" 2>/dev/null || true
     fi
-    local tick=0 pane repair=1
+    local tick=0 pane repair=1 shown=0 unread=0
     local ticks="${PANE_SEND_VERIFY_TICKS:-$_PANE_SEND_VERIFY_TICKS_DEFAULT}"
+    case "$ticks" in ''|*[!0-9]*) ticks=$_PANE_SEND_VERIFY_TICKS_DEFAULT ;; esac
+    ticks=$((10#$ticks))
     # A zero budget means "do not verify", not "skip straight to the blind
     # resend": it turns off every automatic repair, the retry Enters below and
     # the pre-draw resend in the wait alike. Without this the knob would invert,
@@ -3994,7 +4443,11 @@ _pane_send_verified_locked() {
     # whoever presses the Enter. Withheld otherwise, never sent blind, since a
     # blind Enter is read with the unread text and becomes the hold. Recorded
     # apart from send_miss: the keystrokes were sent, and may still land.
-    if ! _pane_await_payload_shown "$socket" "$session" "$text" "$box" "$repair"; then
+    _pane_await_payload_shown "$socket" "$session" "$text" "$box" "$repair" || shown=$?
+    if [ "$shown" -eq 2 ]; then
+        _pane_send_not_entered "$session" recipient-unreadable
+        return 3
+    elif [ "$shown" -ne 0 ]; then
         emit_fleet_event send_unsubmitted dispatch \
             "$(printf '{"session":"%s","reason":"payload-not-shown","box":"%s"}' \
                 "$(json_escape "$session")" "$box")"
@@ -4003,13 +4456,10 @@ _pane_send_verified_locked() {
     fi
     # #3301: the pane may have entered a tmux mode since the payload was typed.
     mode_rc=0
-    mode_why=$(_pane_leave_mode "$socket" "$session") || mode_rc=$?
+    mode_why=$(trap - ERR; _pane_leave_mode "$socket" "$session") || mode_rc=$?
     if [ "$mode_rc" -ne 0 ]; then
         [ "$mode_rc" -ne 1 ] || mode_why=recipient-unreadable
-        emit_fleet_event send_unsubmitted dispatch \
-            "$(printf '{"session":"%s","reason":"%s"}' \
-                "$(json_escape "$session")" "$mode_why")"
-        printf 'pane_send: %s; payload typed, Enter not pressed\n' "$mode_why" >&2
+        _pane_send_not_entered "$session" "$mode_why"
         return 3
     fi
     bot_tmux "$socket" send-keys -t "$session" Enter || return 1
@@ -4022,7 +4472,9 @@ _pane_send_verified_locked() {
         while [ "$tick" -lt "$limit" ]; do
             sleep "$_PANE_VERIFY_POLL_S"
             tick=$((tick + 1))
-            pane=$(bot_tmux "$socket" capture-pane -t "$session" -p 2>/dev/null) || return 0
+            # A look that fails is no answer, so the next tick looks again.
+            pane=$(trap - ERR; pane_capture "$socket" "$session" 2>/dev/null) || { unread=1; continue; }
+            unread=0
             # #1236: record the tick before deciding, so the tracer sits outside
             # the decision entirely and cannot contribute to it.
             # The knob is tested at the CALL SITE, not only inside the tracer, and
@@ -4046,6 +4498,10 @@ _pane_send_verified_locked() {
             # TUI's "Press up to edit queued messages" hint.
             pane_holds_unsubmitted "$pane" "$probe" || return 0
         done
+        if [ "$unread" = 1 ]; then
+            printf 'pane_send: %s could not be read after the Enter, so whether it took the text is not known\n' "$session" >&2
+            return 0
+        fi
         [ "$enters" -lt "$tries" ] || break
         # Still in the box after a whole window: that Enter did not submit it.
         # Press another, then give it a window of its own.
@@ -4056,13 +4512,10 @@ _pane_send_verified_locked() {
         # send_miss -- the send DID reach the pane, so this must not read as a
         # dropped dispatch to fleet-pulse's escalation.
         mode_rc=0
-        mode_why=$(_pane_leave_mode "$socket" "$session") || mode_rc=$?
+        mode_why=$(trap - ERR; _pane_leave_mode "$socket" "$session") || mode_rc=$?
         if [ "$mode_rc" -ne 0 ]; then
             [ "$mode_rc" -ne 1 ] || mode_why=recipient-unreadable
-            emit_fleet_event send_unsubmitted dispatch \
-                "$(printf '{"session":"%s","reason":"%s"}' \
-                    "$(json_escape "$session")" "$mode_why")"
-            printf 'pane_send: %s; payload typed, Enter not pressed\n' "$mode_why" >&2
+            _pane_send_not_entered "$session" "$mode_why"
             return 3
         fi
         enters=$((enters + 1))
@@ -4085,12 +4538,15 @@ _pane_send_verified_locked() {
 # classify_pane and fleet-pulse pane_is_idle. Operators extend at runtime
 # via KEEPALIVE_IDLE_PATTERNS (appended by both consumers).
 #
-# Prompt glyph pattern: [>❯].{0,3}$ matches the glyph near end of line
+# Prompt glyph pattern: (>|❯).{0,3}$ matches the glyph near end of line
 # with up to 3 trailing chars.  Claude Code's TUI puts a non-breaking space
 # (U+00A0) after ❯ which \s doesn't match — .{0,3}$ handles it plus any
 # other minor decoration.  The short suffix cap avoids false positives on
-# lines where > appears mid-content.
-_IDLE_PATTERN_BASE='([>❯].{0,3}$|Remote Control act|Enter.*to close|Yes\/No|Allow|Deny|y\/n\b|\$\s*$)'
+# lines where > appears mid-content.  An alternation, never a [>❯] bracket
+# (#2072): with no UTF-8 locale a bracket takes each byte of ❯ for itself, and
+# its first byte also starts a box border's last ─, so every line that ends in a
+# border read as a prompt, and a bordered frame as idle.
+_IDLE_PATTERN_BASE='((>|❯).{0,3}$|Remote Control act|Enter.*to close|Yes\/No|Allow|Deny|y\/n\b|\$\s*$)'
 
 # pane_is_idle <pane_text>
 # Returns 0 if the pane is at a prompt / waiting-for-input, 1 otherwise.
@@ -4102,11 +4558,15 @@ pane_is_idle() {
     if [ -n "${KEEPALIVE_IDLE_PATTERNS:-}" ]; then
         _idle_pattern="$_idle_pattern|$KEEPALIVE_IDLE_PATTERNS"
     fi
-    # A here-string, never a pipe into grep (#2428, #2863). grep -q exits at its
-    # first match; the pane lines still to be written then met a closed pipe, and
-    # under pipefail that failure read the match as a miss: an idle screen read
-    # as not idle.
-    grep -qE "$_idle_pattern" <<<"$text"
+    # Never a pipe into grep (#2428, #2863). grep -q exits at its first match; the
+    # pane lines still to be written then met a closed pipe, and under pipefail
+    # that failure read the match as a miss: an idle screen read as not idle. A
+    # process substitution's status is never asked, but the trap of
+    # install_error_trap runs in it too. Under systemd, which ignores SIGPIPE,
+    # printf fails there instead of dying, so `|| true`: without it a screen that
+    # was read right left a script_error (#1707). Not a here-string either: it
+    # can need a file (see first_bot_with_conf_any_fleet).
+    grep -qE "$_idle_pattern" < <(printf '%s\n' "$text" 2>/dev/null || true)
 }
 
 # Base busy-detection regex — single source of truth for keepalive.sh
@@ -4148,12 +4608,85 @@ pane_is_busy() {
     if [ -n "${KEEPALIVE_BUSY_PATTERNS:-}" ]; then
         _busy_pattern="$_busy_pattern|$KEEPALIVE_BUSY_PATTERNS"
     fi
-    # Here-strings, never a pipe into grep (#2428). grep -q exits at its first
-    # match; the pane lines still to be written then met a closed pipe, and
-    # under pipefail that failure read the match as a miss: a running turn
-    # read as not busy.
-    grep -qE "$_busy_pattern" <<<"$text" && return 0
-    LC_ALL=C grep -qE "$_BUSY_ACTIVITY_LINE_RE" <<<"$text"
+    # The text comes as in pane_is_idle, and for the same reasons. Behind a pipe
+    # into grep (#2428) a running turn read as not busy.
+    grep -qE "$_busy_pattern" < <(printf '%s\n' "$text" 2>/dev/null || true) && return 0
+    LC_ALL=C grep -qE "$_BUSY_ACTIVITY_LINE_RE" < <(printf '%s\n' "$text" 2>/dev/null || true)
+}
+
+# The awk of pane_capture: takes the codes of an attributes capture out, and puts
+# a hint that stands alone in the input box into Try "...".
+_PANE_MARK_HINT_AWK='
+function sgr(codes,   n, i, c, at) {
+    n = split(codes, at, ";")
+    if (!n) faint = inverse = 0
+    for (i = 1; i <= n; i++) {
+        c = at[i]
+        if (c == 38 || c == 48 || c == 58) i += (at[i + 1] == 5 ? 2 : 4) # a colour
+        else if (c == "" || c == 0) faint = inverse = 0
+        else if (c == 2) faint = 1
+        else if (c == 22) faint = 0
+        else if (c == 7) inverse = 1
+        else if (c == 27) inverse = 0
+    }
+}
+{
+    rest = $0; text = runs = ""
+    gsub(/\033\]8;[^\033]*\033\\/, "", rest) # a link, as tmux 3.4 and later give it
+    do {
+        at = match(rest, /\033\[[0-9;:]*m/); len = RLENGTH
+        part = at ? substr(rest, 1, at - 1) : rest
+        seen = (text ~ glyph); text = text part
+        if (!seen) { faint_sign = faint; part = match(text, glyph) ? substr(text, RLENGTH + 1) : "" }
+        gsub(/\302\240|[ \t]/, "", part)
+        if (part != "") runs = runs (faint ? "f" : ((inverse && length(part) == 1) ? "i" : "t"))
+        if (at) { sgr(substr(rest, at + 2, len - 3)); rest = substr(rest, at + len) }
+    } while (at)
+    if (text ~ /[\016\017\033]/) unknown = 1
+    sub(/ +$/, "", text)
+    line[NR] = text
+    if (text ~ glyph) { box = NR; hint = (!faint_sign && runs ~ /^i?f+$/) }
+}
+END {
+    if (unknown) exit 1
+    if (hint) {
+        match(line[box], glyph "(\302\240|[ \t])*")
+        words = substr(line[box], RLENGTH + 1)
+        if (words !~ /^[0-9][0-9]?\. |\[[A-Za-z. ]* #[0-9]|^Try ".*"$/)
+            line[box] = substr(line[box], 1, RLENGTH) "Try \"" words "\""
+    }
+    for (i = 1; i <= NR; i++) print line[i]
+}'
+
+# pane_capture <socket> <target> [capture-pane flag]...
+# The pane as `capture-pane -p` prints it, with one change: a hint Claude Code
+# draws in the empty input box stands in Try "...", the form pane_is_held knows
+# an empty box by. Every capture whose frame reaches pane_is_held or
+# pane_box_end_held goes through here: a hint whose words no list holds read as
+# typed text, and every message to that pane was refused. So do the looks of a
+# send, before its Enter and after it (_pane_box_is_empty).
+#
+# A hint is faint (SGR 2) and typed text is not, so the last prompt line counts
+# as a hint only when all its text is faint and the prompt sign itself is not;
+# the first character may be the cursor cell (inverse) instead. Where the sign is
+# faint too, the line can be an older prompt: Claude Code dims the conversation
+# behind a dialog. A colour or a grey is not faint. A paste chip is typed text
+# however it is drawn, and a menu option stays as it is. tmux does not repeat an
+# attribute at the start of a line, so the state runs on through the frame. A
+# code the awk does not know, or any failure, gives the plain capture:
+# pane_is_held then goes by the words it lists. That is still a good look at the
+# pane: the rc is not 0 only when the plain capture fails too.
+pane_capture() {
+    local socket="$1" target="$2" frame
+    shift 2
+    # awk reads from a pipe, not a here-string, which can need a file (see
+    # first_bot_with_conf_any_fleet). It reads to the end, so no pipe closes early.
+    if frame=$(trap - ERR; bot_tmux "$socket" capture-pane -t "$target" -p -e "$@") &&
+        frame=$(printf '%s\n' "$frame" | LC_ALL=C awk -v glyph="$_PANE_INPUT_GLYPH_RE" "$_PANE_MARK_HINT_AWK"); then
+        printf '%s\n' "$frame"
+    else
+        bot_tmux "$socket" capture-pane -t "$target" -p "$@"
+    fi
 }
 
 # pane_is_held <pane_text>
@@ -4169,6 +4702,7 @@ pane_is_busy() {
 #   Try "fix typecheck errors"         an empty box's suggestion
 #   Press up to edit queued messages   a message queued behind a running turn
 #   Resend your message to try again   the faint line drawn after an API error (#2986)
+#   Send a message to try again        the same line in newer releases
 #   1. Yes, try it                     a menu's selected option: Enter CHOOSES
 # A menu also offers its own exit below the options ("Esc to cancel").
 # Exit words inside authored text are not chrome. An unnumbered footer is
@@ -4176,9 +4710,8 @@ pane_is_busy() {
 #
 # It says nothing about whether a turn is running, so a caller asks
 # pane_is_busy first; keepalive's classify_pane does. Byte-safe literal patterns
-# and a C-locale footer scan keep the verdict independent of locale. The idle
-# bracket's does: under LC_ALL=C it matches a box border's bytes, which is why
-# classify_pane asks this before pane_is_idle.
+# and a C-locale footer scan keep the verdict independent of locale. classify_pane
+# asks this before pane_is_idle, whose words can stand in the held text itself.
 pane_is_held() {
     local region first
     region=$(pane_input_region "$1")
@@ -4186,7 +4719,8 @@ pane_is_held() {
     first=$(_pane_strip_chrome "${region%%$'\n'*}")
     [ -n "$first" ] || return 1
     case "$first" in
-        'Try "'*'"'|'Press up to edit queued messages'|'Resend your message to try again') return 1 ;;
+        'Try "'*'"'|'Press up to edit queued messages'|'Resend your message to try again'|\
+            'Send a message to try again') return 1 ;;
     esac
     _pane_region_is_menu "$region" "$first" && return 1
     return 0
@@ -4226,6 +4760,129 @@ _pane_region_is_menu() {
         END { exit !found }'
 }
 
+# pane_menu_waits <pane_text>
+# Returns 0 when a menu or a question with numbered options waits on the screen. pane_is_menu leans to "menu",
+# so that nothing is typed. This one is there to tell a person, so it asks more: pane_is_menu, and in the whole
+# text the last option under the pointer has its neighbour, the next number below it or the one before above it,
+# and no input box closes (a run of U+2500) below the last option. A rule between two options is the menu's own.
+# So text typed into the box that begins like an option is none, a typed list neither. A list that was sent, on a
+# screen that draws no box, still looks like one: a caller waits for a second look. A menu without numbers is not
+# seen. Byte-safe: the locale changes nothing.
+pane_menu_waits() {
+    pane_is_menu "$1" || return 1
+    printf '%s\n' "$1" | LC_ALL=C awk '
+        function num(s) {
+            sub(/^[ \t]*(\342\235\257)?[ \t]*/, "", s)
+            return s ~ /^[0-9][0-9]?\. / ? s + 0 : 0
+        }
+        { gsub("\302\240", " "); line[NR] = $0; if ($0 ~ /^[ \t]*\342\235\257 +[0-9][0-9]?\. /) at = NR }
+        END {
+            if (!at) exit 1
+            n = num(line[at]); last = at; k = 0
+            for (i = at - 1; i > 0 && !k; i--) k = num(line[i])
+            near = n > 1 && k == n - 1
+            for (i = at + 1; i <= NR; i++) if (k = num(line[i])) {
+                if (k != n + 1) break
+                near = 1; n = k; last = i
+            }
+            for (i = last + 1; i <= NR; i++) if (line[i] ~ /\342\224\200\342\224\200\342\224\200/) exit 1
+            exit !near
+        }'
+}
+
+# pane_first_use <pane_text>
+# Prints text-style, security-notes, trust-folder or outside-files, and returns 0, when
+# the window shows one of the screens that Claude Code can open with, waiting for a key
+# that nobody presses there. The first two show until a person has opened Claude
+# once on the account: `claude auth login` signs in without either. The third asks
+# whether to trust the bot's folder. A start enters it as trusted beforehand, so
+# it shows when that entry could not be made or went missing before Claude read it,
+# or when the folder lies in a git repository: then it asks about the repository.
+# The fourth asks whether the bot's instructions may bring in files from outside its
+# folder. That is a person's to answer, so no start answers it.
+#
+# A conversation can hold the same words, and /theme has the same heading, so
+# they count only as Claude draws them: the heading alone on its line, that of
+# the text style with its own next line, the others with their own last line,
+# and no rule below, as the input box (a run of U+2500) and Claude's panels (a run
+# of U+2594) have one. Asked of windows that almost never show either, so a
+# builtin answers first. Byte-safe: the locale changes nothing.
+pane_first_use() {
+    case "$1" in
+        *'Choose the text style that looks best with your terminal'*) ;;
+        *'Security notes'*'Press Enter to continue'*) ;;
+        *'Trust this '*'enter to confirm'*) ;;
+        *'Allow external CLAUDE.md file imports?'*'enter to confirm'*) ;;
+        *) return 1 ;;
+    esac
+    printf '%s\n' "$1" | LC_ALL=C awk '
+        { line = $0; gsub(/^[ \t]+|[ \t\r]+$/, "", line) }
+        heading && line == "To change this later, run /theme" { screen = "text-style" }
+        { heading = (line == "Choose the text style that looks best with your terminal") }
+        line == "Security notes:" || line == "Security notes" { screen = "security-notes" }
+        line ~ /^Trust this (folder|repository)[^?]*[?]$/ { screen = "trust-folder" }
+        line == "Allow external CLAUDE.md file imports?" { screen = "outside-files" }
+        index(line, "\342\224\200\342\224\200\342\224\200") { screen = "" }
+        index(line, "\342\226\224\342\226\224\342\226\224") { screen = "" }
+        line != "" { last = line }
+        END {
+            if (screen == "security-notes" && index(last, "Press Enter to continue") != 1) screen = ""
+            if ((screen == "trust-folder" || screen == "outside-files") && index(last, "enter to confirm") != 1) screen = ""
+            if (screen == "") exit 1
+            print screen
+        }'
+}
+
+# window_first_use <socket> <session>
+# pane_first_use of the window as it is now.
+window_first_use() {
+    local pane
+    pane=$(trap - ERR; bot_tmux "$1" capture-pane -t "$2" -p 2>/dev/null) || return 1
+    pane_first_use "$pane"
+}
+
+# bot_first_use <bot_dir>
+# The same of one bot, as one line of tab-separated fields: first-use, the screen,
+# and the account folder the bot gives Claude, empty for the usual one. A person has
+# to open Claude on that same account. TMUX_TMPDIR is the caller's to set.
+bot_first_use() {
+    local bot_dir="$1" socket session screen folder
+    socket=$(tmux_socket_for_bot "$bot_dir") && session=$(tmux_session_name "$bot_dir") || return 1
+    screen=$(window_first_use "$socket" "$session" || true)
+    [ -n "$screen" ] || return 1
+    folder=$(bot_conf_get_path "$bot_dir" CLAUDE_CONFIG_DIR "") || return 1
+    printf 'first-use\t%s\t%s\n' "$screen" "$folder"
+}
+
+# first_use_note <socket> <session>
+# What start-bot's log says of such a window: which screen, what to do, and
+# what to run then. Runs in the bot's own environment, so CLAUDE_CONFIG_DIR is the
+# account folder it gave Claude. claudlobby/first_use.py has the words for a command.
+first_use_note() {
+    local screen name open=claude start="run claudlobby ${FLEET_NAME:+--fleet $FLEET_NAME }bot start ${BOT_ID:-$2}"
+    screen=$(window_first_use "$1" "$2" || true)
+    case "$screen" in
+        text-style) name='the text style' ;;
+        security-notes) name='the security notes' ;;
+        trust-folder) name='the question whether to trust the folder' ;;
+        outside-files) name="the question about files outside the bot's folder" ;;
+        *) return 1 ;;
+    esac
+    printf "FIRST_USE — its window waits at Claude's first-use screen (%s), and does not get past it by itself: " "$name"
+    [ -z "${CLAUDE_CONFIG_DIR:-}" ] || open=$(printf 'CLAUDE_CONFIG_DIR=%q claude' "$CLAUDE_CONFIG_DIR")
+    case "$screen" in
+        trust-folder)
+            printf '%s; if it asks again, open %s once in %q, answer Yes, and run it again\n' "$start" "$open" "$BOT_DIR"
+            return 0 ;;
+        outside-files)
+            printf 'open %s once in %q and answer the question: No keeps those files out, ' "$open" "$BOT_DIR"
+            printf 'Yes lets the bot read them, then %s\n' "$start"
+            return 0 ;;
+    esac
+    printf 'open %s once in a terminal on this computer, keep the text style and press Enter past the security notes, ' "$open"
+    printf 'then %s\n' "$start"
+}
+
 # pane_compact_ready <pane_text>
 # The whole-screen idle test #1053's executor reads before it types /compact
 # (keepalive.sh, compact_tick): on the tick's capture, and again on a capture
@@ -4241,8 +4898,9 @@ _pane_region_is_menu() {
 # Prints nothing and returns 0 when all four hold. Otherwise prints the first
 # that failed (busy, menu, held, no_prompt) and returns 1, or no_utf8_locale
 # when the host has no UTF-8 locale to read under. The locale is pinned
-# (_pane_utf8_locale): under LC_ALL=C pane_is_idle reads frames idle that it
-# does not under UTF-8, and keepalive's own unit runs under en_US.UTF-8.
+# (_pane_utf8_locale), so the answer is the same whatever its caller runs under:
+# keepalive reads under its service manager's locale, and no unit the framework
+# writes sets one.
 pane_compact_ready() {
     local text="$1" region
     _pane_utf8_locale || { printf 'no_utf8_locale'; return 1; }
@@ -4257,8 +4915,8 @@ pane_compact_ready() {
 
 # _pane_utf8_locale
 # Sets _PANE_UTF8_LOCALE to the UTF-8 locale pane_compact_ready reads under:
-# en_US.UTF-8, the one keepalive's unit runs under, where the host has it, else
-# C.UTF-8, in either spelling `locale -a` lists. Read once per shell; returns 1,
+# en_US.UTF-8 where the host has it, else C.UTF-8, in either spelling
+# `locale -a` lists. Read once per shell; returns 1,
 # setting nothing, when the host has neither.
 _PANE_UTF8_LOCALE=""
 _pane_utf8_locale() {
@@ -4270,6 +4928,28 @@ _pane_utf8_locale() {
             *$'\n'"$name"$'\n'*) _PANE_UTF8_LOCALE="$name"; return 0 ;;
         esac
     done
+    return 1
+}
+
+# pane_at_rest <pane_text>
+# Returns 0 when the bot waits at an empty input box, with or without a
+# suggestion in it. fleet-pulse asks this of pane_capture's frame, where a
+# suggestion reads Try "...", whatever its words are.
+# pane_compact_ready says yes to a bare prompt only, since /compact is typed
+# nowhere else. When no_prompt is all it has against a screen, it has ruled out a
+# running turn, a menu and typed text, and a box that holds a suggestion is at
+# rest too. Two hints are no suggestion, because something is still owed: queued
+# messages, and a message to send again after an API error.
+pane_at_rest() {
+    local why region
+    why=$(trap - ERR; pane_compact_ready "$1") && return 0
+    [ "$why" = no_prompt ] || return 1
+    region=$(pane_input_region "$1")
+    case "${region%%$'\n'*}" in
+        *'Press up to edit queued messages'*|*'Resend your message to try again'*|\
+            *'Send a message to try again'*) return 1 ;;
+        *'Try "'*'"'*) return 0 ;;
+    esac
     return 1
 }
 
@@ -4366,9 +5046,7 @@ held_delivery_match() {
     box=$(_held_box_squeezed "$region")
     if [ -n "$marked" ]; then
         case "$region" in *'↓ '[0-9]*' more'*) printf not-shown; return 1 ;; esac
-        # The chip test reads the squeezed box, and comes before the end test:
-        # the TUI can wrap a chip between "[Pasted" and "text", and
-        # pane_shows_payload_end finds a chip only on one line.
+        # Before the end test, which lets a chip through.
         case "$box" in *'[Pastedtext#'*) printf chips; return 1 ;; esac
     fi
     trailer="⟦plane:${msg_id}⟧"
@@ -4386,7 +5064,7 @@ held_delivery_match() {
     fi
     case "$box" in
         *'[Pastedtext#'*)
-            rest=$(printf '%s' "$box" | LC_ALL=C sed -nE 's/^\[Pastedtext#[0-9]+(\+([0-9]+)lines)?\]$/=\2/p')
+            rest=$(printf '%s' "$box" | LC_ALL=C sed -nE "s/^$_PANE_PASTE_CHIP_RE\$/=\\2/p")
             case "$rest" in
                 '') printf chips; return 1 ;;
                 =1|=2) ;;
@@ -4421,7 +5099,7 @@ held_later_match() {
     box=$(_held_box_squeezed "$(_held_box_region "$pane")")
     id=$(printf '%s' "$box" | LC_ALL=C sed -nE 's/.*⟦plane:(msg_[0-9a-f]+)⟧$/\1/p')
     if [ -z "$id" ]; then printf no-trailer; return 1; fi
-    verdict=$(held_delivery_match "$pane" "$id" "$before") || { printf '%s' "$verdict"; return 1; }
+    verdict=$(trap - ERR; held_delivery_match "$pane" "$id" "$before") || { printf '%s' "$verdict"; return 1; }
     case "$verdict" in
         text|tail) ;;
         *) printf '%s' "$verdict"; return 1 ;;
@@ -4436,7 +5114,7 @@ held_later_match() {
 # Returns 1 (empty stdout) when no fleet has such a bot; rc 2 on empty arg.
 bot_dir_for_session() {
     local target
-    target=$(_session_candidate_dir bot_dir_for_session "$@") || return $?
+    target=$(trap - ERR; _session_candidate_dir bot_dir_for_session "$@") || return $?
     [ -d "$target" ] || return 1
     printf '%s' "$target"
 }
@@ -4508,13 +5186,13 @@ bot_is_busy() {
         return 2
     fi
     if [ -z "$bot_dir" ]; then
-        bot_dir=$(bot_dir_for_session "$session" 2>/dev/null) || true
+        bot_dir=$(trap - ERR; bot_dir_for_session "$session" 2>/dev/null) || true
     fi
     if [ -n "$bot_dir" ] && marker_age_within "$bot_dir/data/.last-tool-call" "${KEEPALIVE_ACTIVE_WINDOW_S:-$_ACTIVE_WINDOW_DEFAULT}"; then
         return 0
     fi
     local pane fleet
-    pane=$(bot_tmux "$socket" capture-pane -t "$session" -p 2>/dev/null | tail -10) || true
+    pane=$(trap - ERR; bot_tmux "$socket" capture-pane -t "$session" -p 2>/dev/null | tail -10) || true
     pane_is_busy "$pane" && return 0
     # #1053 (build PR 6): the slot's lease decides for a compacting bot. On
     # Claude Code 2.1.319 its pane's footer draws "esc to interrupt" while the box
@@ -4536,8 +5214,8 @@ marker_is_newer() {
     [ -f "$a" ] || return 1
     [ -f "$b" ] || return 0
     local a_epoch b_epoch
-    a_epoch=$(stat_mtime "$a" 2>/dev/null) || return 1
-    b_epoch=$(stat_mtime "$b" 2>/dev/null) || return 0
+    a_epoch=$(trap - ERR; stat_mtime "$a" 2>/dev/null) || return 1
+    b_epoch=$(trap - ERR; stat_mtime "$b" 2>/dev/null) || return 0
     [ "$a_epoch" -ge "$b_epoch" ]
 }
 
@@ -4551,15 +5229,120 @@ marker_age_within() {
     local marker="$1" max_age="$2"
     [ -f "$marker" ] || return 1
     local m_epoch now_epoch
-    m_epoch=$(stat_mtime "$marker" 2>/dev/null) || return 1
+    m_epoch=$(trap - ERR; stat_mtime "$marker" 2>/dev/null) || return 1
     now_epoch=$(date +%s)
     [ "$(( now_epoch - m_epoch ))" -le "$max_age" ]
+}
+
+# keepalive re-stamps data/.held, data/.limit and data/.unknown on every tick
+# (one a minute) that still sees that state, so a marker older than five ticks
+# means it stopped seeing it (#2070, #2854).
+_HELD_FRESH_S=300
+
+# bot_is_usage_limited <bot_dir> -- rc 0 while a usage limit holds this bot, with
+# USAGE_LIMIT_UNTIL set to the epoch the hold ends (#1598). THE check for a
+# script that types into a pane on a timer: a prompt sent now only meets the
+# limit again. Its count is the `due` of keepalive's usage_limit_tick: the
+# recorded reset, 60 s (the print drops the seconds), then the bot's own
+# KEEPALIVE_LIMIT_RESUME_GRACE_S. The hold ends there, never when data/.limit
+# goes: keepalive stamps that file until a newer prompt is drawn. No record, a
+# stale one, or one with no readable reset is no hold. rc 1 is the normal answer,
+# so call it in an `if`, never in a substitution, where it would fire an ERR trap.
+bot_is_usage_limited() {
+    local reset="" grace
+    USAGE_LIMIT_UNTIL=""
+    marker_age_within "$1/data/.limit" "$_HELD_FRESH_S" || return 1
+    { read -r _ reset _; } 2>/dev/null < "$1/data/.limit" || true
+    case "$reset" in ''|*[!0-9]*) return 1 ;; esac
+    grace=$(bot_conf_get "$1" KEEPALIVE_LIMIT_RESUME_GRACE_S 120)
+    case "$grace" in ''|*[!0-9]*) grace=120 ;; esac
+    grace=$((10#$grace))
+    USAGE_LIMIT_UNTIL=$(( reset + 60 + grace ))
+    [ "$(date +%s)" -lt "$USAGE_LIMIT_UNTIL" ]
+}
+
+# --- How often a notice came, and since when ----------------------------------
+
+# A notice that comes again reads like the first one, so its reader cannot tell a
+# new problem from one that has lasted for hours (#1089). Beside an episode's
+# marker, <marker>.since keeps "<start>|<notices>": the epoch at which the problem
+# began or was first seen, and how many notices of it went out. From the second
+# notice on, the text says both.
+#
+# Only a text rests on it, never whether a notice goes out. What it does not know it
+# does not say: an episode that was open before there was such a file, a record
+# nobody can read and a start in the future leave the text as it is.
+_EPISODE_SINCE=""
+_EPISODE_COUNT=""
+# Set to 1 by a notify_fn that reports success although nobody got the notice (no
+# session to type into, no channel took it): that notice is marked, not counted.
+_NOTICE_LOST=0
+
+# episode_open <marker> [start]
+# Reads an episode's record into _EPISODE_SINCE and _EPISODE_COUNT, both empty when
+# it is not known, and writes one at the first sight of the problem. <start> is the
+# problem's own start, where the caller knows it.
+episode_open() {
+    local start="${2:-}" raw="" since="" count=0 shape='^[0-9]{1,10}[|][0-9]{1,9}$'
+    _EPISODE_SINCE="" _EPISODE_COUNT=""
+    case "$start" in *[!0-9]*|???????????*) start="" ;; esac
+    [ -z "$start" ] || start=$((10#$start))
+    if [ -e "$1.since" ]; then
+        { IFS= read -r raw < "$1.since"; } 2>/dev/null || true
+        [[ "$raw" =~ $shape ]] || return 0
+        since=$((10#${raw%%|*})) count=$((10#${raw#*|}))
+        if [ "${start:-0}" -gt "$since" ] || { [ "$count" -gt 0 ] && [ ! -e "$1" ]; }; then
+            # Another problem: the recorded one ended between two sweeps, or an
+            # older pulse ended it and left the record.
+            since="" count=0
+        fi
+    elif [ -e "$1" ]; then
+        return 0
+    fi
+    _EPISODE_SINCE="${start:-${since:-$(date +%s)}}"
+    _EPISODE_COUNT="$count"
+    [ "$_EPISODE_SINCE|$_EPISODE_COUNT" = "$raw" ] || _episode_write "$1"
+}
+
+# episode_words
+# "still true after 6 h 5 min, 2nd notice", for the notice about to go out. Nothing
+# for a first one, for an unknown record, and inside the first minute.
+episode_words() {
+    local n=$((${_EPISODE_COUNT:-0} + 1)) nth=th s long rest=0 unit=""
+    [ "$n" -gt 1 ] || return 0
+    s=$(( $(date +%s) - _EPISODE_SINCE ))
+    [ "$s" -ge 60 ] || return 0
+    case "$n" in *1[123]) ;; *1) nth=st ;; *2) nth=nd ;; *3) nth=rd ;; esac
+    if [ "$s" -ge 86400 ]; then
+        long="$((s / 86400)) d" rest=$((s % 86400 / 3600)) unit=h
+    elif [ "$s" -ge 3600 ]; then
+        long="$((s / 3600)) h" rest=$((s % 3600 / 60)) unit=min
+    else
+        long="$((s / 60)) min"
+    fi
+    [ "$rest" -eq 0 ] || long="$long $rest $unit"
+    printf 'still true after %s, %s%s notice\n' "$long" "$n" "$nth"
+}
+
+# episode_said <marker>
+# Counts the notice that just went out.
+episode_said() {
+    [ -n "$_EPISODE_SINCE" ] || return 0
+    _EPISODE_COUNT=$((_EPISODE_COUNT + 1))
+    _episode_write "$1"
+}
+
+# In a subshell: the bash 3.2 of macOS keeps a text that printf could not write, as on
+# a full disk, and puts it in front of what the next $( ) reads. A notice goes out right
+# after this: it would find no chat, or end with these digits.
+_episode_write() {
+    { (printf '%s|%s\n' "$_EPISODE_SINCE" "$_EPISODE_COUNT") > "$1.since"; } 2>/dev/null || true
 }
 
 # --- Debounced notification ---------------------------------------------------
 
 # debounce_notify <state_dir> <bot_id> <marker_suffix> <notify_fn> <message>
-#                 [recipient] [renotify_after_s]
+#                 [recipient] [renotify_after_s] [since]
 # Fires the notification on first occurrence, then debounces. Caller clears the
 # marker via debounce_clear when the condition resolves.
 #
@@ -4585,6 +5368,13 @@ marker_age_within() {
 # Both are optional. With neither, this is the original fire-once-per-episode
 # behavior, which is what an *action* debounce with no recipient wants
 # (reload-fleet.sh's npx warm attempt).
+#
+# <since>, given, asks for the words of episode_words at the end of a notice that
+# comes again: " Still true after 6 h 5 min, 2nd notice." (#1089). It is the start of
+# the problem, or "" where the caller does not know it: the time then runs from the
+# first call that saw the problem. A first notice, and a call without <since>, get
+# <message> as it is.
+#
 # Rate limit on RE-ARMING after a recipient change (#1088). Not a limit on
 # alerting: the first alert of an episode and the FIRST recipient change both
 # fire unconditionally. Only the second and later changes inside the window are
@@ -4632,7 +5422,7 @@ debounce_notify() {
     local recipient="${6:-}" renotify_after="${7:-0}"
     local marker="$state_dir/${bot_id}.${suffix}"
     local window="${FLEET_PULSE_REARM_WINDOW_S:-$_REARM_WINDOW_S_DEFAULT}"
-    local fire=0 seen="" raw="" last_rearm=0 new_rearm=0 now
+    local fire=0 seen="" raw="" last_rearm=0 new_rearm=0 now words=""
     # Out-variable for callers that must distinguish "suppressed by the
     # debounce" from "sent" — those are different facts and a caller that
     # cannot tell them apart reports notices that were never raised. Reset
@@ -4642,6 +5432,7 @@ debounce_notify() {
     # here run `set -euo pipefail` and call this unguarded, so a non-zero
     # would abort the watchdog that detected the condition.
     _DEBOUNCE_FIRED=0
+    [ "$#" -lt 8 ] || episode_open "$marker" "$8"
     if [ ! -f "$marker" ]; then
         # First sighting of the condition always fires, and records NO re-arm —
         # so the first recipient change afterwards is still free.
@@ -4673,6 +5464,12 @@ debounce_notify() {
     fi
     if [ "$fire" -eq 1 ]; then
         _DEBOUNCE_FIRED=1
+        [ "$#" -lt 8 ] || words=$(episode_words)
+        if [ -n "$words" ]; then
+            case "$message" in *.) ;; *) message="$message." ;; esac
+            message="$message Still ${words#still }."
+        fi
+        _NOTICE_LOST=0
         # Written only on fire, deliberately: the marker's MTIME is what
         # marker_age_within reads for the renotify window above, so touching it
         # on a suppressed tick would silently disable that second leg entirely.
@@ -4682,18 +5479,19 @@ debounce_notify() {
         # condition, so a failure neither aborts a set -e caller nor fires its
         # ERR trap.
         if "$notify_fn" "$message"; then
-            printf '%s|%s' "$recipient" "$new_rearm" > "$marker"
+            (trap - ERR; printf '%s|%s' "$recipient" "$new_rearm") >"$marker"      # why so: _episode_write
+            [ "$#" -lt 8 ] || [ "$_NOTICE_LOST" = 1 ] || episode_said "$marker"
         fi
     fi
 }
 
 # debounce_clear <state_dir> <bot_id> <marker_suffix>
-# Remove the debounce marker so the next occurrence fires again. With no marker
-# it forks nothing: fleet-pulse clears every closed episode of every bot on
-# every sweep.
+# Remove the debounce marker, and the record beside it (episode_open), so the next
+# occurrence fires again as a first notice. With neither it forks nothing:
+# fleet-pulse clears every closed episode of every bot on every sweep.
 debounce_clear() {
-    [ -e "$1/${2}.${3}" ] || return 0
-    rm -f "$1/${2}.${3}"
+    [ -e "$1/${2}.${3}" ] || [ -e "$1/${2}.${3}.since" ] || return 0
+    rm -f "$1/${2}.${3}" "$1/${2}.${3}.since"
 }
 
 # --- Help display ------------------------------------------------------------
@@ -4777,6 +5575,18 @@ stat_mtime() {
     fi
 }
 
+stat_mtime_ms() {
+    # Print file modification time as epoch seconds with three decimals, cut to
+    # the millisecond as a JavaScript timestamp is (1766402700.625). A Rust stat
+    # can print the last nanoseconds of a millisecond as the next one.
+    local file="${1:?Usage: stat_mtime_ms <file>}"
+    if [ "$_OS" = "Darwin" ]; then
+        stat -f %.3Fm "$file"
+    else
+        LC_ALL=C stat -c %.3Y "$file" # GNU stat prints the locale's decimal point
+    fi
+}
+
 stat_size() {
     # Print a file's size in bytes, without reading it
     local file="${1:?Usage: stat_size <file>}"
@@ -4840,13 +5650,20 @@ session_md_handoff_epoch() {
 # session resumes from. It asks the CLI's private
 # _handoff-files door, since a script cannot import the package a managed
 # installation loads from its source. Without CLAUDLOBBY_CLI, or with no answer
-# in 5 s (said on stderr), it prints <bot_dir>/.claude/session.md alone: the
-# one file these readers read before #2924.
+# in time (said on stderr), it prints <bot_dir>/.claude/session.md alone: the
+# one file these readers read before #2924. `watch` has 5 s. `resume` has 30: a
+# start asks it once, and that file may be the wrong one. A slow answer holds up
+# the start's own two prompts. A message waits for those 60 s at most, and the
+# start's wait for the channel uses the same 60 s (message_transport.py,
+# _await_start). `bot start --fresh` and `bot restart --fresh` of a bot with a
+# channel wait for them too, inside their ceiling (rolling-restart.sh,
+# rr_bot_ceiling).
 handoff_files() {
     local bot_dir="${2:?Usage: handoff_files watch|resume <bot_dir> [session_id]}"
-    local out="" line="" kept=""
+    local out="" line="" kept="" limit=5
+    if [ "$1" = resume ]; then limit=30; fi
     case "${CLAUDLOBBY_CLI:-}" in
-        /*) out="$(with_timeout 5 "$CLAUDLOBBY_CLI" _handoff-files "$@" || true)" ;;
+        /*) out="$(with_timeout "$limit" "$CLAUDLOBBY_CLI" _handoff-files "$@" || true)" ;;
     esac
     while IFS= read -r line; do
         case "$line" in
@@ -4893,10 +5710,43 @@ _session_plugin_paths() {
     return "$found"
 }
 
+# _session_plugin_off <plugin> <bot_dir> <config dir> <its paths, one a line>
+# rc 0 when the bot's own settings turn this plugin off: its folder is in the
+# profile, but the bot's session doesn't load it. A command names the plugin
+# alone, the settings (.claude/settings.local.json) its marketplace too, so one
+# that is on is enough, and so is a folder whose marketplace they don't name.
+# Any doubt is a no: no file, one that jq can't read, a value other than false,
+# or a launch with plugins or settings of its own, which the file doesn't show.
+# And while the marketplace's copy is off, Claude Code may load one from another
+# place: a skills folder of the profile or the bot, the profile's folder for
+# plugins synced from claude.ai (how it is laid out isn't documented), or a
+# folder in the profile's settings (it ignores CLAUDE_CODE_PLUGIN_DIRS in the
+# bot's). Any plugin there is a doubt, whatever its name.
+_session_plugin_off() {
+    local settings="${2:-}/.claude/settings.local.json" off="" path=""
+    [ -n "${2:-}" ] && [ -f "$settings" ] || return 1
+    case "${CLAUDE_FLAGS:-}${CLAUDE_CODE_PLUGIN_DIRS:+ --plugin-dir}" in *--plugin-*|*--setting*) return 1 ;; esac
+    for path in "$3"/skills/*/ "$2"/.claude/skills/*/ "$3"/plugins/synced/*/ "$3"/plugins/synced/*/*/; do
+        [ ! -e "$path.claude-plugin/plugin.json" ] || return 1
+    done
+    [ ! -e "$3/settings.json" ] \
+        || jq -e '(.env.CLAUDE_CODE_PLUGIN_DIRS // "") == ""' "$3/settings.json" >/dev/null 2>&1 || return 1
+    off="$(trap - ERR; jq -r --arg plugin "$1@" '
+        [.enabledPlugins | to_entries[] | select(.key | startswith($plugin))]
+        | if all(.value == false) then .[].key[($plugin | length):] else empty end' "$settings" 2>/dev/null)" || return 1
+    while IFS= read -r path; do
+        path="${path%/*}"
+        case $'\n'"$off"$'\n' in *$'\n'"${path##*/}"$'\n'*) ;; *) return 1 ;; esac
+    done <<EOF
+$4
+EOF
+}
+
 # session_command_status <command> [bot_dir] — echo one status token. Serves
 # explicit handoff commands; routine continuation does not inject a Skill.
 #   rc 0 -> INJECT      available | unverifiable
-#   rc 1 -> SKIP        no-command | provider-absent:<plugin>
+#   rc 1 -> SKIP        no-command | provider-absent:<plugin> (not installed) |
+#                       plugin-off:<plugin> (the bot's own settings turn it off)
 #
 # FAIL OPEN when the answer cannot be established, and that asymmetry is
 # deliberate rather than lazy. Injecting a command that does not resolve costs
@@ -4920,6 +5770,9 @@ _session_command_resolve() {
             plugin="${_SESSION_COMMAND_FIRST#/}"; plugin="${plugin%%:*}"
             _SESSION_COMMAND_PATHS="$(_session_plugin_paths "$plugin" "$_SESSION_COMMAND_ACCOUNT" || true)"
             if [ -n "$_SESSION_COMMAND_PATHS" ]; then
+                if _session_plugin_off "$plugin" "$bot_dir" "$_SESSION_COMMAND_ACCOUNT" "$_SESSION_COMMAND_PATHS"; then
+                    _SESSION_COMMAND_STATUS="plugin-off:$plugin"; return 1
+                fi
                 _SESSION_COMMAND_STATUS=available; return 0
             fi
             _SESSION_COMMAND_STATUS="provider-absent:$plugin"; return 1 ;;
@@ -4940,6 +5793,32 @@ session_command_status() {
     return "$rc"
 }
 
+# fresh_handoff_verdict <handoff file> <bot_dir>
+# Whether a fresh session is told to read this saved handoff, in _FRESH_HANDOFF:
+# read, too_old, no_command, or none (no file, or no time to judge it by).
+# _FRESH_HANDOFF_AGE is its age in seconds, empty for none; at
+# _FRESH_HANDOFF_LIMIT seconds it is too old. The one place for this rule:
+# fresh_session_resume below follows it at the start, and `bot restart --fresh`
+# asks it before the stop (svc_bot_fresh_handoff, #1638).
+fresh_handoff_verdict() {
+    local handoff="$1" epoch=""
+    _FRESH_HANDOFF=none
+    _FRESH_HANDOFF_AGE=""
+    _FRESH_HANDOFF_LIMIT="${RESUME_MAX_AGE_S:-86400}"
+    case "$_FRESH_HANDOFF_LIMIT" in ''|*[!0-9]*) _FRESH_HANDOFF_LIMIT=86400 ;; esac
+    [ -f "$handoff" ] || return 0
+    epoch="$(session_md_handoff_epoch "$handoff" || true)"
+    case "$epoch" in ''|*[!0-9]*) return 0 ;; esac
+    _FRESH_HANDOFF_AGE="$(( $(date +%s) - epoch ))"
+    if [ "$_FRESH_HANDOFF_AGE" -ge "$_FRESH_HANDOFF_LIMIT" ]; then
+        _FRESH_HANDOFF=too_old
+    elif _session_command_resolve "${SESSION_RESUME_COMMAND-$_SESSION_RESUME_COMMAND_DEFAULT}" "$2"; then
+        _FRESH_HANDOFF=read
+    else
+        _FRESH_HANDOFF=no_command
+    fi
+}
+
 # fresh_session_resume <mode> <bot_dir> <socket> <session> <log> <ticks> [<session_id>]
 # A fresh native session (`bot restart --fresh`, or any launch that mints a new
 # UUID) first restores the bot's saved handoff, so a fresh session means an
@@ -4948,32 +5827,39 @@ session_command_status() {
 # handoff's last_updated, else its mtime, is under RESUME_MAX_AGE_S (86400) old.
 # The handoff is the one the session this fresh one replaced saved (#2924):
 # handoff_files names that session's own file when it has one, else
-# .claude/session.md, which is also the file read with no session ID.
+# .claude/session.md, which is also the file read with no session ID. When it
+# got no answer, the log says so.
+# A handoff that is too old, or that no command can read, is a resume_skipped
+# event with the reason (#1638). No handoff records nothing: a new bot has none,
+# and `none` also stands for a file with no time to judge it by.
 # Exact continuation already holds the conversation and sends nothing. Success
 # is submission evidence only, never a completed resume.
 fresh_session_resume() {
     local mode="$1" bot_dir="$2" socket="$3" session="$4" log="$5" ticks="$6" sid="${7:-}"
-    local handoff="$2/.claude/session.md" max_age="${RESUME_MAX_AGE_S:-86400}" epoch=""
+    local handoff="$2/.claude/session.md"
     local command="${SESSION_RESUME_COMMAND-$_SESSION_RESUME_COMMAND_DEFAULT}"
     [ "$mode" = fresh ] || return 0
     if [ -n "$sid" ]; then
-        handoff="$(handoff_files resume "$bot_dir" "$sid" || true)"
+        handoff="$(handoff_files resume "$bot_dir" "$sid" 2>> "$log" || true)"
         handoff="${handoff%%$'\n'*}"
     fi
-    [ -f "$handoff" ] || return 0
-    case "$max_age" in ''|*[!0-9]*) max_age=86400 ;; esac
-    epoch="$(session_md_handoff_epoch "$handoff" || true)"
-    case "$epoch" in ''|*[!0-9]*) return 0 ;; esac
-    if [ "$(( $(date +%s) - epoch ))" -ge "$max_age" ]; then
+    fresh_handoff_verdict "$handoff" "$bot_dir"
+    if [ "$_FRESH_HANDOFF" = none ]; then return 0; fi
+    if [ "$_FRESH_HANDOFF" = too_old ]; then
         printf '%s RESUME SKIP — fresh session; handoff older than %ss, starting clean\n' \
-            "$(ts_iso)" "$max_age" >> "$log"
+            "$(ts_iso)" "$_FRESH_HANDOFF_LIMIT" >> "$log"
+        # 10#: a limit may be written with leading zeros, and JSON takes none.
+        emit_fleet_event resume_skipped startup \
+            "$(printf '{"reason":"too_old","handoff":"%s","age_s":%s,"limit_s":%s}' "$(json_escape "$handoff")" \
+                "$_FRESH_HANDOFF_AGE" "$((10#$_FRESH_HANDOFF_LIMIT))")" || true
         return 0
     fi
-    if ! _session_command_resolve "$command" "$bot_dir"; then
+    if [ "$_FRESH_HANDOFF" = no_command ]; then
         printf '%s RESUME SKIP — fresh session and handoff, but no resume command [%s]; it stays at %s\n' \
             "$(ts_iso)" "$_SESSION_COMMAND_STATUS" "$handoff" >> "$log"
         emit_fleet_event resume_skipped startup \
-            "{\"reason\":\"$_SESSION_COMMAND_STATUS\",\"handoff\":\"$handoff\"}" || true
+            "$(printf '{"reason":"%s","handoff":"%s"}' "$(json_escape "$_SESSION_COMMAND_STATUS")" \
+                "$(json_escape "$handoff")")" || true
         return 0
     fi
     printf '%s RESUME — injecting resume command [%s; fresh session]: %s\n' \
@@ -4981,13 +5867,58 @@ fresh_session_resume() {
     _startup_send "$bot_dir" "$socket" "$session" "$log" "$ticks" resume RESUME "$command"
 }
 
+# _startup_send <bot_dir> <socket> <session> <log> <ticks> <kind> <label> <text>
+# One of a start's two prompts. A send that can't read the screen types nothing, so the start may look again: once a
+# second, _START_LOOKS times at most, and at a good look it sends again. After that it gives up: the log says NOT SENT,
+# the start goes on as it does for a box with text, and start_unread_alert tells the lead. The other prompt is then
+# tried once, with no second wait. A session that is gone ends the start.
+_START_LOOKS=10
+_START_UNREAD=""
 _startup_send() {
     local bot_dir="$1" socket="$2" session="$3" log="$4" ticks="$5" kind="$6" label="$7" text="$8"
-    local started rc=0
+    local started rc=0 note looks=0 gone=0 prompt="its startup prompt"
     started="$(inject_stamp "$bot_dir" "$kind" sending)"
     PANE_READY_TICKS="$ticks" pane_send_verified "$socket" "$session" "$text" || rc=$?
+    while [ "$rc" -eq 4 ] && [ "$_PANE_SEND_WHY" = recipient-unreadable ] && [ -z "$_START_UNREAD" ] &&
+        [ "$looks" -lt "$_START_LOOKS" ] && [ "$gone" -lt 2 ]; do
+        sleep 1
+        looks=$((looks + 1))
+        # The two looks that a send takes before its first key.
+        if pane_capture "$socket" "$session" >/dev/null 2>&1 &&
+            bot_tmux "$socket" display-message -p -t "$session" '#{pane_in_mode}' >/dev/null 2>&1; then
+            rc=0 gone=0
+            PANE_READY_TICKS="$ticks" pane_send_verified "$socket" "$session" "$text" || rc=$?
+        elif check_tmux_session "$session" "$socket"; then
+            gone=0
+        else
+            gone=$((gone + 1))
+        fi
+    done
     inject_stamp "$bot_dir" "$kind" done "$rc" "$started" >/dev/null
+    if [ "$rc" -eq 4 ] && [ "$_PANE_SEND_WHY" = recipient-first-use ] &&
+        note=$(trap - ERR; first_use_note "$socket" "$session"); then
+        printf '%s %s — NOT SENT: %s\n' "$(ts_iso)" "$label" "$note" >> "$log"
+        return 0
+    fi
+    if [ "$rc" -eq 4 ] && [ "$_PANE_SEND_WHY" = recipient-unreadable ]; then
+        if ! check_tmux_session "$session" "$socket"; then
+            printf '%s %s — NOT SENT: the session is gone, so the start ends\n' "$(ts_iso)" "$label" >> "$log"
+            return 1
+        fi
+        printf '%s %s — NOT SENT: the screen could not be read; nothing was typed\n' "$(ts_iso)" "$label" >> "$log"
+        [ "$kind" != resume ] || prompt="its resume command"
+        _START_UNREAD="${_START_UNREAD:+$_START_UNREAD or }$prompt"
+        return 0
+    fi
     boot_send_settled "$label" "$rc" "$log"
+}
+
+# start_unread_alert <bot_dir>
+# One FLEET ALERT for a start that gave up on a screen it could not read, naming each prompt it did not send.
+start_unread_alert() {
+    [ -n "$_START_UNREAD" ] || return 0
+    emit_failure_alert "$(dirname "$1")" "start_pane_unreadable" \
+        "${BOT_ID:-${1##*/}} was started, but its screen could not be read, so the start did not send $_START_UNREAD. Nothing sends this again while it runs. Look at the bot's window; if it stands at an empty prompt, write to the bot." "${BOT_ID:-${1##*/}}"
 }
 
 # Only a genuinely new native session receives the authored startup prompt.
@@ -5199,6 +6130,29 @@ host_bots_dirs() {
     return 0
 }
 
+# read_changing_folder <folder> <command> [args...]
+# Run a command that reads all of <folder>, such as du or find, and print what it prints. A bot that works deletes
+# files all the time. The command then says that a file it had just listed is gone, and ends with 1, although nothing
+# is wrong: that counts as read. Any other complaint keeps the command's own end, and so does a folder that is itself
+# gone. So does any other end: a command that was killed did not read the whole folder, whatever it had said before,
+# and its last line can be cut off. And so do the words with which du and find give up a folder half-way, although
+# these can end in the same way. Nothing is written to a file, as the disk may be full. Call it inside
+# $(trap - ERR; ...) or a pipe.
+read_changing_folder() {
+    local folder="$1" said="" line rc=0
+    shift
+    { said=$(trap - ERR; LC_ALL=C "$@" 2>&1 >&3 3>&-) || rc=$?; } 3>&1
+    [ "$rc" -ne 0 ] || return 0
+    [ "$rc" -eq 1 ] && [ -n "$said" ] && [ -d "$folder" ] || return "$rc"
+    printf '%s\n' "$said" 2>/dev/null | while IFS= read -r line; do
+        case "$line" in
+            *fts_read*|*"failed to read file names"*) exit 1 ;;
+            *": No such file or directory") ;;
+            *) exit 1 ;;
+        esac
+    done || return "$rc"
+}
+
 discover_fleet_manifests() {
     require_data_root || return $?
     # Emit "<fleet-name><TAB><path to its fleet.yaml>" for every fleet overlay on
@@ -5268,10 +6222,12 @@ bot_in_fleet() {
     # a caller that WRITES, RESTARTS or DELETES behind this predicate, read the
     # door note above declared_bots_strict and use the loud door instead.
     [ -z "$2" ] && return 0
-    # A here-string, never a pipe into grep (#2428). grep -q exits at its first
-    # match; the roster lines still to be written then met a closed pipe, and
-    # under pipefail that failure read a declared bot as undeclared.
-    grep -qx "$1" <<<"$2"
+    # Matched in the shell, never by a pipe into grep (#2428). grep -q exits at its
+    # first match; the roster lines still to be written then met a closed pipe, and
+    # under pipefail that failure read a declared bot as undeclared. Nor by a
+    # here-string, which can need a file (see first_bot_with_conf_any_fleet).
+    case $'\n'"$2"$'\n' in *$'\n'"$1"$'\n'*) return 0 ;; esac
+    return 1
 }
 
 # declared_bots_strict [--bad-out FILE]
@@ -5318,7 +6274,7 @@ bot_in_fleet() {
 #   * A measurement is the special case where empty licenses a WRONG NUMBER: a
 #     denominator that silently shrinks by a whole fleet turns 6 of 21 into
 #     6 of 19 and the baseline stops being comparable. Same rule, same verdict
-#     (selfstart-snapshot.sh, and why composer.py::_fleet_bot_count() must not
+#     (boot-capture.sh, and why composer.py::_fleet_bot_count() must not
 #     be copied either).
 #
 # So there are deliberately TWO doors rather than one widened door: four
@@ -5404,128 +6360,13 @@ _bots_from_manifest() {
     ' "$1" 2>/dev/null
 }
 
-# boot_start_class <transcript_dir> <boot_cmp_iso> [composed_startup_prompt]
-# Classify HOW a bot's session came to life after a boot, from its transcript
-# alone. Emits "<class><TAB><timestamp>":
-#
-#   payload <ts>   the WHOLE boot injection submitted. <ts> is when the bot's own
-#                  composed prompt landed. Whether the bot did that itself or a
-#                  rescuer did it for them is NOT decidable here: the caller
-#                  settles it by comparing <ts> against an external receipt.
-#   partial <ts>   something startup-shaped submitted at <ts>, but the bot's own
-#                  composed STARTUP_PROMPT never did. See below.
-#   inbound <ts>   the session was woken by an INBOUND CHANNEL MESSAGE. Neither
-#                  self-start nor rescue, and the class that matters: a bot can
-#                  be woken by a human messaging it, then run real work and
-#                  report normally, while never having started on its own. Every
-#                  liveness signal calls that healthy. Liveness is not self-start.
-#   none    -      no post-boot user record at all.
-#
-# WHY `partial` EXISTS. A boot injection is TWO sends (see start-bot.sh): a bare
-# `/claudna:session resume --auto` and then `set +H; $STARTUP_PROMPT`. Asserting
-# that SOMETHING startup-shaped arrived passes a bot whose injection only half
-# landed — measured, one bot's composed prompt was still unsubmitted 39 minutes
-# after boot and another's never arrived at all, and both read as clean
-# self-starters. So the whole injection is asserted, not any part of it.
-#
-# Only the PROSE half is asserted, and that asymmetry is forced rather than
-# chosen: start-bot.sh sends the prose whenever STARTUP_PROMPT is non-empty, so
-# its absence is decidable. The slash half is gated on fresh_session_resume,
-# which depends on checkpoint freshness AT BOOT and is not recoverable
-# afterwards — so a missing slash command cannot be distinguished from one that
-# was correctly never sent, and claiming otherwise would manufacture defects.
-#
-# The prose is matched as `set +H; <prompt>`, the exact form start-bot.sh emits,
-# against the bot's OWN composed value. That is a property check against the
-# injector, not a guess at what a payload looks like — and it is the opposite
-# discipline from the typing above ON PURPOSE. Typing asks "is this a payload at
-# all", where payloads vary without limit and only the denylist survives.
-# This asks "did THIS bot's known prompt land", which has exactly one right
-# answer per bot and must be compared against the composed artifact. A resend in
-# any other wording therefore reads as `partial`, which is the fail-closed
-# direction: a bot is never promoted to self-starter on weaker evidence.
-#
-# With no prompt supplied the assertion is skipped and `payload` means only that
-# the first record was one — callers that can read bot.conf should pass it.
-#
-# DENYLIST THE INVARIANT, NEVER ALLOWLIST THE VARIANT. This is the whole design
-# and it is the reusable part. Startup payloads are authored per bot and vary
-# without limit — one bot is sent prose, another a bare slash command that lands
-# as <command-message> with no prose at all, and a rescuer types an approximation
-# of neither. Any detector that tries to RECOGNISE a payload is matching the
-# variant, and every one written for this failed. The two shapes that do NOT vary
-# are machine-authored: the channel injection has exactly one form, and so does a
-# tool_result record. So those are matched, and "payload" is simply what is left
-# once they are excluded. Adding a bot, or rewording a prompt, cannot break it.
-#
-# isMeta is deliberately NOT filtered: channel injections ARE isMeta, so dropping
-# meta records to remove system noise silently drops exactly the evidence this
-# function exists to find.
-#
-# Residual ambiguity, stated because it is real: a payload that quotes the
-# channel marker in its own text reads as inbound. That only ever moves a bot OUT
-# of the self-started count, so it cannot inflate the headline — the one
-# direction a measurement must not fail in.
-boot_start_class() {
-    local tdir="$1" boot_cmp="$2" prompt="${3:-}" f first="" prose="" esc="" wrapped=""
-    for f in "$tdir"/*.jsonl; do
-        [ -f "$f" ] || continue
-        first="$(printf '%s\n%s\n' "$first" "$(awk -v boot="$boot_cmp" '
-            index($0, "\"type\":\"user\"") == 0 { next }
-            index($0, "\"type\":\"tool_result\"") { next }
-            {
-                i = index($0, "\"timestamp\":\"")
-                if (i == 0) next
-                rest = substr($0, i + 13)
-                j = index(rest, "\"")
-                if (j == 0) next
-                ts = substr(rest, 1, j - 1)
-                if (ts <= boot) next
-                print ts "\t" (index($0, "<channel source=") ? "inbound" : "payload")
-            }
-        ' "$f" 2>/dev/null)" | grep -v '^$' | sort | head -1)"
-    done
-    if [ -z "$first" ]; then
-        printf 'none\t-\n'
-        return 0
-    fi
-    local cls ts
-    cls="$(printf '%s' "$first" | cut -f2)"
-    ts="$(printf '%s' "$first" | cut -f1)"
-
-    if [ "$cls" = "payload" ] && [ -n "$prompt" ]; then
-        # The record holds the prompt JSON-encoded, so the needle is escaped the
-        # same way before a fixed-string search. Backslash first, or the escaping
-        # of the quotes is itself re-escaped.
-        esc="$(json_escape "$prompt")"
-        wrapped="FLEET_STARTUP_INSTRUCTIONS_BEGIN\\n${esc}\\nFLEET_STARTUP_INSTRUCTIONS_END"
-        for f in "$tdir"/*.jsonl; do
-            [ -f "$f" ] || continue
-            prose="$(printf '%s\n%s\n' "$prose" "$({ grep -F "set +H; $esc" "$f" 2>/dev/null; \
-                    grep -F 'set +H; FLEET_STARTUP_BOOTSTRAP_V1' "$f" 2>/dev/null | grep -F "$wrapped" || true; } \
-                | grep '"type":"user"' \
-                | grep -o '"timestamp":"[^"]*"' | sed 's/.*:"//; s/"$//' \
-                | awk -v boot="$boot_cmp" '$0 > boot')" | grep -v '^$' | sort | head -1)"
-        done
-        if [ -n "$prose" ]; then
-            printf 'payload\t%s\n' "$prose"
-        else
-            printf 'partial\t%s\n' "$ts"
-        fi
-        return 0
-    fi
-    printf '%s\t%s\n' "$cls" "$ts"
-}
-
 # ── Boot facts: the doors a boot measurement reads ──────────────────────────
-# Promoted here from selfstart-snapshot.sh (#1265), where both were private.
-# That script was the only reader; the post-boot recorder is the second, and a
-# private copy of a boot fact is exactly how a fleet-wide predicate forks —
-# the rule declared_bots_strict and boot_start_class are already here for.
+# Shared (#1265), because a private copy of a boot fact is exactly how a
+# fleet-wide predicate forks — the rule declared_bots_strict is already here for.
 #
 # The rung reader matters most: it decides when a bot was DUE, and two answers
-# to that question would let the recorder and the snapshot describe the same
-# boot differently with nothing flagging the disagreement.
+# to that question would describe the same boot differently with nothing
+# flagging the disagreement.
 
 # sysctl_bin — the sysctl binary, or rc 1. Bare `sysctl` is not on the PATH a
 # launchd unit composes (/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:
@@ -5552,7 +6393,7 @@ sysctl_bin() {
 boot_epoch_from_sysctl() {
     local bin s e
     bin="$(sysctl_bin 2>/dev/null)" || return 1
-    s="$("$bin" -n kern.boottime 2>/dev/null)" || true
+    s="$(trap - ERR; "$bin" -n kern.boottime 2>/dev/null)" || true
     [ -n "$s" ] || return 1
     e="$(printf '%s\n' "$s" | sed -n 's/[^0-9]*\([0-9][0-9]*\).*/\1/p' | head -1)"
     case "$e" in ''|*[!0-9]*) return 1 ;; esac
@@ -5572,14 +6413,14 @@ resolve_boot_epoch() {
         printf '%s\n' "$CLAUDLOBBY_BOOT_EPOCH"; return 0
     fi
     local s e
-    s="$(uptime -s 2>/dev/null)" || true
+    s="$(uptime -s 2>/dev/null || true)"
     if [ -n "$s" ]; then
-        e="$(date -d "$s" +%s 2>/dev/null)" || true
+        e="$(date -d "$s" +%s 2>/dev/null || true)"
         case "$e" in ''|*[!0-9]*) e="" ;; esac
         if [ -n "$e" ] && [ "$e" -ge 1000000000 ]; then printf '%s\n' "$e"; return 0; fi
     fi
     # macOS has no `uptime -s`; kern.boottime through the one parser above.
-    if e="$(boot_epoch_from_sysctl 2>/dev/null)"; then printf '%s\n' "$e"; return 0; fi
+    if e="$(trap - ERR; boot_epoch_from_sysctl 2>/dev/null)"; then printf '%s\n' "$e"; return 0; fi
     # Linux without uptime(1): /proc/uptime is monotonic seconds since boot.
     if [ -r /proc/uptime ]; then
         local up now
@@ -5664,7 +6505,7 @@ inject_stamp() {
     # place a rollout can be staged one fleet at a time.
     [ "${BOOT_CAPTURE_ENABLED:-0}" = "1" ] || return 0
     [ -n "$bot_dir" ] && [ -d "$bot_dir" ] || return 0
-    boot="$(resolve_boot_epoch 2>/dev/null)" || boot=""
+    boot="$(trap - ERR; resolve_boot_epoch 2>/dev/null)" || boot=""
     [ -n "$begin" ] && dur=$(( now - begin ))
     mkdir -p "$bot_dir/data" 2>/dev/null || true
     printf 'state=%s kind=%s at=%s epoch=%s boot=%s rc=%s dur=%s\n' \
@@ -5710,38 +6551,19 @@ boot_send_settled() {
 # Refuse unavailable evidence; never call the plugin manager or seed stamps.
 plugin_verify_required() {
     local python="${1:?}" required="${2-}" bot_dir="${3:?}"
-    "$python" -I -B - "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "$required" "$bot_dir" <<'PY'
-import json
+    [ -n "$required" ] || return 0
+    "$python" -I -B - "${BASH_SOURCE[0]%/*}/../.." "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "$required" "$bot_dir" <<'PY'
 from pathlib import Path
 import sys
 
-account, required, bot_dir = sys.argv[1:]
-if not required.split():
-    sys.exit(0)
+source, account, required, bot_dir = sys.argv[1:]
+sys.path.insert(0, source)
+from claudlobby.runtime_admission import verify_required_plugins
+
 try:
-    plugins = json.loads((Path(account) / "plugins/installed_plugins.json").read_bytes())["plugins"]
-    if not isinstance(plugins, dict):
-        raise ValueError()
-    for ref in required.split():
-        entries = plugins.get(ref)
-        if not isinstance(entries, list) or not entries:
-            raise ValueError()
-        available = False
-        for entry in entries:
-            if not isinstance(entry, dict):
-                raise ValueError()
-            scope = entry.get("scope")
-            if scope != "user" and not (scope in ("project", "local") and entry.get("projectPath") == bot_dir):
-                continue
-            location = entry.get("installPath")
-            if isinstance(location, str) and Path(location).is_absolute():
-                manifest = json.loads((Path(location) / ".claude-plugin/plugin.json").read_bytes())
-                if isinstance(manifest, dict) and manifest.get("name") == ref.split("@", 1)[0]:
-                    available = True
-        if not available:
-            raise ValueError()
-except (OSError, ValueError, TypeError, KeyError):
-    print("start-bot: verify-existing requires readable installed plugins for this account; no plugins changed, launch refused", file=sys.stderr)
+    verify_required_plugins(Path(account), required.split(), Path(bot_dir))
+except ValueError:
+    print("start-bot: required plugins unavailable for this account; no plugins changed, launch refused", file=sys.stderr)
     sys.exit(3)
 PY
 }
@@ -5815,12 +6637,34 @@ _plugin_update() {
     return "$rc"
 }
 
+# _plugin_user_entry <registry> <plugin>
+# Prints yes or no: does installed_plugins.json hold <plugin> at the user scope,
+# where the framework installs and updates (#3303)? An entry for one directory
+# is a no, and so is a file that is not there. A file that cannot be read prints
+# unreadable. validator.py asks the same question.
+_plugin_user_entry() {
+    python3 -I -S -c '
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as registry:
+        entries = json.load(registry)["plugins"].get(sys.argv[2], [])
+    print("yes" if any(entry["scope"] == "user" for entry in entries) else "no")
+except FileNotFoundError:
+    print("no")
+except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    print("unreadable")' "$1" "$2"
+}
+
 # plugin_ensure <plugin> <claude_bin> <log> <once_flag>
 #
 # Installs `plugin` via `claude plugin install` the moment
-# installed_plugins.json does not yet name it -- unconditionally, on every
-# call, cold start included. That never changes with once_flag: a bot missing
-# a required plugin must always get it. Once installed, `claude plugin
+# installed_plugins.json holds no user-scope entry for it -- unconditionally,
+# on every call, cold start included. That never changes with once_flag: a bot
+# missing a required plugin must always get it. The one exception is a registry
+# that cannot be read: Claude Code takes it for an empty one, so an update can
+# only fail, and an install writes a new file that holds this plugin alone, the
+# other plugins' entries gone. Neither runs then.
+# Once installed, `claude plugin
 # update` normally also runs on every call -- once_flag "0", which is how an
 # un-regenerated bot.conf without BOOT_PLUGIN_UPDATE_ONCE reads, so a bot
 # that predates the key keeps the per-start update it has today.
@@ -5852,8 +6696,9 @@ _plugin_update() {
 # `claude plugin install` installs for the user scope by default.
 #
 # A failed update (non-zero exit, the 30 s limit included) prints its reason
-# on stdout, whichever path ran it, and nothing else prints (#3090; see
-# _plugin_update). start-bot.sh raises these once the bot is up.
+# on stdout, whichever path ran it, and so does a registry that cannot be read;
+# nothing else prints (#3090; see _plugin_update). start-bot.sh raises these
+# once the bot is up.
 #
 # Called once per plugin from the Step 2 loop of start-bot.sh. Never
 # propagates a failure -- a plugin-manager hiccup (network blip, cold
@@ -5869,12 +6714,19 @@ plugin_ensure() {
     local log="${3:?Usage: plugin_ensure <plugin> <claude_bin> <log> <once_flag>}"
     local once_flag="${4:-0}"
 
-    if [ ! -f "$HOME/.claude/plugins/installed_plugins.json" ] || \
-       ! grep -q "\"$plugin\"" "$HOME/.claude/plugins/installed_plugins.json" 2>/dev/null; then
-        echo "$(ts_iso) PLUGIN installing $plugin (cold start)" >> "$log"
-        with_timeout 30 "$claude_bin" plugin install "$plugin" >> "$log" 2>&1 || true
-        return 0
-    fi
+    local registry="$HOME/.claude/plugins/installed_plugins.json" reason
+    case "$(_plugin_user_entry "$registry" "$plugin")" in
+        yes) ;;
+        no)
+            echo "$(ts_iso) PLUGIN installing $plugin (no user-scope install)" >> "$log"
+            with_timeout 30 "$claude_bin" plugin install "$plugin" >> "$log" 2>&1 || true
+            return 0 ;;
+        *)
+            reason="$registry cannot be read, so $plugin was neither installed nor updated"
+            echo "$(ts_iso) PLUGIN ERROR $reason" >> "$log"
+            printf '%s\n' "$reason"
+            return 0 ;;
+    esac
 
     if [ "$once_flag" != "1" ]; then
         echo "$(ts_iso) PLUGIN updating $plugin" >> "$log"
@@ -5945,7 +6797,7 @@ plugin_ensure() {
 bot_planned_restart() {
     local marker="$1/data/.restarting" root="${2:-${CLAUDLOBBY_ROOT:-}}" line="" epoch="" request="" update=""
     [ -f "$marker" ] && [ -n "$root" ] || return 1
-    line=$(head -n 1 "$marker" 2>/dev/null) || return 1
+    line=$(trap - ERR; head -n 1 "$marker" 2>/dev/null) || return 1
     case "$line" in *'"by": "update"'*) ;; *) return 1 ;; esac
     epoch=$(printf '%s' "$line" | sed -n 's|.*"started_epoch": *\([0-9]\{1,12\}\)[^0-9].*|\1|p')
     request=$(printf '%s' "$line" | sed -n 's|.*"request_id": *"\([0-9a-f-]\{36\}\)".*|\1|p')
@@ -5953,7 +6805,7 @@ bot_planned_restart() {
     local age=$(( $(date +%s) - 10#$epoch ))
     [ "$age" -ge 0 ] && [ "$age" -lt 3600 ] || return 1
     # update.json is compact, sorted JSON (git_update.UpdateStore.save); a mismatch reads as no restart.
-    update=$(cat "$root/state/update.json" 2>/dev/null) || return 1
+    update=$(trap - ERR; cat "$root/state/update.json" 2>/dev/null) || return 1
     case "$update" in *'"request_id":"'"$request"'"'*) ;; *) return 1 ;; esac
     case "$update" in *'"phase":"done"'*) return 1 ;; esac
     return 0
@@ -6009,9 +6861,12 @@ service_is_active() {
 # worse than the false positives this predicate exists to remove.
 #
 # Budgeted against ONE PHASE, not the whole boot, which is why the composed boot
-# stagger cannot eat it (see the age read below): the ExecStart phase is bounded
-# by start-bot.sh's own RC_READY_TIMEOUT_S (90s default), so 300s is >3x headroom
-# and stays correct however long the host ladder grows. Matches the 300s default
+# stagger cannot eat it (see the age read below). In the ExecStart phase
+# start-bot.sh waits up to 200s for the channel with the package's defaults
+# (RC_READY_TIMEOUT_S, derived in boot.py) and, in a fresh session, up to 30s to
+# learn which handoff to judge. 300s holds both, without much to spare, since the
+# plugin steps, the start's two prompts and the channel check stand in the same
+# phase. How long the host ladder grows does not matter to it. Matches the 300s default
 # the bridge grace already uses. Override per-bot with KEEPALIVE_BOOT_GRACE_S
 # (documented in documentation/environment-variables.md).
 _BOOT_GRACE_S_DEFAULT=300
@@ -6038,6 +6893,8 @@ _unit_start_facts() {
     # "not starting" for every unit in every state. Name-keyed parsing cannot
     # drift that way, and an absent property simply leaves its var empty — the
     # fifth -p (NRestarts, #1769) was added under exactly that protection.
+    # `trap - ERR`: a user manager that cannot be asked leaves them all empty, and
+    # that is an answer here, not a script_error at every start.
     while IFS='=' read -r _k _v; do
         case "$_k" in
         ActiveState) _USF_ACTIVE=$_v ;;
@@ -6047,7 +6904,7 @@ _unit_start_facts() {
         NRestarts) _USF_NRESTARTS=$_v ;;
         esac
     done <<EOF
-$(systemctl --user show -p ActiveState -p SubState \
+$(trap - ERR; systemctl --user show -p ActiveState -p SubState \
     -p InactiveExitTimestampMonotonic -p ExecMainStartTimestampMonotonic \
     -p NRestarts "$1" 2>/dev/null | tr -d '\r')
 EOF
@@ -6220,7 +7077,7 @@ host_boot_id() {
     local id="" bin
     case "$_OS" in
     Linux) read -r id 2>/dev/null </proc/sys/kernel/random/boot_id || id="" ;;
-    Darwin) bin=$(sysctl_bin 2>/dev/null) && id=$("$bin" -n kern.bootsessionuuid 2>/dev/null) || id="" ;;
+    Darwin) bin=$(sysctl_bin 2>/dev/null) && id=$(trap - ERR; "$bin" -n kern.bootsessionuuid 2>/dev/null) || id="" ;;
     esac
     case "$id" in "" | *[!0123456789abcdefABCDEF-]*) return 0 ;; esac
     printf '%s' "$id"
@@ -6315,7 +7172,7 @@ systemd_user_bus_available() {
 # the rewrite is a transport detail.
 repo_remote_org() {
     local url
-    url=$(git -C "${1:?repo_remote_org: <checkout> required}" config --get remote.origin.url 2>/dev/null) || return 0
+    url=$(trap - ERR; git -C "${1:?repo_remote_org: <checkout> required}" config --get remote.origin.url 2>/dev/null) || return 0
     url=${url%.git}
     url=${url%/}
     # Branch on the URL FORM. An unconditional strip chain cannot do this: the
@@ -6347,7 +7204,7 @@ repo_remote_org() {
 # that admits it, because silence reads as coverage.
 repo_default_branch() {
     local ref
-    ref=$(git -C "${1:?repo_default_branch: <checkout> required}" symbolic-ref --quiet \
+    ref=$(trap - ERR; git -C "${1:?repo_default_branch: <checkout> required}" symbolic-ref --quiet \
         refs/remotes/origin/HEAD 2>/dev/null) || true
     [ -n "$ref" ] && printf '%s' "${ref##*/}" && return 0
     printf 'main'
@@ -6476,8 +7333,8 @@ repo_pull_blocker() {
     git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || { printf 'not a git checkout'; return 0; }
     # A read that takes no lock (#3276): a plain `status` creates .git/index.lock
     # on every run, so each check wrote in the repo it was only looking at.
-    [ -n "$(git --no-optional-locks -C "$repo" status --porcelain 2>/dev/null)" ] && { printf 'dirty working tree'; return 0; }
-    branch=$(git -C "$repo" symbolic-ref --quiet --short HEAD 2>/dev/null) \
+    [ -n "$(trap - ERR; git --no-optional-locks -C "$repo" status --porcelain 2>/dev/null)" ] && { printf 'dirty working tree'; return 0; }
+    branch=$(trap - ERR; git -C "$repo" symbolic-ref --quiet --short HEAD 2>/dev/null) \
         || { printf 'detached HEAD'; return 0; }
     git -C "$repo" rev-parse --verify --quiet "origin/$branch" >/dev/null 2>&1 \
         || { printf 'no upstream origin/%s' "$branch"; return 0; }
@@ -6515,10 +7372,17 @@ _editable_project_locations() {
         real=$(command -v "$py" 2>/dev/null || printf '%s' "$py")
         case "$seen" in *"|$real|"*) continue ;; esac
         seen="$seen|$real|"
-        "$py" - 2>/dev/null <<'PY' || true
+        "$py" -I -B - 2>/dev/null <<'PY' || true
 import importlib.metadata as md
 from pathlib import Path
 import json
+import site
+import sys
+
+# The isolated mode leaves the user's own packages out, so they are added here,
+# except in a venv that does not share the computer's packages.
+if sys.base_prefix in site.PREFIXES:
+    site.addsitedir(site.getusersitepackages())
 
 for dist in md.distributions():
     loc = None
@@ -6587,7 +7451,7 @@ discover_framework_checkouts() {
 
     while IFS= read -r loc; do
         [ -n "$loc" ] && [ -d "$loc" ] || continue
-        top=$(git -C "$loc" rev-parse --show-toplevel 2>/dev/null) || continue
+        top=$(trap - ERR; git -C "$loc" rev-parse --show-toplevel 2>/dev/null) || continue
         # claudlobby is itself an editable install, so without this it would be
         # fetched, reported and pulled twice.
         seen=0
@@ -6660,10 +7524,11 @@ emit_script_error() {
     emit_fleet_event script_error lib "$data" "$bot_dir" "${bot_dir:+$(basename "$bot_dir")}"
 }
 
-# _emit_fleet_signal <bots_dir> <event_type> <reason> <ev_source> <WORD>
+# _emit_fleet_signal <bots_dir> <event_type> <reason> <ev_source> <WORD> [bot...]
 # Shared body for emit_failure_alert / emit_fleet_notice. It
 #   1. emits a fleet-observability event {type:<event_type>, source:<ev_source>,
-#      data.reason} on the plane, anchored on the fleet, and
+#      data.reason} on the plane, anchored on the fleet, with data.bots, a list, when the caller
+#      passes the bots its sentence names, and
 #   2. signals the fleet manager via a tmux nudge AND the Telegram channel
 #      (chat id resolved like fleet-pulse: env override, else the first bot that
 #      declares TELEGRAM_GROUP_CHAT_ID — falling back across every fleet on the
@@ -6741,6 +7606,19 @@ _emit_fleet_signal() {
     _ALERT_TG_EXIT=""
     _ALERT_TMUX_REACHED=0
     data=$(printf '{"reason":"%s"}' "$(json_escape "$reason")")
+    # The bots the sentence names, all of them or none: a part would read as the whole. None when a name
+    # is empty or would need escaping, and none past 4,000 characters, which stay under the 16,384 bytes
+    # the plane keeps of a row's details (FIELD_POLICY), whatever the letters. This starts no program and
+    # makes no file, so it cannot keep the alert from going out.
+    local _sig_bot _sig_bots=""
+    for _sig_bot in "${@:6}"; do
+        case "$_sig_bot" in "" | *[\"\\[:cntrl:]]*) _sig_bots=""; break ;; esac
+        _sig_bots="${_sig_bots:+$_sig_bots,}\"$_sig_bot\""
+    done
+    if [ -n "$_sig_bots" ]; then
+        _sig_bots="${data%\}},\"bots\":[$_sig_bots]}"
+        [ "${#_sig_bots}" -gt 4000 ] || data="$_sig_bots"
+    fi
     emit_fleet_event "$event_type" "$ev_source" "$data" "" fleet
 
     # manager tmux nudge (resolve from whichever bot declares MANAGER_TMUX) — on
@@ -6774,7 +7652,9 @@ _emit_fleet_signal() {
         _mgr_origin="local"
     fi
     _mgr_declared="${CLAUDLOBBY_ALERT_MANAGER:-}"
-    if [ -z "$mgr_bot" ] && [ -n "$_mgr_declared" ]; then
+    if [ -n "$_published_alert_members" ]; then
+        _mgr_origin="local"
+    elif [ -z "$mgr_bot" ] && [ -n "$_mgr_declared" ]; then
         mgr_bot=$(bot_dir_for_id "$_mgr_declared" || true)
         if [ -n "$mgr_bot" ]; then
             _mgr_origin="declared"
@@ -6786,14 +7666,15 @@ _emit_fleet_signal() {
             _mgr_origin="declared-unresolved"
         fi
     fi
-    if [ -z "$mgr_bot" ]; then
+    if [ -z "$mgr_bot" ] && [ -z "$_published_alert_members" ]; then
         mgr_bot=$(first_bot_with_conf_any_fleet "$bots_dir" MANAGER_TMUX || true)
     fi
-    mgr=$(bot_conf_get "$mgr_bot" MANAGER_TMUX "")
+    mgr=""
+    [ -z "$mgr_bot" ] || mgr=$(bot_conf_get "$mgr_bot" MANAGER_TMUX "")
     _disclose_alert_recipient "$bots_dir" "$mgr_bot" "$mgr" "$_mgr_origin" "$_mgr_declared"
     if [ -n "$mgr" ]; then
         mgr_socket=$(resolve_peer_socket "$(bot_conf_get "$mgr_bot" MANAGER_TMUX_SOCKET "")" "$mgr" "$(dirname "$mgr_bot")")
-        if check_tmux_session "$mgr" "$mgr_socket"; then
+        if { [ -z "$_published_alert_members" ] || [ -n "$mgr_socket" ]; } && check_tmux_session "$mgr" "$mgr_socket"; then
             if bot_tmux_send "$mgr_socket" "$mgr" "$tmux_prefix $event_type: $reason"; then
                 _sig_tmux_ok=1
             fi
@@ -6811,8 +7692,9 @@ _emit_fleet_signal() {
         # Capture stderr rather than discarding it: tg-post distinguishes no-token
         # (1), no-chat (2) and API-rejected (3), and the body is where a rejected
         # send explains itself. A >/dev/null 2>&1 here threw away the whole
-        # diagnosis of an alert that never arrived.
-        _tg_err=$(TELEGRAM_GROUP_CHAT_ID="$chat_id" TELEGRAM_STATE_DIR="${state_dir:-}" \
+        # diagnosis of an alert that never arrived. `trap - ERR`: a send that fails
+        # is recorded below, and bash 3.2 would fire the inherited trap in here too.
+        _tg_err=$(trap - ERR; TELEGRAM_GROUP_CHAT_ID="$chat_id" TELEGRAM_STATE_DIR="${state_dir:-}" \
             TELEGRAM_BOT_TOKEN="$_alert_token" \
             "${_LIB_COMMON_DIR}/tg-post.sh" "$tg_prefix [$event_type]: $reason" 2>&1) || _tg_rc=$?
     else
@@ -6853,23 +7735,25 @@ _emit_fleet_signal() {
     # condition -- on every fleet that has no token, which is most of them. That
     # trades a silent alert for a dead detector, which is worse. Callers that
     # need to branch read _ALERT_DELIVERED and _ALERT_TG_EXIT instead.
+    [ "$_ALERT_DELIVERED" -eq 1 ] || [ "$_ALERT_TMUX_REACHED" -eq 1 ] || _NOTICE_LOST=1
     return 0
 }
 
-# emit_failure_alert <bots_dir> <event_type> <reason>
+# emit_failure_alert <bots_dir> <event_type> <reason> [bot...]
+# Name after the sentence each bot that it is about, by its ID: the record keeps them as data.bots.
 # LOUD, never-silent path for actionable incident signals — conditions an
 # operator must act on (failed update, failed restart, disk/memory pressure).
 # Routine informational nudges use emit_fleet_notice instead.
 emit_failure_alert() {
-    _emit_fleet_signal "$1" "$2" "$3" "alert" "ALERT"
+    _emit_fleet_signal "$1" "$2" "$3" "alert" "ALERT" "${@:4}"
 }
 
-# emit_fleet_notice <bots_dir> <event_type> <message>
+# emit_fleet_notice <bots_dir> <event_type> <message> [bot...]
 # Informational sibling of emit_failure_alert: same channels, same durability,
 # but framed as a notice so routine nudges (e.g. notify-behind's "N commits
 # behind") never read as incidents or train operators to ignore FLEET ALERT.
 emit_fleet_notice() {
-    _emit_fleet_signal "$1" "$2" "$3" "notice" "NOTICE"
+    _emit_fleet_signal "$1" "$2" "$3" "notice" "NOTICE" "${@:4}"
 }
 
 # install_error_trap <bot_dir>
@@ -6893,6 +7777,9 @@ emit_fleet_notice() {
 # tolerated function: `f() { echo "$(boom)"; }; f || true` emits two diagnostic
 # rows. The child cannot observe its parent's tolerance; the shell test pins
 # this known diagnostic limitation without changing the script's exit status.
+# So a script asks for an answer that may be a no as `$(trap - ERR; f)`, which
+# reaches everything f calls, or as `$(cmd || true)` where nobody reads the exit
+# status of cmd (tests/test_guarded_substitutions.py finds the places without).
 #
 # The handler's stdout is discarded because under errtrace the trap fires INSIDE
 # the failing command substitution, so anything it printed would be captured as
@@ -6961,10 +7848,12 @@ bot_conf_get_path() {
 # fallback. Reading multiple keys from the returned dir keeps them consistent
 # (all drawn from the same bot).
 first_bot_with_conf() {
-    local bots_dir="$1" key="$2" d
+    local bots_dir="$1" key="$2" d name
     [ -d "$bots_dir" ] || return 1
     for d in "$bots_dir"/*/; do
         [ -d "$d" ] || continue
+        name="${d%/}"
+        bot_in_fleet "${name##*/}" "$_published_alert_members" || continue
         if [ -n "$(bot_conf_get "$d" "$key" "")" ]; then
             printf '%s' "$d"
             return 0
@@ -7000,19 +7889,22 @@ host_fleet_bots_dirs() {
     done
 }
 
+# This lookup and the ones below find who gets an alert, so none of them needs a
+# file: before bash 5.1 (macOS ships 3.2) a here-document is a temporary file, and
+# a full disk has no room for it. One that can stop early reads its whole list
+# first, so the writer never meets a closed pipe.
 first_bot_with_conf_any_fleet() {
-    local bots_dir="$1" key="$2" d
+    local bots_dir="$1" key="$2" d dirs=()
     if first_bot_with_conf "$bots_dir" "$key"; then
         return 0
     fi
-    while IFS= read -r d; do
+    while IFS= read -r d; do dirs+=("$d"); done < <(host_fleet_bots_dirs)
+    for d in ${dirs[@]+"${dirs[@]}"}; do
         [ "$d" = "$bots_dir" ] && continue
         if first_bot_with_conf "$d" "$key"; then
             return 0
         fi
-    done <<EOF
-$(host_fleet_bots_dirs)
-EOF
+    done
     return 1
 }
 
@@ -7033,9 +7925,7 @@ bot_dir_for_id() {
     while IFS= read -r d; do
         [ -d "$d/$bot_id" ] || continue
         hit="$d/$bot_id"; n=$((n + 1))
-    done <<EOF
-$(host_fleet_bots_dirs)
-EOF
+    done < <(host_fleet_bots_dirs)
     [ "$n" -eq 1 ] || return 1
     printf '%s' "$hit"
 }
@@ -7076,6 +7966,10 @@ EOF
 # Outputs via globals (bash 3.2 has no namerefs; mirrors detect_os).
 resolve_alert_target() {
     local bots_dir="${1:-}" scan_scope="${2:-any}" roster="${3:-}" _bot _scan_roster
+    if [ -n "$_published_alert_members" ]; then
+        scan_scope=fleet
+        roster="$_published_alert_members"
+    fi
     _alert_chat_id=""
     _alert_state_dir=""
     _alert_target_src=""
@@ -7125,6 +8019,11 @@ resolve_alert_target() {
         [ "$(dirname "$_bot")" != "${bots_dir%/}" ] || _scan_roster="$roster"
         if _bot_with_own_chat "$(dirname "$_bot")" "$_alert_chat_id" "$_scan_roster"; then
             _bot="$_alert_sender"
+        elif [ -n "$_published_alert_members" ]; then
+            _alert_chat_id=""
+            _alert_refusal="no published channel bot can send to this fleet chat"
+            _alert_target_src="refused"
+            return 0
         fi
         _alert_state_dir=$(bot_conf_get_path "$_bot" TELEGRAM_STATE_DIR "")
         _alert_sender_source "scan:" "$_bot"
@@ -7141,6 +8040,7 @@ _bot_dirs_by_name() {
     [ -n "$bots_dir" ] && [ -d "$bots_dir" ] || return 0
     for d in "$bots_dir"/*/; do
         d="${d%/}"
+        bot_in_fleet "${d##*/}" "$_published_alert_members" || continue
         if [ -f "$d/bot.conf" ]; then printf '%s\n' "$d"; fi
     done | LC_ALL=C sort
 }
@@ -7149,15 +8049,11 @@ _bot_dirs_by_name() {
 # The bot dir of <bots_dir> that is the fleet manager (bot_is_manager), the first
 # by name should a hand edit make two; prints nothing when none is.
 fleet_manager_dir() {
-    local d
+    local d mgr=""
     while IFS= read -r d; do
-        if [ -n "$d" ] && bot_is_manager "$d"; then
-            printf '%s' "$d"
-            break
-        fi
-    done <<EOF
-$(_bot_dirs_by_name "${1:-}")
-EOF
+        if [ -z "$mgr" ] && bot_is_manager "$d"; then mgr="$d"; fi
+    done < <(_bot_dirs_by_name "${1:-}")
+    printf '%s' "$mgr"
 }
 
 # alert_sender_order <bots_dir> [manager_dir]
@@ -7206,14 +8102,14 @@ _alert_sender_unfit() {
 # manager does not send. Call it in the caller's shell, never in a command
 # substitution, so both reach the caller.
 _bot_with_own_chat() {
-    local bots_dir="$1" chat="$2" declared="${3:-}" d why first="" mgr="" mgr_why=""
+    local bots_dir="$1" chat="$2" declared="${3:-}" d why first="" mgr="" mgr_why="" order=()
     _alert_sender=""
     _alert_manager_why=""
     if [ -d "$bots_dir" ]; then
         [ -n "$declared" ] || declared=$(parse_fleet_bots "${bots_dir%/runtime/bots}/fleet.yaml")
         mgr=$(fleet_manager_dir "$bots_dir")
-        while IFS= read -r d; do
-            [ -n "$d" ] || continue
+        while IFS= read -r d; do order+=("$d"); done < <(alert_sender_order "$bots_dir" "$mgr")
+        for d in ${order[@]+"${order[@]}"}; do
             why=$(_alert_sender_unfit "$d" "$chat" "$declared")
             [ "$d" != "$mgr" ] || mgr_why="$why"
             [ -z "$why" ] || continue
@@ -7222,9 +8118,7 @@ _bot_with_own_chat() {
                 _alert_sender="$d"
                 break
             fi
-        done <<EOF
-$(alert_sender_order "$bots_dir" "$mgr")
-EOF
+        done
         [ -n "$_alert_sender" ] || _alert_sender="$first"
     fi
     if [ -z "$mgr" ]; then
@@ -7455,6 +8349,9 @@ seed_claude_auth() {
 # (positive control on a known-untrusted dir produced nothing), so it cannot be
 # used to measure trust state either.
 #
+# Only that key: Claude 2.1.358 drops hasCompletedProjectOnboarding at its next
+# save, so entering it too would write the file at every start.
+#
 # Idempotent, locked, and never fatal: a bot that cannot be marked trusted still
 # boots.
 # Print the path only if a regular file has any raw write bit, as Claude tests.
@@ -7510,82 +8407,264 @@ claude_config_json() {
     printf '%s\n' "$json"
 }
 
-# Open a single regular sidecar without following or truncating it. Pass that
-# descriptor to the existing kernel mutex; shell redirects cannot set O_NOFOLLOW.
-_with_claude_config_lock() {
+# claude_json_merge <what> <file> <patch> [replace-unreadable]
+# Merge <patch>, a JSON object, into one of Claude's own JSON files, holding the
+# lock that Claude holds while it saves that file. Every other key stays as it
+# is. <what> names the entry in the start log. Fails when it could not be
+# entered, and says why on stderr.
+#
+# Claude's lock on FILE is a FOLDER named FILE.lock (measured on 2.1.358 for
+# .claude.json and settings.json): made to take it, removed to give it back, and
+# taken over once it is older than 10 s. It locks the file's own name and writes
+# through a link; so does this.
+#
+# This script used to lock a plain file of that name and leave it there. Claude
+# can then neither make its folder nor remove what is in the way, so it saves
+# without a lock, and two Claudes can overwrite each other's saves: with that file
+# there, a bot's trusted folder went missing. So the leftover goes at every start,
+# also when there is nothing to merge. Only a plain, empty file of this user at
+# that exact path, and only while nobody holds it: an older start script still may.
+#
+# There is no second lock of our own: Claude's makes our own starts take turns
+# too, and leaves nothing behind.
+claude_json_merge() {
     local python="${CLAUDLOBBY_NATIVE_PYTHON-python3}"
-    WITH_LOCK_WAIT_S="${WITH_LOCK_WAIT_S:-30}" CLAUDLOBBY_NATIVE_PYTHON="$python" \
-        "$python" -I -S - "${BASH_SOURCE[0]}" "$_FLOCK_BIN" "$@" <<'PYLOCK'
+    if ! command -v "$python" >/dev/null 2>&1; then
+        echo "$(ts_iso) PROFILE $1: not entered in $2: no Python to do it with" >&2
+        return 1
+    fi
+    "$python" -I -S - "$(ts_iso)" "${WITH_LOCK_WAIT_S:-30}" "$@" <<'PYMERGE'
+import fcntl
+import json
 import os
 import stat
 import sys
+import tempfile
+import time
 
-library, flock, lock, callback, *args = sys.argv[1:]
+stamp, wait_s, what, path, patch = sys.argv[1:6]
+replace_unreadable = sys.argv[6:] == ["replace-unreadable"]
+patch = json.loads(os.fsencode(patch))
+lock = path + ".lock"
+target = os.path.realpath(path)
+LEFT_BEHIND_S = 10
+replaced = None  # what the file held, when it is replaced as a whole
+
+
+class NotEntered(Exception):
+    pass
+
+
+def say(words):
+    print(f"{stamp} PROFILE {what}: {words}", file=sys.stderr)
+
+
+def merged(old, new):
+    out = dict(old)
+    for key, value in new.items():
+        if isinstance(value, dict):
+            inner = out.get(key)
+            if inner is None:
+                inner = {}
+            if not isinstance(inner, dict):
+                raise NotEntered(f"its {key} is not an object")
+            value = merged(inner, value)
+        out[key] = value
+    return out
+
+
+def wanted():
+    """The file with the patch in it, or None when it has all of it already."""
+    global replaced
+    replaced = None
+    try:
+        with open(target, "rb") as file:
+            raw = file.read()
+        # A byte that is not UTF-8 is no reason to refuse the file: Claude reads it so too.
+        old = json.loads(raw.decode("utf-8-sig", "replace")) if raw else {}
+        if not isinstance(old, dict):
+            raise ValueError
+    except FileNotFoundError:
+        old = {}
+    except (ValueError, RecursionError):
+        if not replace_unreadable:
+            raise NotEntered("it does not hold a JSON object, so it is left alone") from None
+        replaced = raw
+        return dict(patch)
+    new = merged(old, patch)
+    return None if new == old else new
+
+
+def same(info):
+    return info.st_dev, info.st_ino, info.st_mtime_ns
+
+
+def ours():
+    try:
+        return same(os.lstat(lock)) == same(mine)
+    except FileNotFoundError:
+        return False
+
+
+def give_up(why):
+    if wanted() is not None:
+        raise NotEntered(why)
+    say(why)
+    sys.exit(0)
+
+
+def remove_leftover(info):
+    """Remove the plain file of an earlier version, the one that was seen. False: somebody holds it, or was faster."""
+    # No link: somebody was just removing it at the look. What is there by now is another one, if anything.
+    if not (stat.S_ISREG(info.st_mode) and info.st_size == 0 and info.st_nlink < 2
+            and info.st_uid == os.geteuid()):
+        give_up(f"{lock} is in the way of Claude's lock, and it is not the empty file of an earlier version")
+    fd = os.open(lock, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if not same(info) == same(os.fstat(fd)) == same(os.lstat(lock)):
+            return False
+        os.unlink(lock)
+        say(f"removed {lock}, an empty file of an earlier version that kept Claude from locking {path}")
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(fd)
+    return True
+
+
+def keep_replaced():
+    fd, kept = tempfile.mkstemp(prefix=os.path.basename(target) + ".unreadable-", dir=os.path.dirname(target))
+    try:
+        with os.fdopen(fd, "wb") as file:
+            file.write(replaced)
+    except BaseException:
+        os.unlink(kept)
+        raise
+    say(f"{path} did not hold a JSON object and is replaced; what it held is in {kept}")
+
+
+def write(new):
+    """False: somebody else has taken the lock over since."""
+    try:
+        text = json.dumps(new, indent=2, ensure_ascii=False, allow_nan=False).encode()
+    except UnicodeEncodeError:  # half of an emoji, as a cut-off prompt leaves it
+        text = json.dumps(new, indent=2, allow_nan=False).encode()
+    fd, draft = tempfile.mkstemp(prefix=os.path.basename(target) + ".", suffix=".tmp",
+                                 dir=os.path.dirname(target))
+    try:
+        with os.fdopen(fd, "wb") as file:
+            file.write(text + b"\n")
+        try:
+            os.chmod(draft, stat.S_IMODE(os.stat(target).st_mode))
+        except FileNotFoundError:
+            pass  # a new file stays private, as mkstemp makes it
+        if not ours():
+            os.unlink(draft)
+            return False
+        if replaced is not None:
+            keep_replaced()
+        os.replace(draft, target)
+        return True
+    except BaseException:
+        os.unlink(draft)
+        raise
+
+
+def take():
+    """Take Claude's lock. Ends the script when there is nothing to enter, or no lock to be had in time."""
+    cleared = False
+    while True:
+        removed = False
+        try:
+            info = os.lstat(lock)
+        except FileNotFoundError:
+            info = None
+        if info is None or stat.S_ISDIR(info.st_mode):
+            if wanted() is None:
+                sys.exit(0)
+        try:
+            if info is None:
+                os.mkdir(lock)
+                return os.lstat(lock)
+            if not stat.S_ISDIR(info.st_mode):
+                removed = remove_leftover(info)
+                if not removed and wanted() is None:
+                    sys.exit(0)
+            elif time.time() - info.st_mtime > LEFT_BEHIND_S:
+                # Somebody else can have taken it over while the file was read, and holds it now.
+                if same(os.lstat(lock)) == same(info):
+                    os.rmdir(lock)
+                    removed = True
+        except (FileExistsError, FileNotFoundError, IsADirectoryError, NotADirectoryError):
+            pass  # somebody was faster, and a file can be a folder by now: look again
+        if removed and not cleared:  # the place is free: once, that is worth a look after the deadline too
+            cleared = True
+            continue
+        if time.monotonic() >= deadline:
+            give_up(f"{lock} was held for {wait_s} s")
+        time.sleep(0.05)
+
+
 try:
-    flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY
-    fd = os.open(lock, flags, 0o600)
-except OSError:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    deadline = time.monotonic() + float(wait_s)
+    if not deadline < float("inf"):
+        raise ValueError(f"WITH_LOCK_WAIT_S is {wait_s}, which is no time to wait")
+    written = False
+    while not written:
+        mine = take()
+        try:
+            new = wanted()  # again, now that nobody else writes
+            written = new is None or write(new)
+        finally:
+            if ours():
+                os.rmdir(lock)
+        if not written and time.monotonic() >= deadline:
+            give_up(f"somebody else took {lock} over each time")
+    if new is not None:
+        say(f"entered in {path}")
+except NotEntered as why:
+    say(f"not entered in {path}: {why}")
     sys.exit(1)
-info = os.fstat(fd)
-if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+except (OSError, ValueError) as error:
+    say(f"not entered in {path}: {error}")
     sys.exit(1)
-os.dup2(fd, 200)
-os.set_inheritable(200, True)
-dispatch = '. "$1" || exit 1; _FLOCK_BIN=$2; shift 2; _with_lock_fd "$@"'
-os.execv("/bin/bash", ["bash", "-c", dispatch, "profile-lock",
-                      library, flock, lock, callback, *args])
-PYLOCK
+PYMERGE
+}
+
+# seed_permission_consent
+# Claude asks for the permission mode's consent on its first start, and nobody
+# sits at a supervised window. Answer it in the user settings beforehand. A
+# settings file that holds no JSON object is replaced, and a copy of it stays
+# beside it.
+seed_permission_consent() {
+    claude_json_merge "the permission prompts as accepted" \
+        "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" \
+        '{"skipAutoPermissionPrompt":true,"skipDangerousModePermissionPrompt":true}' \
+        replace-unreadable || return 0
 }
 
 seed_workspace_trust() {
     local cwd="${1:?seed_workspace_trust: <project_cwd> required}"
+    # Claude looks for the folder under the name on disk, with every link in its
+    # path resolved. The pwd in bash keeps upper and lower case as typed.
+    cwd="$(cd "$cwd" 2>/dev/null && env pwd -P || printf '%s' "$cwd")"
     # Second arg is the config JSON FILE, not a directory — tests pass one; the
-    # production call in start-bot.sh passes ONE argument and must resolve the
-    # real file through claude_config_json.
+    # production call in seed_claude_profile passes ONE argument and must resolve
+    # the real file through claude_config_json.
     local json="${2:-}"
     if [ -z "$json" ]; then
-        json="$(claude_config_json)" || {
+        # bash 3.2 runs an inherited ERR trap in here, and this refusal is no script error.
+        json="$(trap - ERR; claude_config_json)" || {
             # A linked or ambiguous profile layout is refused rather than guessed:
             # say so once in the start log, since Claude may then show the trust prompt.
             echo "seed_workspace_trust: not seeded for $cwd: the Claude profile is a link or its config file is ambiguous" >&2
             return 0
         }
     fi
-    local cfg; cfg="$(dirname "$json")"
-    command -v jq >/dev/null 2>&1 || return 0
-    # BEFORE the lock, not inside it: creating "$json.lock" needs
-    # "$cfg" to exist. On a fresh install it does not, so the lock failed, the
-    # helper returned its non-fatal 0, and the seed silently did nothing — the
-    # exact never-trusted state this exists to fix, on the one path where nobody
-    # would have an existing config to notice it against. Caught by the
-    # no-config-yet test, not by review.
-    mkdir -p "$cfg" 2>/dev/null || return 0
-    # Already trusted -> nothing to do, and no lock taken.
-    if [ -s "$json" ] && jq -e --arg c "$cwd" \
-        '.projects[$c].hasTrustDialogAccepted == true' "$json" >/dev/null 2>&1; then
-        return 0
-    fi
-    _with_claude_config_lock "${json}.lock" _do_trust_seed "$json" "$cwd" || return 0
-}
-
-_do_trust_seed() {
-    local json="$1" cwd="$2"
-    local tmp
-    tmp=$(safe_mktemp) || return 1
-    if [ -s "$json" ]; then
-        # Preserve any nonempty config we cannot parse.
-        jq -e '.' "$json" >/dev/null 2>&1 || { rm -f "$tmp"; return 0; }
-        jq --arg c "$cwd" '.projects //= {}
-            | .projects[$c] //= {}
-            | .projects[$c].hasTrustDialogAccepted = true
-            | .projects[$c].hasCompletedProjectOnboarding = true' \
-            "$json" > "$tmp" && mv "$tmp" "$json"
-    else
-        # A missing or zero-byte config has no project entries to preserve.
-        jq -n --arg c "$cwd" '{projects: {($c): {
-            hasTrustDialogAccepted: true,
-            hasCompletedProjectOnboarding: true}}}' > "$tmp" && mv "$tmp" "$json"
-    fi
+    claude_json_merge "$cwd as trusted" "$json" \
+        "{\"projects\":{\"$(json_escape "$cwd")\":{\"hasTrustDialogAccepted\":true}}}" || return 0
 }
 
 # seed_account_onboarding [config_json]
@@ -7603,18 +8682,18 @@ _do_trust_seed() {
 # bot starts. A terminal installation is left alone even with an explicit
 # CLAUDE_CONFIG_DIR (bot.conf sets one for every named or non-default
 # account): a named account nobody has signed in to yet needs the wizard and
-# its login step. start-bot.sh calls this with no argument; the argument is
+# its login step. seed_claude_profile calls this with no argument; the argument is
 # the config JSON file, for a test. A zero-byte file counts as no file. lastOnboardingVersion is the version of the
 # claude the fleet launches (measure_claude_version, #1772); one that cannot
 # report a version seeds nothing. A profile already onboarded is not read
 # further and its claude is not run. An unreadable file is not ours to repair.
-# Locked with seed_workspace_trust (same lock file), never fatal.
+# Never fatal.
 seed_account_onboarding() {
     local json="${1:-}"
     fleet_provider_claude >/dev/null || return 0
     if [ -z "$json" ]; then
         [ -n "${CLAUDE_CONFIG_DIR:-}" ] || return 0
-        json="$(claude_config_json)" || return 0
+        json="$(trap - ERR; claude_config_json)" || return 0
     fi
     command -v jq >/dev/null 2>&1 || return 0
     [ -d "$(dirname "$json")" ] || return 0
@@ -7623,21 +8702,20 @@ seed_account_onboarding() {
         jq -e '.hasCompletedOnboarding == true' "$json" >/dev/null 2>&1 && return 0
     fi
     measure_claude_version || return 0
-    _with_claude_config_lock "${json}.lock" _do_onboarding_seed "$json" "$CLAUDE_VERSION" || return 0
+    claude_json_merge "the first-run screens as seen" "$json" \
+        "{\"hasCompletedOnboarding\":true,\"lastOnboardingVersion\":\"$(json_escape "$CLAUDE_VERSION")\"}" || return 0
 }
 
-_do_onboarding_seed() {
-    local json="$1" version="$2"
-    local tmp
-    tmp=$(safe_mktemp) || return 1
-    if [ -s "$json" ]; then
-        jq -e '.' "$json" >/dev/null 2>&1 || { rm -f "$tmp"; return 0; }
-        jq --arg v "$version" '.hasCompletedOnboarding = true
-            | .lastOnboardingVersion = $v' "$json" > "$tmp" && mv "$tmp" "$json"
-    else
-        jq -n --arg v "$version" '{hasCompletedOnboarding: true,
-            lastOnboardingVersion: $v}' > "$tmp" && mv "$tmp" "$json"
-    fi
+# seed_claude_profile <bot_dir>
+# Everything a bot's Claude would otherwise ask before its first prompt, entered
+# in Claude's own files. Never fatal: a start that could enter nothing says so on
+# stderr and goes on.
+seed_claude_profile() {
+    # A restore resumes an established session without modifying its account.
+    [ -z "${_sb_restore_account:-}" ] || return 0
+    seed_permission_consent
+    seed_workspace_trust "$1"
+    seed_account_onboarding
 }
 
 # seed_claude_auth_and_trust <config_dir> <project_cwd> <claude_bin> <host_creds>

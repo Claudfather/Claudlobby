@@ -30,7 +30,8 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Iterator
+import sys
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -62,6 +63,14 @@ try:
     _HAS_CLAUDRON = True
 except ImportError:
     _HAS_CLAUDRON = False
+
+
+def managed_settings_path() -> Path | None:
+    """The Claude settings an administrator sets for this whole computer, which win over every other settings
+    file, or None on a system where their place is not known here."""
+    if sys.platform == "darwin":
+        return Path("/Library/Application Support/ClaudeCode/managed-settings.json")
+    return Path("/etc/claude-code/managed-settings.json") if sys.platform.startswith("linux") else None
 
 
 def _read_claudron_config(path: Path) -> dict[str, str]:
@@ -151,7 +160,8 @@ def detect_vault(path: Path) -> Path | None:
 
     The fallback is deliberately *coarser* than the engine's: it does not
     re-implement the overlay/system-container guards, so it can bind a fleet
-    overlay where the engine would keep walking to the true root. Every caller
+    overlay where the engine would keep walking to the true root.
+    ``delivery_notes`` leaves an overlay before it asks. Every other caller
     is a warn-level diagnostic, and the coarse direction under-warns rather
     than crying wolf on a vault that is fine.
     """
@@ -236,6 +246,20 @@ def _iter_fleet_dirs(local_dir: Path) -> Iterator[Path]:
             for child in sorted(entry.iterdir()):
                 if child.is_dir():
                     yield child
+
+
+def unnamed_team_files(root: Path, named: Iterable[Path | str] = ()) -> list[Path]:
+    """The team files in this computer's own data that ``named`` leaves out: every render refuses while one is there."""
+    files = [directory / "fleet.yaml" for directory in _iter_fleet_dirs(root / "local")] + [root / "fleet.yaml"]
+    known = {Path(path).resolve() for path in named}
+    return sorted(path for path in files if path.is_file() and path.resolve() not in known)
+
+
+def waiting_team_file(root: Path, named: Iterable[Path | str] = ()) -> str | None:
+    """One sentence for the person about the first of them, or None."""
+    files = unnamed_team_files(root, named)
+    return (f"A team file is on this computer that no start has taken in: {files[0]}. "
+            "Move it somewhere else, then try again.") if files else None
 
 
 def _find_fleet_dir(local_dir: Path, fleet: str) -> Path | None:
@@ -346,6 +370,14 @@ class Paths:
     fleet_dir: Path | None = None
     seed: bool = False
     vault_root: Path | None = None
+    published_resources: dict[Path, bytes] = field(
+        default_factory=dict, kw_only=True, compare=False, hash=False, repr=False)
+
+    def library_text(self, path: Path) -> str:
+        """The same text for the composition and the scan of what a bot is told."""
+        if path in self.published_resources:
+            return self.published_resources[path].decode().replace("\r\n", "\n").replace("\r", "\n")
+        return path.read_text(encoding="utf-8")
 
     def __post_init__(self) -> None:
         for name in ("root", "fleet_dir", "vault_root"):
@@ -369,14 +401,6 @@ class Paths:
     @property
     def base_skills(self) -> Path:
         return self.base_library / "skills"
-
-    @property
-    def base_mcp(self) -> Path:
-        return self.base_library / "mcp"
-
-    @property
-    def base_integrations(self) -> Path:
-        return self.base_library / "integrations"
 
     @property
     def base_guardrails(self) -> Path:
@@ -585,7 +609,11 @@ class Paths:
         return out
 
     def find_voice_file(self, rel_path: str) -> Path | None:
-        """Voice file lookup. `rel_path` is relative to library/voices/ (e.g. 'erlich-bachman.md').
+        """The first of `voice_places` that is there."""
+        return next((place for place in self.voice_places(rel_path) if place.is_file()), None)
+
+    def voice_places(self, rel_path: str) -> list[Path]:
+        """Where a voice is looked for. `rel_path` is relative to library/voices/ (e.g. 'erlich-bachman.md').
 
         Accepts a bare voice name, the 'voices/<name>.md' that fleet.yaml
         declares, or 'library/voices/<name>.md'. Order: the overlay's
@@ -597,16 +625,9 @@ class Paths:
             if rel_path.startswith(prefix):
                 clean = rel_path[len(prefix):]
                 break
-        candidates = []
-        candidates.append(self.overlay_voices / clean)
-        candidates.append(self.legacy_overlay_voices / clean)
-        # Also support a path relative to the selected fleet source directory.
-        candidates.append(self.source_dir / rel_path)
-        candidates.append(self.base_voices / clean)
-        for c in candidates:
-            if c.is_file():
-                return c
-        return None
+        # The third supports a path relative to the selected fleet source directory.
+        return [self.overlay_voices / clean, self.legacy_overlay_voices / clean, self.source_dir / rel_path,
+                self.base_voices / clean]
 
     # --- shared documentation ---
 
@@ -670,7 +691,7 @@ class Paths:
 
         return read_tiers(self, bot_name=bot_name)
 
-    def env_resolved(self, bot_name: str | None = None) -> dict[str, "Resolution"]:
+    def env_resolved(self, bot_name: str | None = None, timeout: float | None = None) -> dict[str, "Resolution"]:
         """Every env var the runtime would see, with the tier that decided it.
 
         The read door :attr:`env_file` was mistaken for. Values are merged the
@@ -679,7 +700,7 @@ class Paths:
         """
         from .env_tiers import resolve
 
-        return resolve(self, bot_name=bot_name)
+        return resolve(self, bot_name=bot_name, **({} if timeout is None else {"timeout": timeout}))
 
     @property
     def runtime(self) -> Path:

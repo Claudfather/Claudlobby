@@ -1,6 +1,7 @@
 """Public setup routes delegate to their canonical preparation and lifecycle owners."""
 
 from pathlib import Path
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -60,7 +61,7 @@ def test_team_template_materializes_exact_scope_and_preserves_policy():
     assert defaults["jobs"]["manager-checkin"]["enroll"] is True
     assert defaults["jobs"]["reload-fleet"]["enroll"] is False
     assert fleet.plugins.startup_policy == "verify-existing"
-    assert "claudna@Claudfather" in fleet.plugins.required
+    assert not fleet.plugins.include_defaults and not fleet.plugins.required
     assert content == setup._template_config("revenue-web-app", "shop", "example-org/shop", goal)
     assert fleet.name == "shop" and fleet.service_prefix == "com.claudlobby.shop"
     assert fleet.mission.startswith(f"Approved goal: {goal}.")
@@ -73,6 +74,22 @@ def test_team_template_materializes_exact_scope_and_preserves_policy():
     assert all("task-scoped-effects" in bot.guardrails and not bot.dangerously_skip_permissions
                and not bot.channels and not bot.remote_control for bot in fleet.bots.values())
     assert fleet.projects_derived and all(p.validation.tier == "review" for p in fleet.projects.values())
+
+
+def test_team_template_is_not_refused_on_an_account_without_plugins(tmp_path):
+    from claudlobby.composer import required_plugins
+    from claudlobby.config import load_fleet_snapshot
+    from claudlobby.runtime_admission import verify_required_plugins
+
+    content = setup._template_config("revenue-web-app", "shop", "example-org/shop", "Improve checkout tests")
+    fleet, _ = load_fleet_snapshot(Path("/unused/fleet.yaml"), content, None)
+    account = tmp_path / "account"  # a made-up account with no plugin installed
+    (account / "plugins").mkdir(parents=True)
+    (account / "plugins/installed_plugins.json").write_text('{"version": 2, "plugins": {}}')
+
+    assert set(fleet.bots) == {"lead", "engineer", "reviewer"}
+    for bot in fleet.bots.values():  # each start makes this check; so does preparing an update or a settings change
+        verify_required_plugins(account, required_plugins(bot, fleet), tmp_path / bot.name)
 
 
 def test_team_template_missing_resource_refuses_without_checkout_fallback(tmp_path, monkeypatch):
@@ -206,6 +223,28 @@ def test_first_setup_dispatch_refuses_replacement_operation(team_setup, monkeypa
     assert refused.value.data == {"request_id": original, "config_declaration": "retained"}
     assert args.retained["record"] == replacement and not args.dispatches
     assert (root / "local/shop/fleet.yaml").is_file() and len(effects) == 1
+
+
+@pytest.mark.parametrize("refusal, says", [
+    ("application stage prepare refused; continue the retained operation", ": the service x is already there"),
+    # not the stage's own refusal, so the reason that the record keeps may be an earlier one's
+    ("first-install preparation has not finalized its configuration", "; retained state requires inspection"),
+])
+def test_first_setup_says_why_its_preparation_refused(team_setup, monkeypatch, refusal, says):
+    from claudlobby import git_update
+    args, _, _ = team_setup
+
+    def refused(_store, **_options):
+        args.retained["record"] = {"request_id": "original", "phase": "prepare", "stage_error": {
+            "stage": "prepare", "detail": "building\nthe service x is already there\n"}}
+        raise git_update.UpdateError(refusal)
+    monkeypatch.setattr(git_update, "_prepare_update_locked", refused)
+    with pytest.raises(CommandFailure) as told:
+        setup.dispatch(args)
+    error = told.value.error
+    assert (error.code, error.message) == ("conflict", "first fleet preparation refused" + says)
+    assert "host update status" in error.hint
+    assert told.value.data == {"request_id": "original", "config_declaration": "retained"} and not args.dispatches
 
 
 @pytest.mark.parametrize("fail_before_record", [False, True])
@@ -552,6 +591,28 @@ def test_first_apply_requires_install_directory_before_declaration(team_setup, p
     with pytest.raises(CommandFailure, match="--install-directory is required"):
         setup.dispatch(args)
     assert not (root / "local").exists() and not effects
+
+
+@pytest.mark.parametrize("plan_only", [False, True])
+@pytest.mark.parametrize("xdg", [None, "config"])
+def test_the_folder_keepalive_never_reads_is_refused_and_the_right_one_taken(team_setup, monkeypatch, xdg, plan_only):
+    """systemd lists user.control first, so whoever takes the first folder gets it. Keepalive does not read
+    XDG_CONFIG_HOME, so the right folder is the same with it."""
+    args, root, effects = team_setup
+    monkeypatch.setattr(setup, "sys", SimpleNamespace(platform="linux"), raising=False)
+    monkeypatch.setenv("HOME", str(root.parent))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    if xdg:
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(root.parent / xdg))
+    units = root.parent / ".config/systemd/user"
+    args.plan_only = plan_only
+    args.install_directory = str(root.parent / (xdg or ".config") / "systemd/user.control")
+    with pytest.raises(CommandFailure, match=re.escape(f"the install directory is {units}") + "$"):
+        setup.dispatch(args)
+    assert not (root / "local").exists() and not effects
+    args.install_directory = str(units)
+    setup.dispatch(args)
+    assert effects[0]["initialization"]["directory"] == str(units)
 
 
 def test_plan_only_parser_requires_native_directory_and_no_activation_id(monkeypatch):
@@ -1012,7 +1073,7 @@ def test_local_template_is_repo_free_scoped_and_operational(tmp_path, monkeypatc
         assert "do not admit or seek tasks" in fleet.bots[name].startup_prompt
     for bot in fleet.bots.values():
         assert bot.mounts == {"project": str(project)}
-        assert not bot.mcp and not bot.channels and (bot.scope is None or not bot.scope.repos)
+        assert not bot.connectors and not bot.channels and (bot.scope is None or not bot.scope.repos)
         assert not bot.remote_control and not bot.dangerously_skip_permissions
         assert "Wait" in bot.startup_prompt
         assert "Read(./mounts/project/**)" in bot.tool_permissions.allow

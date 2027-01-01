@@ -72,6 +72,8 @@ def test_native_fleet_resolution_keeps_flat_priority_and_unique_nested_owner(tmp
     (nested / "fleet.yaml").write_text("fleet:\n  name: fleetA\n")
     assert resolve("resolve_fleet_dir").stdout.strip() == str(nested)
     assert resolve("resolve_bots_dir").stdout == str(nested / "runtime/bots")
+    (nested / "runtime/bots").mkdir(parents=True)
+    assert str(nested / "runtime/bots") in resolve("host_bots_dirs").stdout.splitlines()
     second = root / "local/sys2/fleetA"
     second.mkdir(parents=True)
     (second / "fleet.yaml").write_text("fleet:\n  name: fleetA\n")

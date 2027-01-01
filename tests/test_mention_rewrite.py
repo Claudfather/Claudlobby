@@ -35,8 +35,8 @@ BOTS = {"vera", "ravi", "dara", "ari"}
 ALLOW = {"chrisrogers37"}
 
 
-def rw(text, bots=BOTS, allow=ALLOW, **kw):
-    return mr.rewrite(text, bots, allow, **kw)
+def rw(text, bots=BOTS, allow=ALLOW):
+    return mr.rewrite(text, bots, allow)
 
 
 class TestTheAccountsWeActuallyNotified:
@@ -182,44 +182,6 @@ class TestFailTowardRewriting:
         assert out.endswith("thanks `latest`")
 
 
-class TestShellSurfaceNeverGetsBackticks:
-    """A comment body sits in a double-quoted shell string, where a backtick is
-    command substitution — the naive rewrite would make the shell EXECUTE the
-    handle, turning a notification bug into arbitrary code execution."""
-
-    def test_bare_style(self):
-        assert rw("hi @vera", style="bare") == "hi vera"
-
-    def test_no_backtick_is_ever_emitted_in_bare_style(self):
-        assert "`" not in rw("@vera @Botfather @216", style="bare")
-
-
-class TestReportMode:
-    """`--report` backs the refusal message for by-reference content.
-
-    A block saying "this file has a mention" is barely better than a silent
-    rewrite. One that names line and handle lets the author fix it in the same
-    turn without re-deriving anything.
-    """
-
-    def test_reports_line_and_handle(self):
-        text = "intro\nthanks " + AT + "vera\nnothing\nand " + AT + "latest\n"
-        assert mr.report(text, BOTS, ALLOW) == [(2, "vera"), (4, "latest")]
-
-    def test_clean_text_reports_nothing(self):
-        assert mr.report("an ordinary body\nno mentions\n", BOTS, ALLOW) == []
-
-    def test_allowlisted_handle_is_not_reported(self):
-        """Otherwise a declared mention would block a post it should permit."""
-        assert mr.report("cc " + AT + "chrisrogers37", BOTS, ALLOW) == []
-
-    def test_a_mention_inside_a_fence_is_not_reported(self):
-        """Same fence rules as the rewriter — a block and a rewrite must not
-        disagree about what counts, or a file gets refused for a mention that
-        would never have notified."""
-        assert mr.report("```\n" + AT + "vera\n```\n", BOTS, ALLOW) == []
-
-
 # --- #1329: the lookbehind was an allowlist, so markdown escaped it ----------
 # A verdict comment reading `**@<bot>s line about this PR is exact**` was
 # linkified by GitHub and notified a REAL user, who replied on the PR to say we
@@ -254,7 +216,7 @@ _ESCAPED_PREFIXES = [
 @pytest.mark.parametrize("label,text", _ESCAPED_PREFIXES, ids=[p[0] for p in _ESCAPED_PREFIXES])
 def test_every_markdown_position_is_rewritten(label, text):
     """Each prefix is its own case so one member cannot hide behind another."""
-    out = mr.rewrite(text, {"vera"}, set(), style="backtick")
+    out = mr.rewrite(text, {"vera"}, set())
     assert out != text, f"{label}: mention escaped the guard in {text!r}"
     assert "@vera" not in out, f"{label}: an @-mention survived in {out!r}"
 
@@ -275,7 +237,7 @@ def test_mid_token_at_signs_are_left_alone(label, text):
     The real intent is *do not match mid-token*, which is what keeps
     `user@example.com` and curl's `body=@-` intact.
     """
-    assert mr.rewrite(text, {"vera"}, set(), style="backtick") == text
+    assert mr.rewrite(text, {"vera"}, set()) == text
 
 
 def test_underscore_and_hyphen_are_absent_from_the_denylist_on_purpose():
@@ -287,8 +249,8 @@ def test_underscore_and_hyphen_are_absent_from_the_denylist_on_purpose():
     the `@`. This pins the narrower denylist against a well-intentioned widening.
     """
     for text in ("_@vera_", "__@vera__", "-@vera"):
-        assert mr.rewrite(text, {"vera"}, set(), style="backtick") != text
-    assert mr.rewrite("my-email@vera", {"vera"}, set(), style="backtick") == "my-email@vera"
+        assert mr.rewrite(text, {"vera"}, set()) != text
+    assert mr.rewrite("my-email@vera", {"vera"}, set()) == "my-email@vera"
 
 
 def test_the_trailing_anchor_is_not_a_word_boundary():
@@ -299,7 +261,7 @@ def test_the_trailing_anchor_is_not_a_word_boundary():
     reading of the bug — leaves markdown italic and bold still escaping.
     """
     assert "\\b" not in mr._MENTION.pattern
-    assert mr.rewrite("_@vera_", {"vera"}, set(), style="backtick") != "_@vera_"
+    assert mr.rewrite("_@vera_", {"vera"}, set()) != "_@vera_"
 
 
 def test_backtick_is_decided_by_the_span_parser_not_the_lookbehind():
@@ -310,48 +272,45 @@ def test_backtick_is_decided_by_the_span_parser_not_the_lookbehind():
     decision is only correct if the closed case still holds.
     """
     unclosed = "see `@vera for detail"
-    assert mr.rewrite(unclosed, {"vera"}, set(), style="backtick") != unclosed
+    assert mr.rewrite(unclosed, {"vera"}, set()) != unclosed
 
     closed = "`@vera` is code"
-    assert mr.rewrite(closed, {"vera"}, set(), style="backtick") == closed
+    assert mr.rewrite(closed, {"vera"}, set()) == closed
 
 
-# --- --report --json-strings: a request body passed with `gh api --input` (#1537) ---
-# The same-identity protocol posts a review with `gh api … --input review.json`,
-# and that file is JSON: a body line that starts with a handle reads as the
-# escape `\n`, then the sigil, then the name, in its raw text; the escape's `n`
-# hides the sigil from _MENTION.
+# --- JSON: the text fields of a tool's input, and of a `gh api --input` document --------
+# A body line that starts with a handle reads, in the raw JSON text, as the escape
+# `\n`, then the sigil, then the name; the escape's `n` hides the sigil from
+# _MENTION. So the rule reads decoded strings, never the raw text.
 
 import json
 import subprocess
 import sys
 
-
-def _cli(tmp_path, stdin, *flags):
-    bots = tmp_path / "bots"
-    bots.write_text("\n".join(sorted(BOTS)) + "\n")
-    return subprocess.run([sys.executable, str(_SRC), "--bots", str(bots), "--report", *flags],
-                          input=stdin, capture_output=True, text=True, timeout=30)
+from tests.conftest import constructed_env
 
 
-def test_json_strings_reads_every_string_value_and_no_key():
-    doc = {"event": "COMMENT", "body": "a", "comments": [{"body": "b", "line": 3}], "n": 3}
-    assert mr.json_strings(doc) == ["COMMENT", "a", "b"]
+def test_within_rewrites_the_text_fields_at_any_depth_and_nothing_else():
+    doc = {"event": "COMMENT", "body": f"verdict\n{AT}vera please re-run\n",
+           "comments": [{"body": f"{AT}ravi here", "path": f"{AT}ravi.py", "line": 3}],
+           "owner": f"{AT}vera", "title": f"For {AT}dara"}
+    assert mr.within(doc, BOTS, ALLOW) == {
+        "event": "COMMENT", "body": "verdict\n`vera` please re-run\n",
+        "comments": [{"body": "`ravi` here", "path": f"{AT}ravi.py", "line": 3}],
+        "owner": f"{AT}vera", "title": "For `dara`"}
 
 
-def test_a_handle_at_a_body_line_start_is_caught_only_when_the_json_is_decoded(tmp_path):
-    body = json.dumps({"event": "COMMENT", "body": f"verdict\n{AT}vera please re-run\n"})
-    raw = _cli(tmp_path, body)
-    assert raw.returncode == 0 and raw.stdout == "", "the raw text hides it: the case this mode exists for"
-    decoded = _cli(tmp_path, body, "--json-strings")
-    assert decoded.returncode == 1 and decoded.stdout.split() == ["2:vera"]
+def test_within_respects_a_fence():
+    doc = {"body": f"verdict\n```\n{AT}vera inside a fence\n```\n"}
+    assert mr.within(doc, BOTS, ALLOW) == doc
 
 
-def test_json_strings_respects_a_fence_as_a_body_file_does(tmp_path):
-    body = json.dumps({"body": f"verdict\n```\n{AT}vera inside a fence\n```\n"})
-    assert _cli(tmp_path, body, "--json-strings").returncode == 0
-
-
-def test_json_strings_reads_text_that_is_not_json_as_text(tmp_path):
-    out = _cli(tmp_path, f"plain\n{AT}ravi hello\n", "--json-strings")
-    assert out.returncode == 1 and out.stdout.split() == ["2:ravi"]
+def test_as_a_program_it_rewrites_a_tool_input_read_on_stdin(tmp_path):
+    host = tmp_path / "runtime" / "_host"
+    host.mkdir(parents=True)
+    (host / "bot-handles").write_text("\n".join(sorted(BOTS)) + "\n")
+    (host / "mention-allowlist").write_text("vera\nsomeone\n")
+    given = {"owner": "o", "body": f"{AT}vera, {AT}someone and {AT}another"}
+    out = subprocess.run([sys.executable, str(_SRC)], env=constructed_env(CLAUDLOBBY_ROOT=str(tmp_path)),
+                         input=json.dumps(given), capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0 and json.loads(out.stdout) == {"owner": "o", "body": f"`vera`, {AT}someone and `another`"}

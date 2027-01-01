@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 import math
 import os
 import re
+import shlex
 import sqlite3
 from uuid import UUID, uuid4
 
@@ -29,7 +30,12 @@ def _validate(args) -> None:
         raise CommandFailure("invalid_argument", "invalid --by provenance")
 
 
-def _dispatch(args) -> CommandOutput:
+#: The words of `box_after_a_send` that let the timer end well without a receipt, as its line says them.
+_BOX = {"empty": "is empty", "emptybusy": "is empty, and a turn is running",
+        "held": "holds text", "heldbusy": "holds text, and a turn is running"}
+
+
+def _dispatch(args, *, timed: bool = False) -> CommandOutput:
     from ..activation_identity import read_current_identity_bindings
     from ..active_config import runtime_read_stamp
     from ..message_context import resolve_message_route
@@ -39,7 +45,7 @@ def _dispatch(args) -> CommandOutput:
     from ..runtime_admission import (RuntimeIdentity, mutation_admission, runtime_release_id,
                                      runtime_provenance, runtime_route_matches)
     from .message_write import _bound_release
-    from ..task_recheck import digest, recheck, select
+    from ..task_recheck import digest, lead_stopped, recheck, sweep
 
     _validate(args)
     if args.seed:
@@ -69,28 +75,33 @@ def _dispatch(args) -> CommandOutput:
             if (fleet_row is None or fleet_row[0] != bindings["fleet_uid"]
                     or manager_row is None or manager_row[0] != bindings["bots"][selected.fleet.manager]):
                 raise CommandFailure("conflict", "frozen fleet identities differ from Plane")
-            selection = select(conn, root=root, fleet_uid=bindings["fleet_uid"],
-                               now=datetime.now(timezone.utc), max_age_h=args.max_age_h,
-                               repeat_h=args.repeat_h,
-                               bot_uids=frozenset(bindings["bots"].values()))
+            selection = sweep(conn, root=root, fleet_uid=bindings["fleet_uid"],
+                              fleet=selected.fleet.name, manager=selected.fleet.manager,
+                              manager_uid=manager_row[0], now=datetime.now(timezone.utc),
+                              max_age_h=args.max_age_h, repeat_h=args.repeat_h,
+                              bot_uids=frozenset(bindings["bots"].values()))
         stamp.check(root, package=selected.paths.package,
                     message="active task selection changed during preview")
         body = (digest(selection, fleet=selected.fleet.name, manager=selected.fleet.manager,
                        max_age_h=args.max_age_h, by=args.by or "current caller")
-                if selection.rows else None)
+                if selection.rows or selection.reports else None)
+        stopped = lead_stopped(selected)
         return CommandOutput({"fleet": selected.fleet.name, "manager": selected.fleet.manager,
                               "dry_run": True, "task_ids": [t.task_id for t in selection.rows],
                               "held": selection.held, "uncertain": selection.uncertain,
                               "uncertain_request_ids": list(selection.uncertain_request_ids),
                               "waiting": selection.waiting, "overflow": selection.overflow,
                               "standing_task_ids": list(selection.standing_task_ids),
+                              "reports_without_receipt": _reports(selection),
                               "issues": [asdict(issue) for issue in selection.issues],
-                              "selection_notes": list(_selection_notes(selection, args.repeat_h)),
+                              "selection_notes": list(_selection_notes(selection, args)),
+                              "lead_stopped": stopped,
                               "digest": body, **stamp.provenance}, release_id=release_id,
-                             lines=(body or ("recheck: no task is eligible for this sweep"
-                                    if selection.held or selection.uncertain or selection.waiting
-                                    else "recheck: no task is due"),)
-                             + _selection_notes(selection, args.repeat_h) + _standing(selection))
+                             lines=_for_a_stopped_lead(stopped, selection, "a run sends nothing")
+                             + (body or ("recheck: no task is eligible for this sweep"
+                                         if selection.held or selection.uncertain or selection.waiting
+                                         else "recheck: no task is due"),)
+                             + _selection_notes(selection, args) + _standing(selection))
 
     bound_release = _bound_release(selected.paths.package, generated=origin is not None)
     with mutation_admission(root, identity=RuntimeIdentity.current(),
@@ -112,7 +123,7 @@ def _dispatch(args) -> CommandOutput:
                                  release_id=release_id)
         result = recheck(ctx, args.request_id, route=route.receipt_binding(),
                          max_age_h=args.max_age_h, repeat_h=args.repeat_h, by=args.by)
-        notification = None
+        notification, unproven = None, ""
         if result.message_id is not None:
             from ..application_tasks import _committed_notification
             notification = _committed_notification(ctx, route, selected.paths.package, result,
@@ -127,8 +138,10 @@ def _dispatch(args) -> CommandOutput:
             "waiting": None if result.replayed else result.selection.waiting,
             "overflow": None if result.replayed else result.selection.overflow,
             "standing_task_ids": list(result.selection.standing_task_ids),
+            "reports_without_receipt": None if result.replayed else _reports(result.selection),
             "issues": [asdict(issue) for issue in result.selection.issues],
-            "selection_notes": None if result.replayed else list(_selection_notes(result.selection, args.repeat_h)),
+            "selection_notes": None if result.replayed else list(_selection_notes(result.selection, args)),
+            "lead_stopped": result.lead_stopped,
             "replayed": result.replayed, "recording": "committed",
             "message_id": result.message_id, "recipient_uid": result.recipient_uid,
             "request_persisted": True,
@@ -136,37 +149,81 @@ def _dispatch(args) -> CommandOutput:
     if notification is not None:
         data.update(notification)
         if notification["notification"] != "received" or notification["request_persisted"] is not True:
-            raise CommandFailure("notification_failed",
-                                 "recheck asks committed; manager digest is unverified; inspect request and receipt",
-                                 data=data, release_id=release_id)
+            box = _box_after(route, selected.paths, selected.fleet.manager, notification) if timed else None
+            if box is None:
+                raise CommandFailure("notification_failed",
+                                     "recheck asks committed; manager digest is unverified; "
+                                     f"inspect request {args.request_id} and message {result.message_id}",
+                                     data=data, release_id=release_id)
+            unproven = (f"; it was submitted and has no receipt yet, the manager's input box {box};"
+                        f" request {args.request_id}, message {result.message_id}")
     if result.replayed:
         lines = (f"recheck: original receipt names {len(result.task_ids)} task(s);"
                  " no new selection or delivery was attempted",)
-    elif result.task_ids:
-        lines = (f"recheck: {len(result.task_ids)} task(s) named in one manager digest",)
-        lines += _selection_notes(result.selection, args.repeat_h)
+    elif result.message_id is not None:
+        named = [f"{count} {what}" for count, what in (
+            (len(result.task_ids), "task(s)"),
+            (len(result.selection.reports), "report(s) without a receipt")) if count]
+        lines = (f"recheck: {' and '.join(named)} named in one manager digest{unproven}",)
+        lines += _selection_notes(result.selection, args)
     else:
-        lines = ("recheck: no task is eligible for this sweep"
-                 if result.selection.held or result.selection.uncertain or result.selection.waiting
-                 else "recheck: no task is due",)
-        lines += _selection_notes(result.selection, args.repeat_h)
+        lines = _for_a_stopped_lead(result.lead_stopped, result.selection, "nothing was sent") or (
+            "recheck: no task is eligible for this sweep"
+            if result.selection.held or result.selection.uncertain or result.selection.waiting
+            else "recheck: no task is due",)
+        lines += _selection_notes(result.selection, args)
     return CommandOutput(data, release_id=release_id, lines=lines + _standing(result.selection))
 
 
-def _selection_notes(selection, repeat_h: float) -> tuple[str, ...]:
+def _for_a_stopped_lead(stopped: dict | None, selection, sent: str) -> tuple[str, ...]:
+    """The line for a lead that was stopped on purpose: since when, by whom, and how much waits for its start."""
+    due = [f"{count} {what}" for count, what in (
+        (len(selection.rows) + selection.overflow, "task(s)"),
+        (len(selection.reports), "report(s) without a receipt")) if count]
+    if stopped is None or not due:
+        return ()
+    return (f"recheck: the lead is stopped since {stopped['since']} by {stopped['by']}, so {sent};"
+            f" {' and '.join(due)} are due and are named once it runs again",)
+
+
+def _box_after(route, paths, manager: str, notification: dict) -> str | None:
+    """What the manager's input box shows after a digest that has no receipt yet, where the timer may end well.
+
+    Only a submitted one counts: its asks come up again by themselves, while those of an uncertain send wait for its
+    receipt, and the failed run is what tells somebody. One that arrived altered has its answer. None also where the
+    look cannot name the box, or where nothing would page a held one."""
+    from ..message_transport import box_after_a_send
+
+    if (notification["notification"] != "submitted" or notification["transport"] != "submitted"
+            or notification["request_persisted"] is not True):
+        return None
+    return _BOX.get(box_after_a_send(paths.package, route.peer_destination, paths.bot_runtime(manager)))
+
+
+def _reports(selection) -> dict:
+    return {"count": len(selection.reports), "message_ids": list(selection.reports), "held": selection.reports_held}
+
+
+def _selection_notes(selection, args) -> tuple[str, ...]:
     """Explain the canonical selector's exclusions without making a new selection."""
     notes = []
     if selection.held:
-        notes.append(f"recheck: {selection.held} task(s) held by the {repeat_h:g}h repeat window;"
+        notes.append(f"recheck: {selection.held} task(s) held by the {args.repeat_h:g}h repeat window;"
                      " wait for that window to pass before another recheck")
+    if selection.reports_held:
+        notes.append(f"recheck: {selection.reports_held} report(s) without a receipt were named by a digest that has"
+                     f" none either; they are named again once its {args.repeat_h:g}h repeat window has passed")
     if selection.uncertain:
         ids = ", ".join(selection.uncertain_request_ids)
         notes.append(f"recheck: {selection.uncertain} task(s) held for uncertain prior delivery;"
                      f" inspect the original receipt with claudlobby request show REQUEST_ID: {ids};"
                      " no replacement digest was sent for them")
     if selection.waiting:
+        scope = [part for name in ("root", "fleet") if (given := getattr(args, name)) is not None
+                 for part in (f"--{name}", str(given))]
+        cli = shlex.join(["claudlobby", *scope])
         notes.append(f"recheck: {selection.waiting} escalated task(s) waiting on a human;"
-                     " inspect claudlobby task list and task show TASK_ID for the question")
+                     f" inspect {cli} fleet inbox, then {cli} task question show EVENT_ID")
     return tuple(notes)
 
 
@@ -178,7 +235,7 @@ def _standing(selection) -> tuple[str, ...]:
             f" not re-checked: {', '.join(ids[:5])}{' …' if len(ids) > 5 else ''}",)
 
 
-def dispatch(args) -> CommandOutput:
+def dispatch(args, *, timed: bool = False) -> CommandOutput:
     from ..active_config import ActivationError as ActiveConfigError
     from ..activation_state import ActivationError
     from ..config_plan import PlanError
@@ -196,7 +253,7 @@ def dispatch(args) -> CommandOutput:
     from ..task_state import TaskStateError
 
     try:
-        return _dispatch(args)
+        return _dispatch(args, timed=timed)
     except CommandFailure:
         raise
     except RecheckUnresolved as exc:
@@ -226,7 +283,8 @@ def dispatch(args) -> CommandOutput:
 
 
 def tick(args) -> int:
-    """Generated timer adapter: one fresh request, the same public owner."""
+    """Generated timer adapter: one fresh request, the same public owner. A digest that was submitted and has no
+    receipt yet ends the run well where a look can name the manager's input box; by hand it is a failure."""
     if os.environ.get("TASK_RECHECK_ENABLED") == "0":
         print("task-recheck: OFF here (TASK_RECHECK_ENABLED=0); no re-check will be sent")
         return 0
@@ -237,5 +295,5 @@ def tick(args) -> int:
     args.dry_run = False
     args.by = None
     args.public_command = "task.recheck"
-    return execute("task.recheck", lambda: dispatch(args), json_output=False,
+    return execute("task.recheck", lambda: dispatch(args, timed=True), json_output=False,
                    request_id=args.request_id)

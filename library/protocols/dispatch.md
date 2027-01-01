@@ -5,15 +5,16 @@ title: Dispatch Protocol
 # Dispatch Protocol
 
 Fleet work is admitted before it is assigned, and assignment is recorded before
-delivery. The fleet-ops guide supplied in your instructions (also the
-`/fleet-ops` skill) owns the full command contract, grants, request
+delivery. The `/fleet-ops` skill (the guide supplied in your instructions, and
+its command reference) owns the full command contract, grants, request
 reconciliation, and worker reporting: the admit, assign and deliver commands,
 the canonical IDs each step returns, request UUIDs, what to do after an
 uncertain outcome, the message door, the reads of current state,
 `task escalate`, the `bot start` command and which of its result fields to
-read, and `fleet reconcile`. For `task withdraw` and `task reassign` it names
-their `--help`. The readiness gate on a `bot start` result, below, is this
-protocol's own. This protocol adds only what a manager checks around them.
+read, and `fleet reconcile`. For `task withdraw` and `task reassign` the
+reference names their `--help`. The readiness gate on a `bot start` result,
+below, is this protocol's own. This protocol adds only what a manager checks
+around them.
 
 ## Manager task flow
 

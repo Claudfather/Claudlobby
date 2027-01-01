@@ -26,10 +26,14 @@ from __future__ import annotations
 import argparse
 import os
 import json
+import re
 import sqlite3
 import sys
 import time
 from datetime import datetime
+
+# stdlib mirror of plane.ids.ID_PATTERNS["session"].
+SESSION_UID = re.compile(r"^sess_[0-9a-f]{32}$")
 
 # The package twin of this read went with the importer (F18 R3); the dispatch
 # door's supersession closure and the report door's link ride this stdlib read
@@ -138,7 +142,7 @@ def _all_open(a) -> int:
 
 def _by_assignment(a) -> int:
     """`--by-assignment <asg_id> [--any-state]`: `<work_item_id>
-    <assignment_id> <dispatch_msg_id|-> <assignee|-> <fleet|-> <source_ref|->`
+    <assignment_id> <dispatch_msg_id|-> <assignee|-> <fleet|-> <source_ref|-> <session_uid|->`
     for the one assignment, or nothing. OPEN only unless `--any-state`.
 
     The acts' asg-first door (#1492): the re-check digest hands a manager
@@ -154,7 +158,42 @@ def _by_assignment(a) -> int:
         if row is not None:
             print(f"{row['work_item_id']} {row['assignment_id']}"
                   f" {row['dispatch_msg_id'] or '-'} {row['assignee'] or '-'}"
-                  f" {row['fleet'] or '-'} {row['source_ref'] or '-'}")
+                  f" {row['fleet'] or '-'} {row['source_ref'] or '-'} {row['session_uid'] or '-'}")
+        return 0
+    return _with_plane(a.root, fn)
+
+
+def _recipient_field(alias: str | None) -> str:
+    """Keep a free-form alias in one field, distinct from a missing recipient."""
+    from urllib.parse import quote
+
+    if alias is None:
+        return "-"
+    if alias == "-":
+        return "%2D"
+    return quote(alias, safe=":/@") or '""'
+
+
+def _by_session(a) -> int:
+    """One snapshot in ledger order. Each line is either
+    task <wi> <asg|-> <event> <at> or message <msg> <recipient|-> <at>.
+    No matches give a stderr note and rc 0. An unavailable Plane gives rc 3.
+    """
+    def fn(pr, conn):
+        rows = conn.execute(
+            "SELECT ingest_seq, 'task', work_item_id, assignment_id, event, occurred_at"
+            " FROM events WHERE kind='task' AND session_uid=?"
+            " UNION ALL"
+            " SELECT ingest_seq, 'message', msg_id, recipient_alias, NULL, occurred_at"
+            " FROM communications WHERE sender_session_uid=? ORDER BY ingest_seq",
+            (a.session, a.session)).fetchall()
+        for _, family, item, link, event, at in rows:
+            if family == "task":
+                print(f"task {item} {link or '-'} {event} {at}")
+            else:
+                print(f"message {item} {_recipient_field(link)} {at}")
+        if not rows:
+            print("plane-lookup: no task events or communications for this session", file=sys.stderr)
         return 0
     return _with_plane(a.root, fn)
 
@@ -176,63 +215,26 @@ def _checkin_id(a) -> int:
     return _with_plane(a.root, fn)
 
 
-# The recipient a report was addressed to.
-_RECIPIENT_SQL = "SELECT recipient_alias FROM communications WHERE msg_id = ?"
-
-
 def _checkin_early(a) -> int:
     """`--checkin-early --fleet F --bot B`: the msg id, one per line and oldest
     first, of each report that brings manager B's check-in beat before its
-    minimum gap (#2842). A worker's report reaches its manager by one send,
-    made right after the report is recorded, and nothing sends it again when
-    that send is refused. A check-in that ran before the report cannot have
-    shown it. So a report counts when all of these hold:
-
-    - B has not acknowledged it: it is past B's newest `reports_acked` and is
-      terminal or has no known status (`unacked_rows`, the rule the brief's
-      list and the overview card share; a progress note never counts).
-    - It was addressed to B.
-    - It occurred after B's newest `checkin_triggered`. The beat stamps that
-      row once it has sent `/checkin`, and the check-in then reads B's
-      unacknowledged reports, so it has shown every report from before the
-      stamp: a report brings the beat early at most once.
-    - Its notice has no receipt on the plane (`DELIVERY_SQL`, the stdlib twin
-      of the delivery read the message doors use), and B has recorded a
-      receipt before (`RECEIPT_HISTORY_SQL`). When B never has, a missing
-      receipt proves nothing: a note on stderr, and no report counts.
+    minimum gap (#2842). Which reports those are is one rule, shared with the
+    digest of `task recheck`: `reports_without_receipt` in plane-readers.py.
+    The trigger the early beat records is newer than the report, so a report
+    brings the beat early at most once. When B has never recorded a receipt, a
+    missing one proves nothing: a note on stderr, and no report counts.
 
     This reads committed rows only: a receipt still queued for ingest is the
     caller's to rule out, before this read. Empty = none (rc 0); unreachable =
     rc 3, and a fleet the plane never saw is unreachable, as for `--events`."""
     def fn(pr, conn):
-        newest = pr.fleet_events(conn, a.fleet, bot=a.bot, event_type="checkin_triggered",
-                                 descending=True, limit=1)
-        entry = pr.bot_entry(conn, a.fleet, a.bot)
-        if entry is None:
-            return 0      # no identity for B, so nothing was addressed to it
-        ack = pr.newest_ack(conn, entry["uids"])
-        acked = ack["seq"] if ack else None
-        rows = pr.report_rows(conn, a.fleet, since=newest[0]["_occurred_at"] if newest else None,
-                              since_seq=acked)
-        want = f"bot:{a.fleet}/{a.bot}".lower()
-        mine = []
-        for row in pr.unacked_rows(rows, acked):
-            msg = row["plane_msg_id"]
-            to = conn.execute(_RECIPIENT_SQL, (msg,)).fetchone() if msg else None
-            if to and (to[0] or "").lower() == want:
-                mine.append(msg)
-        if not mine:
-            return 0
-        marks = ",".join("?" * len(mine))
-        received = {r[0]: r[4] for r in conn.execute(pr.DELIVERY_SQL.format(ph=marks), mine)}
-        missing = [m for m in mine if received.get(m) is None]
-        shown = [m for m in missing if conn.execute(pr.RECEIPT_HISTORY_SQL, (m,)).fetchone()[0]]
-        if len(shown) < len(missing):
+        shown, unproven = pr.reports_without_receipt(conn, a.fleet, a.bot)
+        if unproven:
             print(f"plane-lookup: no receipt has ever been recorded for {a.bot!r}, so a missing"
-                  f" receipt proves nothing: {len(missing) - len(shown)} report(s) do not bring"
+                  f" receipt proves nothing: {unproven} report(s) do not bring"
                   " the check-in early", file=sys.stderr)
-        for m in shown:
-            print(m)
+        for msg, _at in shown:
+            print(msg)
         return 0
     return _with_plane(a.root, fn)
 
@@ -258,6 +260,10 @@ _QUIET_CHANGES = (
      " AND ingest_seq > :mark AND fleet_uid = :fleet_uid"),
     ("alerts", "SELECT COUNT(*) FROM events WHERE kind = 'system' AND ingest_seq > :mark"
      " AND fleet_uid = :fleet_uid AND severity = 'critical'"),
+    # `fleet resume` ended a pause (#2065): the beat it held fires, also when
+    # nothing else moved.
+    ("resumed", "SELECT COUNT(*) FROM events WHERE kind = 'system' AND ingest_seq > :mark"
+     " AND fleet_uid = :fleet_uid AND event = 'fleet_resumed'"),
     # A message sent in, to or from the fleet by anyone but this manager: a
     # report, a request, a question, an answer, a person's message. The two
     # arms are counted apart so each seeks its own index.
@@ -296,16 +302,17 @@ def _checkin_quiet(a) -> int:
       so the check-in it started never finished), or the first kind of row
       found since the beat, detail its count: `tasks` (work items),
       `assignments`, `task_events`, `workstream_events`, `alerts` (a
-      critical system event) or `messages` (a communication in, to or from
-      the fleet that B did not send).
+      critical system event), `resumed` (a `fleet_resumed` event: a pause of
+      the fleet ended) or `messages` (a communication in, to or from the fleet
+      that B did not send).
 
     The watermark is the ledger, not the trigger's own row: the check-in reads
     only after the beat sent `/checkin`, so a row ingested after that send is
     one it may not have shown. A trigger that reached the Plane late (staged
     through an outage) walks the ledger back to its stamp, so rows ingested
     between the send and the late trigger still count. Heartbeats, metric
-    samples, delivery transmissions, non-critical system events (the beat's
-    own rows among them) and B's own messages never count. rc 0 either way,
+    samples, delivery transmissions, other non-critical system events (the
+    beat's own rows among them) and B's own messages never count. rc 0 either way,
     3 unreachable, 2 usage: the caller skips only on `unchanged` and fires on
     anything else, its read failing included."""
     def say(*fields) -> int:
@@ -349,22 +356,24 @@ def _checkin_quiet(a) -> int:
 
 def _escalated(a) -> int:
     """`--escalated --fleet F`: `<event_id> <task_id> <by> <occurred_at>
-    <question>` per OPEN escalation, oldest first, TAB-separated so a question
-    containing spaces survives the read; newlines are stripped for the same
-    reason. Empty = nothing escalated (rc 0); unreachable = rc 3."""
+    <waits> <question>` per OPEN escalation, oldest first, TAB-separated so a
+    question containing spaces survives the read; newlines are stripped for the
+    same reason. `waits` is 0 once a person answered the question or it was taken
+    back, else 1; it stands before the question, which can be empty. Empty =
+    nothing escalated (rc 0); unreachable = rc 3."""
     def fn(pr, conn):
-        for row in pr.escalated_rows(conn, a.fleet):
+        for row in pr.escalated_rows(conn, a.fleet, root=a.root):
             question = " ".join((row["question"] or "").split())
             by = " ".join((row["by"] or "-").split()) or "-"
-            print("\t".join((row["event_id"], row["task_id"], by,
-                             row["occurred_at"], question)))
+            print("\t".join((row["event_id"], row["task_id"], by, row["occurred_at"],
+                             "1" if row["waits"] else "0", question)))
         return 0
     return _with_plane(a.root, fn)
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(add_help=True)
-    ap.add_argument("--root", required=True)
+    ap.add_argument("--root", required=True, action="append")
     ap.add_argument("--task-id", default=None)
     ap.add_argument("--assignee", default=None,
                     help="bot:<fleet>/<name>; name part compared case-insensitively")
@@ -378,9 +387,14 @@ def main(argv=None) -> int:
                     " event and pages the operator once per escalation event")
     ap.add_argument("--open-idless", action="store_true",
                     help="list the bot's OPEN id-less assignments (needs --fleet and --bot)")
+    ap.add_argument("--session", action="append",
+                    help="host-wide lookup for exactly one root and one session UID, in ledger order. One line per"
+                    " task <wi> <asg|-> <event> <at> or message <msg> <recipient|-> <at>."
+                    ' Recipient aliases are percent-encoded, with "" for an empty alias.'
+                    " Empty result gives a stderr note and exit 0. Unavailable Plane exits 3.")
     ap.add_argument("--by-assignment", default=None,
                     help="resolve ONE assignment by its asg id to '<wi> <asg> <msg|-> <assignee|->"
-                    " <fleet|-> <source_ref|->' (the acts' asg-first door #1492); OPEN only unless"
+                    " <fleet|-> <source_ref|-> <session_uid|->' (the acts' asg-first door #1492); OPEN only unless"
                     " --any-state")
     ap.add_argument("--any-state", action="store_true",
                     help="--by-assignment: match a CLOSED assignment too (the refusal reads this to"
@@ -400,7 +414,7 @@ def main(argv=None) -> int:
     ap.add_argument("--workstreams", action="store_true",
                     help="print the fleet's workstream registry JSON from the plane (needs --fleet;"
                     " --lease-days for a never-renewed lease) — cutover A2, the door's read side")
-    ap.add_argument("--lease-days", type=int, default=14)
+    ap.add_argument("--lease-days", type=int)
     ap.add_argument("--or-empty", action="store_true",
                     help="--workstreams: a fleet the plane holds no identity for renders the EMPTY"
                          " registry instead of refusing (the writer's first open of a fresh fleet)")
@@ -418,11 +432,26 @@ def main(argv=None) -> int:
     ap.add_argument("--fleet", default=None)
     ap.add_argument("--bot", default=None)
     a = ap.parse_args(argv)
+    if a.session is not None:
+        if len(a.session) != 1 or len(a.root) != 1:
+            ap.error("session lookup requires exactly one --root and one --session")
+        a.session = a.session[0]
+        if not SESSION_UID.fullmatch(a.session):
+            ap.error("--session expects a session UID (sess_ and 32 lowercase hex digits). "
+                     "Use claudlobby.plane.ids.derive_session_uid(native_id, agent_cli).")
+        if any(value != ap.get_default(name) for name, value in vars(a).items()
+               if name not in {"root", "session"}):
+            ap.error("--session takes only --root and a session UID")
+    a.root = a.root[-1]  # Other modes retain argparse's last-value behavior.
     if not a.root:
         # An empty root is CLAUDLOBBY_ROOT unset in the caller: unreachable, not empty.
         print("plane-lookup: --root is empty (CLAUDLOBBY_ROOT unset?) — unreachable",
               file=sys.stderr)
         return 3
+    if a.session is not None:
+        return _by_session(a)
+    if a.lease_days is None:
+        a.lease_days = 14
     if a.checkin_id:
         return _checkin_id(a)
     if a.checkin_early:

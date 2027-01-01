@@ -205,4 +205,4 @@ def test_the_guard_test_can_fail(tmp_path: Path) -> None:
     fleet, paths = _build(tmp_path, bots=TWO_BOTS_ONE_ATTACHES)
     scaffold_env_files(fleet, paths)
     body = (paths.bot_runtime("alpha") / ".env").read_text()
-    assert "\nexport NOTION_KEY=\n" in body, body
+    assert "\nexport NOTION_KEY=''\n" in body, body

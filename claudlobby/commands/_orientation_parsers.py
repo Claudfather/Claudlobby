@@ -1,9 +1,13 @@
 """Dependency-light registration for read-only context and equipment views."""
 
+from argparse import SUPPRESS
 from importlib import import_module
 
 from . import lazy
 from ..command_result import execute
+
+
+_STOP_NOW = "Stop at once, even in the middle of a step"
 
 
 def _dispatch(args):
@@ -57,6 +61,18 @@ def _bot_runtime_dispatch(args):
 def _fleet_notify_dispatch(args):
     return execute(args.public_command,
                    lambda: import_module(".fleet_notify", __package__).dispatch(args),
+                   json_output=args.json)
+
+
+def _fleet_pause_dispatch(args):
+    return execute(args.public_command,
+                   lambda: import_module(".fleet_pause", __package__).dispatch(args),
+                   json_output=args.json)
+
+
+def _leave_alone_dispatch(args):
+    return execute(args.public_command,
+                   lambda: import_module(".leave_alone", __package__).dispatch(args),
                    json_output=args.json)
 
 
@@ -119,12 +135,46 @@ def register_orientation_subparsers(sub, *, list_only=None):
             notify.add_argument("--message", required=True, metavar="TEXT")
             notify.add_argument("--json", action="store_true")
             notify.set_defaults(func=_fleet_notify_dispatch, public_command="fleet.notify")
+            pause = children.add_parser(
+                "pause", help="Hold this fleet's check-in beat until `fleet resume`; no bot is stopped",
+                description="Pause this fleet: the check-in beat starts no new work until `fleet resume`, "
+                            "also after a restart or an update. No bot is stopped: running work goes on, "
+                            "and alerts, the overdue digest and messages still come. Only a worker's "
+                            "report that could not be typed into the manager's box waits in `brief` until "
+                            "then. Other timers keep running: the health check, scheduled briefings, and "
+                            "the audit sweep where it is on.")
+            pause.add_argument("--reason", required=True, metavar="TEXT", help="Why, in one line")
+            pause.add_argument("--json", action="store_true", help="One schema-1 result object")
+            pause.set_defaults(func=_fleet_pause_dispatch, public_command="fleet.pause")
+            resume = children.add_parser("resume", help="End this fleet's pause",
+                                         description="End this fleet's pause: the check-in beat starts "
+                                                     "work again. The fleet's manager can end its own "
+                                                     "pause, but not one that a person set.")
+            resume.add_argument("--json", action="store_true", help="One schema-1 result object")
+            resume.set_defaults(func=_fleet_pause_dispatch, public_command="fleet.resume")
             logs = children.add_parser("logs", help="Read bounded selected-fleet bot log tails")
             logs.add_argument("--lines", type=int, default=20, metavar="N",
                               help="Lines per file (1–200; default 20)")
             logs.add_argument("--json", action="store_true", help="One schema-1 result object")
             logs.set_defaults(func=_runtime_read_dispatch, public_command="fleet.logs")
-            utilization = children.add_parser("utilization", help="Read observed fleet busy/idle time with coverage")
+            utilization = children.add_parser(
+                "utilization", help="Read who got this fleet's work and how busy each bot was",
+                description="Who got this fleet's work, and how busy each bot was: the last 7 days here, "
+                            "the last 24 hours too with --json. GOT counts every time somebody else gave "
+                            "the bot a task; handed on to the bot that already has it, a task counts once. "
+                            "NO OPEN WORK is the time the bot had no open task. FINISHED goes to the last "
+                            "bot that had the task before the manager closed it: when an engineer's task "
+                            "goes on to a reviewer and the manager then closes it, the reviewer finished it "
+                            "and the engineer passed it on. Both go by when the bot's part ended, so work "
+                            "from before the 7 days is in them too and they need not add up to GOT. A task "
+                            "given back, failed or taken back (cancelled, expired, or taken over and not "
+                            "finished) is in --json. OPEN is what the bot has now. MEDIAN runs from the "
+                            "assignment to its end, with the wait before the bot accepted it. It is not "
+                            "working time: a bot can have several tasks at once. BUSY OF SEEN is the busy "
+                            "share of the hours in which the bot was observed; work that came without a "
+                            "task shows only there. The manager hands the work out, so the line about who "
+                            "got nothing leaves the manager out. What the record can't answer reads "
+                            "unknown, never 0.")
             utilization.add_argument("--json", action="store_true", help="One schema-1 result object")
             utilization.set_defaults(func=_status_dispatch, public_command="fleet.utilization")
             status = children.add_parser("status", help="Read fleet session, native and recorded status")
@@ -149,8 +199,9 @@ def register_orientation_subparsers(sub, *, list_only=None):
                      " and the cursor; record nothing and leave the cursor as it is")
             record.set_defaults(func=_compactions_dispatch,
                                 public_command="fleet.compactions.record")
-            from ._setup_parsers import register_fleet_setup
+            from ._setup_parsers import register_fleet_add, register_fleet_setup
             register_fleet_setup(children)
+            register_fleet_add(children)
             move = children.add_parser("move", help="Move an unselected cold fleet into a system container")
             move.add_argument("--system", required=True, metavar="SYSTEM",
                               help="Destination local/SYSTEM/FLEET container")
@@ -162,9 +213,17 @@ def register_orientation_subparsers(sub, *, list_only=None):
                 if action in {"start", "stop", "restart"}:
                     route.add_argument("--workers", action="store_true",
                                        help="Operate workers serially, leaving the manager running")
+                if action == "stop":
+                    how = route.add_mutually_exclusive_group()
+                    how.add_argument("--now", action="store_true",
+                                     help=_STOP_NOW + "; without it each bot finishes its step first, the lead last")
+                    how.add_argument("--cancel", action="store_true",
+                                     help="Take back every stop in the team that is still waiting; starts nothing")
                 route.set_defaults(func=_fleet_runtime_dispatch, public_command=f"fleet.{action}")
             from ._message_write_parsers import register_report_write_subparsers
             register_report_write_subparsers(children)
+            from ._task_read_parsers import register_recap_parser
+            register_recap_parser(children)
             inbox = children.add_parser("inbox", help="Read fleet work and a viewer's report attention")
             inbox.add_argument("--json", action="store_true", help="One schema-1 result object")
             inbox.add_argument("--bot", metavar="VIEWER", help="Read as this declared viewer; never changes caller identity")
@@ -173,7 +232,9 @@ def register_orientation_subparsers(sub, *, list_only=None):
             inbox.add_argument("--cursor", metavar="TOKEN", help="Continue the same viewer's work/report pages")
             inbox.set_defaults(func=_inbox_dispatch, public_command="fleet.inbox")
         if domain == "project":
-            from ._project_parsers import register_project_merge
+            from ._project_parsers import register_project_exchange, register_project_look, register_project_merge
+            register_project_exchange(children)
+            register_project_look(children)
             register_project_merge(children)
         if domain in ("bot", "fleet"):
             usage = children.add_parser("usage", help="Read bounded Claude transcript token counts")
@@ -194,6 +255,8 @@ def register_orientation_subparsers(sub, *, list_only=None):
         if domain == "bot":
             from ._bot_create_parsers import register_bot_create
             register_bot_create(children, _bot_create_dispatch)
+            from ._setup_parsers import register_bot_add
+            register_bot_add(children)
             remove = children.add_parser("remove", help="Unavailable until common Git roster removal is supported")
             remove.add_argument("bot_id", metavar="BOT", help="Exact retired bot ID")
             remove.add_argument("--purge", action="store_true", help="Reserved; no retained directory is currently deleted")
@@ -223,6 +286,16 @@ def register_orientation_subparsers(sub, *, list_only=None):
             move.add_argument("--force", action="store_true", help="Reserved; active sessions cannot be moved")
             move.add_argument("--json", action="store_true")
             move.set_defaults(func=_move_dispatch, public_command="bot.move")
+            alone = children.add_parser("leave-alone", help="Ask that nothing restarts or stops a bot for some hours, "
+                                                            "so that somebody can look at it")
+            alone.add_argument("bot_id", metavar="BOT", help="Exact local bot ID")
+            alone.add_argument("--reason", metavar="TEXT",
+                               help="Why, in one line; whoever tries to restart the bot reads it")
+            alone.add_argument("--for", dest="time", metavar="DURATION",
+                               help="How long: 30m, 4h or 3d; 4h when not given, 72h at most")
+            alone.add_argument("--end", action="store_true", help="Take the note away now")
+            alone.add_argument("--json", action="store_true", help="One schema-1 result object")
+            alone.set_defaults(func=_leave_alone_dispatch, public_command="bot.leave-alone")
             automation = children.add_parser("automation", help="Read or control one bot's runner state")
             actions = automation.add_subparsers(dest="automation_action", required=True)
             for action in ("status", "pause", "resume", "record"):
@@ -247,7 +320,10 @@ def register_orientation_subparsers(sub, *, list_only=None):
                                else _dispatch, public_command=f"{domain}.{verb}")
             if domain == "bot":
                 route.add_argument("bot_id", metavar="BOT", help="Exact local bot ID")
-                if verb == "restart":
+                if verb == "show":
+                    route.add_argument("--parts", action="store_true",
+                                       help="List every part of the composed CLAUDE.md by size")
+                elif verb == "restart":
                     route.add_argument("--ceiling", type=int, metavar="SECONDS",
                                        help="Override the per-bot bridge readiness ceiling")
                     route.add_argument("--fresh", action="store_true",
@@ -264,6 +340,13 @@ def register_orientation_subparsers(sub, *, list_only=None):
                 elif verb == "stop":
                     route.add_argument("--reason", metavar="TEXT",
                                        help="Why it is stopped, recorded with the stop (#2243)")
+                    how = route.add_mutually_exclusive_group()
+                    how.add_argument("--now", action="store_true",
+                                     help=_STOP_NOW + "; without it the bot finishes its step first")
+                    how.add_argument("--cancel", action="store_true",
+                                     help="Take back a stop that is still waiting for the step to end")
+                    # The every-minute job's (keepalive-all.sh): carry out the stop on record.
+                    how.add_argument("--carry-out", action="store_true", help=SUPPRESS)
                 elif verb == "handoff":
                     route.add_argument("--check", action="store_true",
                                        help="Send nothing; read whether the last requested handoff "
@@ -272,8 +355,14 @@ def register_orientation_subparsers(sub, *, list_only=None):
                     route.add_argument("--request-id", metavar="UUID",
                                        help="On your own ID: this request's UUID. A bot's compact "
                                             "on itself records a request and types nothing (#1053)")
-                    route.add_argument("--cancel", action="store_true",
-                                       help="On your own ID: withdraw your pending compaction request")
+                    how = route.add_mutually_exclusive_group()
+                    how.add_argument("--carry-on", action="store_true",
+                                     help="On your own ID: once the compaction is done, one line tells you to "
+                                          "carry on with your open work. Without it you stay idle until "
+                                          "somebody writes to you. A pending request, such as your "
+                                          "close's, gets the line too (#3779)")
+                    how.add_argument("--cancel", action="store_true",
+                                     help="On your own ID: withdraw your pending compaction request")
             elif domain == "project" and verb == "show":
                 route.add_argument("project_id", metavar="PROJECT", help="Exact project key")
             elif domain == "context":

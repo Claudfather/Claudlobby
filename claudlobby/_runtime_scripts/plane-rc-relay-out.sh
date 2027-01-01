@@ -171,7 +171,7 @@ print(json.dumps({"events": [
 PYEOF
 
 MSG_ID="$(plane_mint_id msg)" || exit 0
-BATCH="$(printf '%s' "$PAYLOAD" | python3 -S -E -c "$PYPROG" "$FLEET_NAME" "$BOT_ID" "$MARKER_DIR" "$MSG_ID")"
+BATCH="$(printf '%s' "$PAYLOAD" | python3 -I -S -c "$PYPROG" "$FLEET_NAME" "$BOT_ID" "$MARKER_DIR" "$MSG_ID")"
 [ -n "$BATCH" ] || exit 0
 printf '%s' "$BATCH" | plane_emit_events rc-relay-hook >&2 || true
 exit 0

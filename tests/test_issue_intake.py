@@ -22,14 +22,19 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
+from claudlobby.composer import compose_bot_conf
+from claudlobby.config import load_fleet
 from claudlobby.loader import parse_frontmatter
+from tests.conftest import make_paths
 
 REPO = Path(__file__).resolve().parents[1]
 NATIVE = REPO / "claudlobby" / "_runtime_scripts"
 INTAKE = NATIVE / "issue-intake.py"
 FAKE_GH = REPO / "tests" / "fixtures" / "fake-gh-issues.py"
 SLUG = "example-org/example-repo"
+READ_CAP = 200  # the most issues one list reads, unless --limit asks for more
 
 ROLES = {
     "repo-owner": "admin",
@@ -258,6 +263,41 @@ def test_a_listed_bot_author_is_kept_in_any_spelling(tmp_path, allowed):
     assert numbers(proc) == ([9] if allowed else [])
 
 
+_APP = {"slug": "fleet-bot"}
+_LISTED = "ISSUE_INTAKE_TRUSTED_AUTHORS"
+
+
+@pytest.mark.parametrize("defaults,bot,level,kept", [
+    pytest.param(_APP, {}, "", [9], id="the App alone"),
+    pytest.param(None, {"github_app": _APP, "connectors": [{"github": {"login": "computer"}}]}, "", [9],
+                 id="a bot with an App of its own and another login"),
+    pytest.param(_APP, {}, "someone-else, app/other-app", [9, 10], id="a list in the team's .env"),
+    pytest.param(_APP, {"env": {_LISTED: "other-app[bot]"}}, "outside-user", [9, 10],
+                 id="a list of the bot's own, in place of the team's"),
+    pytest.param(_APP, {"github_app": {"enabled": False}}, "", [], id="off for this bot"),
+    pytest.param({"orgs": ["example-org"]}, {}, "", [], id="an App without its name"),
+    pytest.param(None, {}, "someone-else, app/other-app", [10], id="no App"),
+])
+def test_an_issue_that_the_teams_own_app_filed_counts(tmp_path, defaults, bot, level, kept):
+    """As in a session: the team's .env first, then the bot's composed settings, then the intake. Another App's issue counts
+    only when a person listed it, and the team's App counts beside whichever list that is."""
+    (tmp_path / "fleet.yaml").write_text(yaml.safe_dump({"fleet": {
+        "name": "crew", "manager": "writer", "service_prefix": "com.example.crew", "defaults": {"github_app": defaults},
+        "bots": {"writer": {"expertise": ["x"], **bot}}}}))
+    fleet = load_fleet(tmp_path / "fleet.yaml")[0]
+    (tmp_path / ".env").write_text(f'{_LISTED}="{level}"\n' if level else "")
+    (tmp_path / "bot.conf").write_text(compose_bot_conf(fleet.bots["writer"], fleet, make_paths(tmp_path)))
+    proc, _ = run(
+        tmp_path,
+        shell=f'set -a; . "{tmp_path}/.env"; . "{tmp_path}/bot.conf"; set +a; '
+              f'exec "{sys.executable}" "{INTAKE}" list --repo {SLUG} --json number',
+        issues=[issue(9, "fleet-bot[bot]", bot=True), issue(10, "other-app[bot]", bot=True), issue(11, "outside-user")],
+        roles={**ROLES, "other-app[bot]": "none"},
+        env={"BOT_DIR": str(tmp_path)},
+    )
+    assert sorted(numbers(proc)) == kept
+
+
 # --- the trust label -----------------------------------------------------------------
 
 
@@ -268,6 +308,7 @@ def test_a_listed_bot_author_is_kept_in_any_spelling(tmp_path, allowed):
         ("repo-owner", True),
         ("outside-user", False),
         ("fleet-bot[bot]", False),
+        ("team-app[bot]", True),
     ],
 )
 def test_the_trust_label_counts_only_from_someone_who_can_triage(
@@ -278,6 +319,7 @@ def test_the_trust_label_counts_only_from_someone_who_can_triage(
         ["list", "--repo", SLUG, "--json", "number", "--trust-label", "fleet-ok"],
         issues=[issue(10, "outside-user", labels=["fleet-ok"])],
         events={"10": [labeled(applier, "2026-02-01T00:00:00Z")]},
+        env={"ISSUE_INTAKE_TEAM_APP": "team-app[bot]"},
     )
     assert numbers(proc) == ([10] if kept else [])
 
@@ -486,7 +528,7 @@ def test_the_label_filter_and_fields_reach_gh(tmp_path):
     assert numbers(proc) == [19]
     assert [row["title"] for row in json.loads(proc.stdout)] == ["Invented issue 19"]
     listing = next(c for c in calls if c[:2] == ["issue", "list"])
-    assert listing[listing.index("--limit") + 1] == "5"
+    assert listing[listing.index("--limit") + 1] == str(READ_CAP)  # read on to keep --limit
     assert listing[listing.index("--label") + 1] == "bug"
 
 
@@ -724,6 +766,78 @@ def test_the_checkin_backlog_read_lists_the_merged_references(tmp_path):
         }},
     )
     assert merged_refs(proc) == {30: [merged(40)], 31: [], 32: None}
+
+
+# --- how far the list reads, and what it leaves unread (#2078) -------------------------
+
+
+def window(tmp_path: Path, limit: int, issues: list, *args: str, **kwargs):
+    return run(tmp_path, ["list", "--repo", SLUG, "--limit", str(limit), "--json", "number", *args],
+               issues=issues, **kwargs)
+
+
+def many(count: int, author: str, **kwargs) -> list:
+    """`count` issues, #1 the oldest: for a list too long for one read."""
+    return [issue(n, author, created=f"2026-01-01T00:{n // 60:02d}:{n % 60:02d}Z", **kwargs)
+            for n in range(1, count + 1)]
+
+
+def read_size(calls) -> str:
+    listing = next(c for c in calls if c[:2] == ["issue", "list"])
+    return listing[listing.index("--limit") + 1]
+
+
+def test_the_limit_counts_the_issues_the_list_keeps(tmp_path):
+    older = [issue(n, "repo-owner") for n in range(1, 4)]
+    newer = [issue(n, "outside-user") for n in range(4, 7)]
+    proc, _ = window(tmp_path, 2, older + newer)
+    assert numbers(proc) == [2, 3]
+    assert f"kept 2 of 5 open issue(s) in {SLUG}" in proc.stderr
+    assert f"1 older open issue(s) in {SLUG} were not read" in proc.stderr
+    assert "#1" not in proc.stderr  # of an unread issue, only the count
+
+
+def test_a_read_stops_at_its_cap_and_counts_the_older_issues(tmp_path):
+    proc, calls = window(tmp_path, 2, many(READ_CAP + 3, "outside-user"))
+    assert numbers(proc) == []
+    assert read_size(calls) == str(READ_CAP)
+    assert f"3 older open issue(s) in {SLUG} were not read" in proc.stderr
+    assert f"kept 0 of {READ_CAP} open issue(s) in {SLUG}" in proc.stderr
+    assert "skipped #3:" not in proc.stderr
+
+
+def test_at_most_limit_skipped_issues_are_named_and_the_others_are_counted(tmp_path):
+    proc, _ = window(tmp_path, 2, [issue(n, "outside-user") for n in range(1, 6)])
+    assert numbers(proc) == []
+    assert proc.stderr.count("issue-intake: skipped #") == 2
+    assert "skipped #5:" in proc.stderr and "skipped #4:" in proc.stderr
+    assert f"3 more skipped issue(s) in {SLUG} are not named" in proc.stderr
+
+
+def test_a_limit_above_the_cap_is_read_in_full(tmp_path):
+    _, calls = window(tmp_path, READ_CAP + 5, [issue(1, "repo-owner")])
+    assert read_size(calls) == str(READ_CAP + 5)
+
+
+def test_the_count_of_unread_issues_keeps_the_label_filter(tmp_path):
+    bugs = many(READ_CAP + 1, "repo-owner", labels=["bug"])
+    other = issue(READ_CAP + 2, "repo-owner", created="2026-02-01T00:00:00Z")
+    proc, _ = window(tmp_path, 1, [*bugs, other], "--label", "bug")
+    assert numbers(proc) == [READ_CAP + 1]
+    assert f"{READ_CAP} older open issue(s) in {SLUG} were not read" in proc.stderr
+
+
+def test_a_count_that_cannot_be_read_is_said_and_the_list_still_answers(tmp_path):
+    proc, _ = window(tmp_path, 2, many(READ_CAP, "repo-owner"), fail={"count": True})
+    assert numbers(proc) == [READ_CAP - 1, READ_CAP]
+    assert "how many older ones there are could not be read" in proc.stderr
+
+
+@pytest.mark.parametrize("limit", [2, 5])
+def test_a_list_that_read_every_issue_says_nothing_of_the_rest(tmp_path, limit):
+    proc, _ = window(tmp_path, limit, [issue(n, "repo-owner") for n in range(1, 3)])
+    assert numbers(proc) == [1, 2]
+    assert "not read" not in proc.stderr and "could not be read" not in proc.stderr
 
 
 # --- quoting issue text for another agent ----------------------------------------------
