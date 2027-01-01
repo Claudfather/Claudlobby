@@ -26,7 +26,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from claudlobby import answers_to_send, application_messages, application_questions, git_projects, message_operations, message_transport
-from claudlobby import git_update as updater, stop_request, task_operations as tasks, task_questions
+from claudlobby import git_update as updater, page_picture, stop_request, task_operations as tasks, task_questions
 from claudlobby import task_permissions as permissions, workstream_operations
 from claudlobby.bot_left import keys_of
 from claudlobby.bot_operations import BotLifecycleError
@@ -1090,7 +1090,7 @@ def ran(samples, file, case, asked, seen, run):
 
 
 class Guide(OwnerStdio):
-    """The computer guide's real channel, with a page at the other end that asks for ``intent`` and says yes.
+    """The computer guide's real channel, with a page at the other end that asks for ``intent`` and says yes (or no: ``yes``).
 
     ``frames`` is every line of it in order, by who sent it. ``presses`` are what the person does next, in order: the
     state each waits for, and the line it sends or what happens then instead.
@@ -1100,6 +1100,7 @@ class Guide(OwnerStdio):
         (incoming, self._page), (heard, outgoing) = os.pipe(), os.pipe()
         super().__init__(incoming, outgoing)
         self._heard, self._intent, self.frames, self.presses = os.fdopen(heard), intent, [], []
+        self.yes = True
 
     def emit(self, kind, **body):
         super().emit(kind, **body)
@@ -1109,7 +1110,7 @@ class Guide(OwnerStdio):
             says = {"type": "start", "profile": frame["profile"], "expected_uid": 1000, "source_revision": "a" * 40,
                     "binding_sha256": None, "finish_setup": None, "update_record": None, **self._intent}
         elif kind == "proposal":
-            says = {"type": "decide", "proposal_id": frame["proposal_id"], "digest": frame["digest"], "approve": True,
+            says = {"type": "decide", "proposal_id": frame["proposal_id"], "digest": frame["digest"], "approve": self.yes,
                     **({"actor_alias": frame["proposal"]["scope"]["alias"]} if "alias" in frame["proposal"]["scope"] else {}),
                     **({"now": frame["proposal"]["scope"]["now"]} if frame["proposal"]["action"] == "stop_team" else {})}
         elif self.presses and frame.get("state") == self.presses[0][0]:
@@ -1119,6 +1120,9 @@ class Guide(OwnerStdio):
         else:
             return
         says.update(version=1, seq=sum("page" in line for line in self.frames) + 1, session_id=frame["session_id"])
+        self._say(says)
+
+    def _say(self, says):
         self.frames.append({"page": says})
         os.write(self._page, frame_bytes(says))
 
@@ -1126,6 +1130,42 @@ class Guide(OwnerStdio):
         self._heard.close()
         for end in (self.incoming, self.outgoing, self._page):
             os.close(end)
+
+
+class Looks(Guide):
+    """The same page, whose person looks at all that comes beside the card and then closes it without an answer."""
+    _later = None
+
+    def _say(self, says):
+        if says["type"] == "decide":
+            self._later = {**says, "approve": False, "actor_alias": None}
+        else:
+            super()._say(says)
+
+    def _wait(self, remaining):
+        while self._beside is not None:
+            if line := self._next_beside():
+                os.write(self.outgoing, line)
+                self.frames.append({"computer": json.loads(self._heard.readline())})
+        if self._later:
+            later, self._later = self._later, None
+            super()._say(later)
+        return super()._wait(remaining)
+
+
+class Pictures:
+    """What ``page_picture.Beside`` says of a small page: that it starts, and one picture in one piece."""
+
+    def __init__(self, _root, _repository, commit):
+        picture = page_picture.Picture("phone", 780, 1688, False, b"RIFF....WEBP, the picture's bytes")
+        self._bodies = [{"commit": commit, "none": "taking"},
+                        *({"commit": commit, **body} for body in page_picture.pieces(page_picture.Page("index.html", 1), picture)), None]
+
+    def next(self):
+        return self._bodies.pop(0)
+
+    def close(self):
+        pass
 
 
 def message_context(samples, computer, profile):  # noqa: F811
@@ -1427,7 +1467,7 @@ def root(tmp_path, monkeypatch):
             names = argv[argv.index("--") + 1:]
             if "gh" in names and not offered:
                 raise module.Refusal("native_inspection_failed")
-            return (jq if "jq" in names else "") + (gh if "gh" in names else "")
+            return (jq if "jq" in names else "") + (gh if "gh" in names else "") + (root_steps.PAGE_LIBRARIES if "libnss3" in names else "")
 
         patched.setattr(module, "native", apt)
         plan("read-the-package-lists-again", "index-refresh")
@@ -1690,21 +1730,37 @@ def answers(moment, setup_authority, profile, estate, tmp_path, monkeypatch):  #
     with team_start._broken(answer_run._receipt(records, deploy)):
         waiting("a-team-it-cannot-read-in-full")
     run("said-no-to-the-card", merge.permission_id, channel=team_run.Channel(decline=True))
+    channel = Looks(answer={"permission_id": merge.permission_id, "decision": "approve", "pictures": True})
+    with monkeypatch.context() as shown:
+        shown.setattr(owner_stdio, "time", SimpleNamespace(time=lambda: float(NOW), monotonic=time.monotonic))
+        shown.setattr(page_picture, "Beside", Pictures)
+        channel.hello()
+        asked = channel.start(computer=True)["answer"]
+        with pytest.raises(StdioRefused, match="declined"):
+            answered(asked, StdioGuideConsent(channel))
+    channel.close()
+    samples.add("runs/answer", "a-picture-beside-the-card", request={"answer": asked}, frames=channel.frames)
     run("yes-to-a-merge", merge.permission_id)
     run("yes-to-something-else", deploy.permission_id)
     spend = records.ask(records.task("Buy a web address"), "spend", "12 USD for one year", "Once")
     run("not-yet", spend.permission_id, "decline")
     run("answered-already", spend.permission_id)
     run("no-such-request", "perm_" + "0" * 32)
-    old = records.ask(records.task("Remove last year's photos"), "delete", "the folder photos/last-year", "Only that folder")
-    channel = Guide(answer={"permission_id": old.permission_id, "decision": "approve"})
-    with monkeypatch.context() as clock:
-        clock.setattr(owner_stdio, "time", SimpleNamespace(time=lambda: float(NOW), monotonic=time.monotonic))
-        channel.hello()
-        asked = channel.start(computer=True)["answer"]
-        channel.emit("result", **answered(asked, StdioGuideConsent(channel)))  # as owner_stdio.dispatch sends it
-    channel.close()
-    samples.add("runs/answer", "every-frame-of-a-yes", request={"answer": asked}, frames=channel.frames)
+
+    def whole(case, asks, yes):
+        channel = Guide(answer={"permission_id": asks.permission_id, "decision": "approve"})
+        channel.yes = yes
+        with monkeypatch.context() as clock:
+            clock.setattr(owner_stdio, "time", SimpleNamespace(time=lambda: float(NOW), monotonic=time.monotonic))
+            channel.hello()
+            asked = channel.start(computer=True)["answer"]
+            channel.emit("result", **answered(asked, StdioGuideConsent(channel)))  # as owner_stdio.dispatch sends it
+        channel.close()
+        samples.add("runs/answer", case, request={"answer": asked}, frames=channel.frames)
+
+    whole("every-frame-of-a-yes", records.ask(records.task("Remove last year's photos"), "delete", "the folder photos/last-year",
+                                              "Only that folder"), True)
+    whole("every-frame-of-a-no", records.ask(records.task("Order new stickers"), "spend", "40 USD, once", "Once"), False)
     return samples
 
 
@@ -1844,6 +1900,8 @@ def updates(local_install_source, tmp_path):  # noqa: F811
         closed_version=1, **pair)
     run("check", "an-update-closed-itself", tmp_path, home, "update-status", compare_revision=later, closed_version=1)
     run("update", "that-one-was-closed", tmp_path, home, "update-continue", request_id=gone, closed_version=1)
+    kept.write_text(json.dumps({**note, "needs_yes": True}))
+    run("check", "an-update-needs-a-yes", tmp_path, home, "update-status", compare_revision=later, closed_version=1)
     return samples
 
 

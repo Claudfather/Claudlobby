@@ -19,7 +19,7 @@ from typing import Literal
 from . import config, local_files
 from .active_config import _fingerprint, _validate_snapshot, snapshot_from_plan
 from .composer import LEAF_MANAGER_GATED_JOBS, _claude_flags, _resolve_timer_schedule
-from .config_plan import ConfigInputChanged, PlanError, RenderedConfiguration, _digest, _json
+from .config_plan import ConfigInputChanged, PlanError, RenderedConfiguration, _digest, _json, authored
 from .context import Context
 from .installation import Installation, InstallationError, checkout_revision
 from .known_values import KNOWN_EFFORTS, VALID_PERMISSION_MODES, is_known_model
@@ -318,11 +318,12 @@ def refused_inputs(basis, effects, root, account):
     from .git_update import _first_upgrade_source
 
     first = basis.get("revision")
-    if left_out := local_files.why_left_out(effects.get("local_files"), root):
+    files = basis.get("local_files"), effects.get("local_files")
+    if left_out := local_files.why_left_out(*files, root):
         if _first_upgrade_source(first):
             return f"{local_files.begins(account=False)} A team mount was left out. {version_advice(first)}", False
         return left_out, False
-    found = local_files.changes(basis.get("local_files"), effects.get("local_files"))
+    found = local_files.changes(*files)
     if found is not None:
         return local_files.why_refused(found, root) if found else None, False
     if compare_settings(basis.get("settings"), effects.get("settings_proof"))["inputs"] != "changed":
@@ -604,11 +605,12 @@ def own_files(builder, contexts, package, accounts):
 def _output_digest(builder, contexts, package, content):
     """Compare every generated file, tree member, mode and link, including unclassified rows."""
     effects = builder.effects
+    settings_files = authored(effects)
     # The publication records a mount removal once. Later renders have no
     # row for that link, and _bot refuses any new cleanup in a software update.
     mounts = {Path(paths[0]) / "mounts" for paths in effects["bot_paths"].values()}
     outputs = {path: row.after for path, row in builder.changes.items()
-               if row.after["kind"] != "directory" and path != effects.get("authored_edit")
+               if row.after["kind"] != "directory" and path not in settings_files
                and not (row.after["kind"] == "absent" and Path(path).parent in mounts)}
     required = {builder.root / "runtime/_host/timers": "tree"}
     for context in contexts:
@@ -618,11 +620,10 @@ def _output_digest(builder, contexts, package, content):
             directory = paths.bot_runtime(bot)
             for name in spec.mounts:
                 link = str(directory / "mounts" / name)
-                state = outputs[link]
-                destination = effects["mount_sources"][state["target"]]
-                if destination is None:
-                    return None
-                outputs[link] = dict(state, destination=destination)
+                # One that is left out has no link, which can be compared as well: the publication has to say so.
+                state = outputs.get(link)
+                outputs[link] = dict(state, destination=effects["mount_sources"][state["target"]]) if state else {
+                    "kind": "left out"}
             for name in ("CLAUDE.md", ".claude/settings.local.json", "bot.conf", ".mcp.json", "tools", ".claude/skills"):
                 required[directory / name] = "tree" if name in ("tools", ".claude/skills") else "file"
         path = paths.runtime / "composed.json"

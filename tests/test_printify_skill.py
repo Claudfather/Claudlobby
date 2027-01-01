@@ -76,6 +76,42 @@ def hermetic_run() -> subprocess.CompletedProcess:
     )
 
 
+@pytest.mark.parametrize("status, expected_exit, bad_row", [
+    pytest.param(200, 0, False, marks=needs_jq),
+    pytest.param(401, 3, False, marks=needs_jq),
+    pytest.param(500, 5, False, marks=needs_jq),
+    pytest.param(None, 2, False, id="no-jq"),
+    pytest.param(200, 1, True, marks=needs_jq, id="malformed-summary-field"),
+])
+def test_orders_returns_only_a_summary(tmp_path, status, expected_exit, bad_row):
+    # The bot has permission to run orders, without a separate shell grant for jq.
+    for tool in ["bash", "mktemp", "rm", "head", "cat"] + (["jq"] if status else []):
+        (tmp_path / tool).symlink_to(shutil.which(tool))
+    curl = tmp_path / "curl"
+    curl.write_text('#!/bin/sh\necho request >> calls\nprintf "%s\\n%s" "$BODY" "$STATUS"\n')
+    curl.chmod(0o700)
+    order = {"id": "sample", "status": "on-hold", "line_items": [{}],
+             "address_to": {"email": "private@example.invalid"}}
+    rows = [order]
+    if bad_row:
+        rows.append({**order, "id": order["address_to"]})
+    result = subprocess.run(
+        [SCRIPT, "orders", "10"], cwd=tmp_path, text=True, capture_output=True, timeout=10,
+        env={"PATH": str(tmp_path), "TMPDIR": str(tmp_path), "PRINTIFY_API_KEY": "dummy",
+             "PRINTIFY_SHOP_ID": "888", "BODY": json.dumps({"data": rows}), "STATUS": str(status or 200)},
+    )
+    assert result.returncode == expected_exit
+    assert "private@example.invalid" not in result.stdout + result.stderr
+    if expected_exit == 0:
+        assert json.loads(result.stdout) == {"total": 1, "orders": [
+            {"id": "sample", "shop_order_label": None, "status": "on-hold", "created_at": None, "line_items": 1},
+        ]}
+    else:
+        assert result.stdout == ""
+    assert (tmp_path / "calls").exists() == (status is not None)
+    assert not list(tmp_path.glob("tmp.*"))
+
+
 @needs_jq
 def test_skill_suite_passes_hermetically(hermetic_run):
     assert hermetic_run.returncode == 0, (
@@ -220,6 +256,22 @@ def _grant_allows(grant: str, command: str) -> bool:
 def _skill_grants() -> list[str]:
     meta, _ = parse_frontmatter((SKILL_DIR / "SKILL.md").read_text())
     return meta["tool_grants"]
+
+
+def test_briefing_checks_local_orders_help_before_requesting_orders(tmp_path):
+    # A team can update SKILL.md without updating the helper. Check the installed
+    # executable's description with no credentials, jq or network client.
+    for tool in ("bash", "sed"):
+        (tmp_path / tool).symlink_to(shutil.which(tool))
+    help_text = subprocess.check_output(
+        [SCRIPT, "help"], env={"PATH": str(tmp_path)}, text=True, timeout=10,
+    )
+    summary = "recent order summaries (requires jq, no customer details)"
+    assert any(line.strip().startswith("orders [limit]") and summary in line
+               for line in help_text.splitlines())
+    briefing = (SKILL_DIR.parent / "briefing" / "SKILL.md").read_text()
+    assert briefing.index(f"{HELPER} help") < briefing.index(summary) < briefing.index(f"{HELPER} orders 10")
+    assert "skip the orders request" in briefing
 
 
 def test_the_reads_are_granted_and_the_writes_ask():

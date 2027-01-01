@@ -690,6 +690,30 @@ def read_bounded_regular(path: Path, max_bytes: int) -> tuple[os.stat_result, by
 
 
 @dataclass(frozen=True)
+class AbsentSource:
+    """A published unit file that is gone from its place: the hash and mode that its publication
+    recorded and, where a render writes it again, the bytes that it gets."""
+    sha256: str
+    mode: int
+    content: bytes | None = None
+
+    def stand_in(self, source: Path, installed) -> FileSnapshot | None:
+        """What answers for the file while it is gone: the service manager's own copy, which has to be the
+        published one. A unit without a copy there is answered for by the render. None when that has none."""
+        if os.path.lexists(source):
+            raise InventoryError("its published file was missing and is there again: run the command again")
+        copies = [saved for saved in installed if saved.link != "/dev/null"]  # a mask is no copy
+        content = next((saved.content for saved in copies if saved.sha256 == self.sha256), None) if copies else self.content
+        if copies and content is None:
+            raise InventoryError(f"its published file is missing, and the copy at {copies[0].path} is another version: "
+                                 f"bring {source} back from a backup")
+        if content is None:
+            return None
+        return FileSnapshot(str(source), str(source.resolve()), self.mode, None, content,
+                            hashlib.sha256(content).hexdigest())
+
+
+@dataclass(frozen=True)
 class EnrolledUnit:
     declaration: UnitDeclaration
     target: str
@@ -761,7 +785,7 @@ class EnrollmentInventory:
         return tuple(unit for unit in self.units if unit.target not in targets and unit.installed)
 
     def check_files(self, *, only_names: frozenset[str] | None = None,
-                    max_unit_bytes: int | None = None) -> None:
+                    max_unit_bytes: int | None = None, absent=()) -> None:
         """Recheck immediately before parking; file bytes alone are not liveness."""
         _, _, directories, _, _ = _catalog(self.catalog)
         present = {str(path) for directory in directories for path in _directory_files(directory)
@@ -773,7 +797,10 @@ class EnrollmentInventory:
                 raise InventoryError(f"enrollment file changed: {saved.path}")
         for unit in self.units:
             for saved in (unit.generated, *unit.installed):
-                if FileSnapshot.read(Path(saved.path), max_bytes=max_unit_bytes) != saved:
+                if saved.path in absent:
+                    if os.path.lexists(saved.path):
+                        raise InventoryError(f"enrollment file changed: {saved.path}")
+                elif FileSnapshot.read(Path(saved.path), max_bytes=max_unit_bytes) != saved:
                     raise InventoryError(f"enrollment file changed: {saved.path}")
 
 
@@ -1398,13 +1425,18 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                        bootstrap_empty: bool = False, legacy_source: bool = False,
                        adapter=None, only_names: frozenset[str] | None = None,
                        historical_release=None, historical_parked=None,
-                       stop_recorded=None, max_unit_bytes: int | None = None) -> EnrollmentInventory:
+                       stop_recorded=None, max_unit_bytes: int | None = None,
+                       absent: dict[str, AbsentSource] | None = None) -> EnrollmentInventory:
     """Observe every installed/loaded candidate, preserving incomplete evidence.
 
     This accepts the current manifest, including intentionally uninstalled units;
-    a missing generated source is always torn evidence. Calling this twice around
+    a missing generated source is torn evidence. Calling this twice around
     the native reads detects ordinary source/list drift, not an atomic OS snapshot.
     Activation still must recheck under its host lock and prove quiescence.
+
+    ``absent`` names, by path, the generated sources that `config apply` found missing and puts
+    back: each has to be gone still, and its stand-in answers for it. A unit with no copy left
+    anywhere is not in the answer; when the service manager still has it, the read refuses.
 
     ``bootstrap_empty`` is a distinct no-prior-enrollment proof: declarations
     must be empty and the release selector absent. The same full catalog and
@@ -1512,8 +1544,10 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
         expected = {name: declaration for name, declaration in expected.items()
                     if name in only_names}
 
+    absent = absent or {}
+
     def owned(path, directory, saved=None):
-        if max_unit_bytes is not None and saved is not None:
+        if saved is not None and (max_unit_bytes is not None or str(path) in absent):
             # Directory reads already have bounded bytes. Run the same native
             # parser on those bytes without reopening a path in a new process.
             from importlib import import_module
@@ -1806,7 +1840,9 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
         sources = tuple(installed.get(name, ()))
         props = properties.get(name, {})
         try:
-            generated = FileSnapshot.read(declaration.source, max_bytes=max_unit_bytes)
+            gone = absent.get(str(declaration.source))
+            generated = (FileSnapshot.read(declaration.source, max_bytes=max_unit_bytes) if gone is None
+                         else gone.stand_in(declaration.source, sources))
             retained = parked_by_name.get(name)
             if retained is not None:
                 before = retained["snapshot"]
@@ -1826,8 +1862,13 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                 sources = ()  # The mask is observed_files evidence, never an installed definition.
             if len(sources) > 1:
                 raise InventoryError("multiple installed definitions shadow one another")
+            if generated is None and sources:
+                raise InventoryError("installed definition is no copy of its missing published file")
             binding = expected[declaration.service] if declaration.service else declaration
-            if not owned(binding.source, binding.working_directory, None if declaration.service else generated):
+            proof = None if declaration.service else generated
+            # A missing file without any copy has nothing to own, and a timer's missing service has its own turn here.
+            if ((proof is not None or str(binding.source) not in absent)
+                    and not owned(binding.source, binding.working_directory, proof)):
                 raise InventoryError("generated ownership is foreign or unknown")
             for saved in sources:
                 if saved.content != generated.content and (not legacy_source or manager == "Linux"):
@@ -1899,6 +1940,9 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                         if processes:
                             raise _StillExiting(processes) from exc
                         raise InventoryError("loaded consumer lacks installed source bytes") from exc
+            elif generated is None:
+                if name in loaded:
+                    raise InventoryError("loaded consumer lacks installed source bytes")
             else:
                 reviewed_content = sources[0].content if legacy_source and sources else generated.content
                 props = _darwin_binding(name, reviewed_content, sources[0].path if sources else None,
@@ -1914,7 +1958,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
     result = EnrollmentInventory(data_root, manager, catalog, tuple(units), observed_files,
                                  tuple(sorted(foreign)), tuple(issues), bootstrap_empty, legacy_source)
     try:
-        result.check_files(only_names=only_names, max_unit_bytes=max_unit_bytes)
+        result.check_files(only_names=only_names, max_unit_bytes=max_unit_bytes, absent=absent)
         updated = adapter.read("svc_inventory_catalog")
         if manager == "Darwin":
             next_manager, next_domain, next_directories, next_names, next_loaded = (

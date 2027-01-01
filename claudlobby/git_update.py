@@ -61,6 +61,8 @@ def _website_translation(basis):
 #: the two it was by these very words.
 ACCOUNT_CHANGED = "The selected Claude account or its settings.json changed."
 FILES_CHANGED = "local files changed since publication."
+#: How the reason begins when nobody can compare a team's settings file with its one list (`connector_conversion`).
+LISTS_UNTOLD = "nobody can tell whether one list, `connectors:`"
 
 
 class UpdateError(ValueError):
@@ -477,14 +479,19 @@ def _named_tested(installation, remote):
     return text if not named.returncode and _COMMIT.fullmatch(text) else ""
 
 
+def _own_commits(installation, span):
+    """A line's own commits, newest first: its first parents. A commit that a merge brought in was never tested."""
+    return _git(installation, "rev-list", "--first-parent", span).stdout.decode().split()
+
+
 def _newest_tested(installation, before, ref, tip, named):
     """The version an update without a commit takes, said on the terminal: the named one when it is newer than
-    ``before`` and one of the prepared ref's own commits (its first parents; a commit that a merge brought in was
-    never tested). Otherwise ``before``: the update then takes in the edited settings only."""
+    ``before`` and one of the followed ref's own commits. Otherwise ``before``: the update then takes in the edited
+    settings only."""
     def contains(older, newer):
         return not _git(installation, "merge-base", "--is-ancestor", older, newer, check=False).returncode
 
-    newer = _git(installation, "rev-list", "--first-parent", f"{before}..{tip}").stdout.decode().split()
+    newer = _own_commits(installation, f"{before}..{tip}")
     if named in newer and contains(before, named):
         date = _git(installation, "log", "-1", "--format=%cs", named).stdout.decode().strip()
         waiting = newer.index(named)
@@ -500,8 +507,7 @@ def _newest_tested(installation, before, ref, tip, named):
     elif contains(named, before):
         why = "Your version is newer than the last one that passed every test."
     else:
-        why = (f"The version named as tested, {named}, is not on the main line of {ref}, which this installation was "
-               "prepared with.")
+        why = f"The version named as tested, {named}, is not on the main line of {ref}, which this installation follows."
     _say(f"{why} Your version stays {before}.")
     return before
 
@@ -549,26 +555,28 @@ def _fetch_prepared_target(installation, target, *, tested_only=False, expected_
     if tested_only and not own:
         raise UpdateError("custom source requires host update apply with a reviewed full commit")
     named = _named_tested(installation, remote) if own else None
-    # An official installation may already have advanced by a reviewed commit
-    # beyond its immutable bootstrap revision. Only the explicit software
-    # command selects the tested line. Never reinterpret a branch or custom ref.
-    advanced = tested_only and ref == receipt["revision"] and before != ref
-    _git(installation, *_FETCH, remote, "refs/heads/main" if advanced else target or ref)
+    # A full commit says where an installation of Claudlobby's own repository began, not where it ends: it follows
+    # main, where that commit is one of main's own. Never reinterpret another commit, a tag, a branch or another source.
+    fixed = own and ref == receipt["revision"]
+    line = "refs/heads/main" if fixed else ref
+    _git(installation, *_FETCH, remote, target or line)
     resolved = _git(installation, "rev-parse", "--verify", "FETCH_HEAD^{commit}").stdout.decode().strip()
     if not _COMMIT.fullmatch(resolved) or (target is not None and resolved != target):
         raise UpdateError("trusted remote did not resolve the exact full update commit")
     if _head(installation) != before:
         raise UpdateError("managed checkout changed while fetching; no update was prepared")
+    if fixed and ref not in _own_commits(installation, resolved):
+        resolved = line = ref
     if tested_only:
         # Never turn an unreadable marker or a merged side branch into a successful no-op.
         if not named:
             raise UpdateError("tested version unavailable")
-        history = _git(installation, "rev-list", "--first-parent", resolved).stdout.decode().splitlines()
-        if named not in history or before not in history or (advanced and ref not in history):
+        history = _own_commits(installation, resolved)
+        if named not in history or before not in history:
             raise UpdateError("tested version or installation outside the prepared main line")
         return named if history.index(named) < history.index(before) else before
     if own:
-        return _newest_tested(installation, before, ref, resolved, named)
+        return _newest_tested(installation, before, line, resolved, named)
     if target is None:
         _say(f"Taking {resolved}, the newest version of this source. The source has no test results, so this version "
              "was not checked.")
@@ -2465,7 +2473,7 @@ def _first_upgrade_candidate_stage(record, stage):
 
 
 def _application_stage(store, stage, *, source=None, python=None, runtime_fd=None, initialization=None, convert_sealed=False,
-                       mission_owner=False, require_basis=None):
+                       mission_owner=False, settings=False, require_basis=None):
     """One fixed private stage in a fresh verified application process."""
     store._assert_locked()
     if stage not in _STAGES:
@@ -2510,6 +2518,10 @@ def _application_stage(store, stage, *, source=None, python=None, runtime_fd=Non
         if stage != "authorize" or initialization is not None or convert_sealed:
             raise UpdateError("mission owner admission is limited to a new reviewed edit")
         args.append("--mission-owner")
+    if settings:
+        if stage != "authorize" or initialization is not None or convert_sealed or mission_owner:
+            raise UpdateError("a settings review is named only at its operator authorization")
+        args.append("--settings")
     if convert_sealed:
         if stage != 'authorize' or initialization is not None:
             raise UpdateError('sealed conversion is accepted only at local authorization')
@@ -3286,7 +3298,7 @@ def _finish(store):
     status says that it is still there, why, and what removes it (#3529)."""
     if left := unhealthy_words(store.load()):
         _say(f"claudlobby update: {left}")
-    for words in (_not_recorded, _restart_notice_failed):
+    for words in (_settings_files, _not_recorded, _restart_notice_failed):
         if said := words(store.load()):
             _say(f"claudlobby update: {said}")
     if said := away_words(store.load()):
@@ -3314,6 +3326,34 @@ def _candidate_kept(record):
             + (f": {reason}. The next update refuses for the same reason until the folder is gone. To remove it with all "
                f"that is in it: git -C {shlex.quote(record['installation'] + '/src')} worktree remove --force "
                f"{shlex.quote(source)}" if reason else ". The next update removes it first."))
+
+
+def _settings_files(record):
+    """What status says of an update that has put one list, ``connectors:``, into a settings file (#2156), or had to leave
+    one as it is, or None. It is so whether or not every bot came back."""
+    if record.get("phase") != "done" or not record.get("config_committed"):
+        return None
+    said, agreed = [], record.get("settings_yes")
+    before = "what you said yes to" if agreed else "what the file said before"
+    for row in (record.get("publication") or {}).get("rows", ()):
+        if not row.get("rewritten"):
+            continue
+        name = _short_paths(record, row["target"])
+        if row["status"] == "left":
+            said.append(f"{name} couldn't be replaced ({row['left']}), so it keeps its two lists, `mcp:` and `integrations:`. "
+                        + ("The bots run with what you said yes to." if agreed else "Nothing is different for a bot.")
+                        + " claudlobby config apply puts it in use as it is, and the next update after that tries again."
+                        if row["left"] else f"{name} was saved while the update was at work, and it stays as it was saved. That "
+                        f"isn't in effect yet: the bots run with {before}. claudlobby config apply shows it and asks.")
+            continue
+        said.append(f"{name} has one list now, `connectors:`, in place of `mcp:` and `integrations:`. "
+                    + ("You said yes to what that changed." if agreed else "Nothing changed for a bot."))
+        if row.get("kept") and os.path.lexists(row["kept"]):
+            said.append(f"The file from before is beside it: {Path(row['kept']).name}.")
+    said += [f"{_short_paths(record, path)} keeps its two lists, `mcp:` and `integrations:`"
+             + (f": {_short_paths(record, why)}" if why else "") + ". Both forms are read."
+             for path, why in sorted((record.get("lists_kept") or {}).items())]
+    return " ".join(said) or None
 
 
 def _restart_notice_failed(record):
@@ -4060,7 +4100,7 @@ def _closed_words(closed):
     if intent := closed.get("update_intent"):
         step = "Retry the software update" if intent == "software" else "Review the settings change again"
         return closed["reason"] + _start_again(closed.get("down"), step, "after resolving the cause")
-    return closed["reason"] + (" Plan it again." if closed["addition"] else
+    return closed["reason"] + ("" if closed.get("needs_yes") else " Plan it again." if closed["addition"] else
                                _start_again(closed.get("down"), *_CHANGE_AGAIN) if closed.get("edit") else
                                " Once that is put right, run host update apply." if closed.get("refused") else
                                _start_again(closed.get("down"), "Run host update apply"))
@@ -4091,6 +4131,7 @@ def _note_closing(store, record, reason, *, file=None, by_itself=False, down=(),
         "request_id": record["request_id"], "target": record["target"],
         "addition": record.get("addition_scope") is not None, "at": _epoch(), "file": file, "reason": reason,
         "by_itself": by_itself, "down": list(down), "refused": refused,
+        **({"needs_yes": True} if refused and record.get("needs_yes") else {}),
         **({"first_worker": record["updater_job"], "first_attempt": record["job_dispatch"]["attempt"]}
            if first_worker else {}),
         **({"update_intent": record["update_intent"]} if record.get("update_intent") else {}),
@@ -4210,7 +4251,7 @@ def close_refused_update(store, exc):
         why = _why_refused(store, record, exc)
         _note_closing(store, record, f"{_no_way_on(why)} Nothing was stopped or changed." if edits else
                       ("The settings change" if record.get("update_intent") == "settings" else f"The update to {record['target']}")
-                      + " was refused while it was being prepared: "
+                      + (" needs your yes: " if record.get("needs_yes") else " was refused while it was being prepared: ") +
                       f"{why} Nothing was stopped, and the update was closed.",
                       by_itself=True, refused=True)
         close_untouched_update(store)
@@ -4645,6 +4686,8 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
             options["convert_sealed"] = True
         elif mission_owner:
             options["mission_owner"] = True
+        elif update_intent == "settings":
+            options["settings"] = True
         authorized = _authorize_operator(store, **options)
         if not pending:
             software = update_intent == "software" and from_prepared_remote
@@ -6190,7 +6233,8 @@ def status_view(record, *, action="status", written_at=None, closing=None):
     """
     if record is None:
         return {"read_only": True, "update": None}
-    finished = (" ".join(filter(None, (_candidate_kept(record), _not_recorded(record), _restart_notice_failed(record))))
+    finished = (" ".join(filter(None, (_candidate_kept(record), _settings_files(record), _not_recorded(record),
+                                       _restart_notice_failed(record))))
                 if record.get("job_outcome") else "")
     stopped = _closing_view(closing) if closing is not None else stopped_view(record)
     record = _legacy_record(record)
@@ -6305,7 +6349,11 @@ def _observe_progress(store, record):
         repeated = observe() == state
         if not repeated:
             raise UpdateError("updater job is changing state")
-    if store.load() != record or time.monotonic() > deadline:
+    # An updater at work writes its record after each unit. That is still the look at it, as long as the update, the
+    # attempt, the entry, the phase and the process are the same. One that ended writes nothing any more.
+    current = store.load()
+    same = current == record or state in _LIVE and current is not None and _observation_key(current) == key
+    if not same or time.monotonic() > deadline:
         raise UpdateError("update changed or observation expired")
     return {"key": key, "state": state, "repeated": repeated, "deadline": deadline}
 
@@ -6313,13 +6361,18 @@ def _observe_progress(store, record):
 def _unit_summary(record):
     rows = _frozen_consumers(record)
     field = _STAGE_UNITS.get(_progress_stage(record))
-    bots = bots_done = other_done = held = restored = 0
+    bots = bots_done = running = running_done = other_done = held = restored = 0
     for key, item in rows.items():
         intent = item["intent"]
         bot = bool(intent["bot_binding"])
         done = field and _unit_done(item, field)
         bots += bot
         bots_done += bool(bot and done)
+        # A bot that was down has units to put back too, so `total` keeps it: `healthy` needs every unit. A new one
+        # has nothing to stop, and starts like the others.
+        ran = bot and intent.get("disposition") == "running" and (field != "stop" or intent.get("kind") != "added")
+        running += ran
+        running_done += bool(ran and done)
         other_done += bool(not bot and done)
         if _active_schedule(key, intent) and item.get("stop") == "done":
             if _unit_done(item, "restore"):
@@ -6330,6 +6383,10 @@ def _unit_summary(record):
                 held += 1
     units = {"done": bots_done + other_done if field else None, "total": len(rows),
              "bots_done": bots_done if field else None, "bots_total": bots,
+             "running_done": running_done if field else None, "running_total": running,
+             # Prepared files are checked in full twice more before the first stop (`_quiesce`). Any other update only
+             # compares its input files there.
+             "checking": record["phase"] == "quiesce" and "update_intent" in record and not stops_begun(record),
              "other_done": other_done if field else None, "other_total": len(rows) - bots}
     return units, {"held": held, "restored": restored, "success_after_restore": None}
 
@@ -6930,7 +6987,9 @@ def _read_progress(installation, expected, bind=None, *, browser=False, settings
                     signal.setitimer(signal.ITIMER_REAL, left)
     if stamp != update_record_stamp(installation):
         record, stamp = read(), None
-        frame = progress_view(record, None, _point())
+        # It was seen at work and went on. `progress_view` holds that look to the record as it is now.
+        at_work = observation if observation and observation["state"] in _LIVE else None
+        frame = progress_view(record, at_work, _point())
     # A closing receipt outlives the review hold. Until its predecessor is
     # restored, only continuing the same request can finish cleanup.
     dispatch = (record or {}).get("job_dispatch")
@@ -7047,9 +7106,11 @@ def _live_words(frame):
         said = "The update's own job is starting."
     elif frame["state"] == "resolving" or frame["phase"] == "done" and not (units and units["done"] < units["total"]):
         said = "The update is ending."
+    elif units and units["checking"]:
+        said = "Checking everything once more before anything stops."
     elif doing and units and units["done"] is not None:
-        said = (f"{doing}: {units['bots_done']} of {units['bots_total']} bots, {units['other_done']} of "
-                f"{units['other_total']} jobs and services.")
+        bots = f"{units['running_done']} of {units['running_total']} bots, " if units["running_total"] else ""
+        said = f"{doing}: {bots}{units['other_done']} of {units['other_total']} jobs and services."
     else:
         said = "Switching to the new files."
     more = " This takes longer than usual: claudlobby host update status says more." if frame["sustained"] else ""
@@ -7104,10 +7165,11 @@ def _last_words(installation, frame, away):
         return _closed_since(UpdateStore(installation), record) or "The change was refused. Nothing was changed.", 6
     if frame["state"] == "healthy":
         said = f"{_run_name(record) if record else 'The update'} is done, and all that it had to start is running."
-        left = (_candidate_kept(record), _not_recorded(record), _restart_notice_failed(record)) if record else ()
+        left = (_candidate_kept(record), _settings_files(record), _not_recorded(record),
+                _restart_notice_failed(record)) if record else ()
         return " ".join(filter(None, (said, away, *left))), 0
     if ended is not None:
-        said, command = ended["message"], ended.get("next", _CONTINUE)
+        said, command = " ".join(filter(None, (ended["message"], _settings_files(record)))), ended.get("next", _CONTINUE)
         # Some of these texts name the way on themselves, without the program's name.
         return said + ("" if command.removeprefix("claudlobby ") in said else f"\nTo go on: {command}"), 6
     if frame["next"] in ("continue", "repair"):  # only the record tells which command goes on
@@ -7646,6 +7708,15 @@ _GAP_SAYS = {
 }
 
 
+#: What a yes does to a generated file that is not as it was published.
+_OUTPUT_SAYS = {
+    "missing": "Missing, goes back as it was published",
+    "missing_changed": "Missing, goes back with the changes above",
+    "replaced": "Changed by hand, this yes replaces it",
+    "removed": "Changed by hand, this yes removes it",
+}
+
+
 def _show_settings(held, review):
     print(f"Software stays at {held['target']}. Request {held['request_id']}.")
     for change in review["changes"]:
@@ -7666,7 +7737,10 @@ def _show_settings(held, review):
             print("\n  ".join([heading, *lines]))
     if own.get("more"):
         print(f"  and {own['more']} more")
-    print("Service plan in stop order. Only running bots restart.")
+    for output in review.get("outputs", ()):
+        path = output["path"]  # a file that nobody published can have any name
+        print(f"{_OUTPUT_SAYS[output['state']]}: {path if path.isprintable() else ascii(path)}")
+    print("A yes stops what runs on this computer and starts it again. What is stopped stays stopped. In stop order:")
     for row in review["services"]:
         effect = f", switch {row['switch']}" if row["switch"] else ""
         print(f"  {row['unit']}  {row['state']}{effect}")
@@ -7722,11 +7796,9 @@ def _settings_cli(installation, argv, *, deciding):
                 return _command_result(args, "unchanged", 0, "Settings are unchanged. Nothing was stopped.")
             effects = held["review_effects"]
             if reason := review.get("hold"):
-                why = ("The account binding or its policy differs from the published one."
-                       if reason == "account_review_required" else
-                       "The previous output is missing or differs from the published copy. Check config diff.")
                 return _command_result(args, reason, 6,
-                    f"{why} Nothing stopped. Verify the original settings before reviewing again. To decline, run "
+                    "The account binding or its policy differs from the published one. Nothing stopped. Verify the "
+                    "original settings before reviewing again. To decline, run "
                     f"claudlobby host update continue --expected-request {args.expected_request} --decline {effects}",
                     next_step="decline", review=effects)
             if len(json.dumps(review)) > _PROGRESS_BYTES - 1024:
@@ -7906,6 +7978,7 @@ def _software_cli(installation, argv):
                     f'{row["verified"]}/{row["expected"]} fleets for {name}' for name, row in sorted(jobs.items())) + "."
             elif schedules["restored"]:
                 message += " Job results unverified. Check claudlobby host update status --progress."
+            message = " ".join(filter(None, (message, _settings_files(done))))
         return result("current" if current else "updated", 0, message, **details)
     except KeyboardInterrupt:
         return result("interrupted", 130, "Interrupted. Check the original request.", "inspect", reason="interrupted")
@@ -7919,6 +7992,9 @@ def _software_cli(installation, argv):
             return result("incomplete", 6, "Check the previous worker outcome.",
                           "inspect", reason="outcome_unverified")
         closed = args.expected_request and _read_closed(installation.data_root / "state", args.expected_request)
+        if closed and (closed.get("needs_yes") or LISTS_UNTOLD in closed["reason"]):
+            return result("refused", 6, _closed_words(closed), "retry_after_resolution",
+                          reason="needs_yes" if closed.get("needs_yes") else "settings_unknown")
         if closed and any(words in closed["reason"] for words in (ACCOUNT_CHANGED, FILES_CHANGED)):
             return result("refused", 6, _closed_words(closed), "retry_after_resolution", reason="local_files_changed")
         if "tested version" in str(error):

@@ -29,7 +29,7 @@ fleet:
     account: default
     prompt_suggestions: false
     dangerously_skip_permissions: false
-    mcp: [github]
+    connectors: [github]
     guardrails: [no-push-main, no-destructive-git, pii-protection, no-fabrication]
     # worker-lifecycle: ack/report doctrine's canonical owner (telegram-routing
     # cites its Step 2); self-scoping, so inert for a bot receiving no dispatches.
@@ -56,7 +56,7 @@ fleet:
       model: opus
       effort: xhigh
       skills: [bootstrap, doctor, fleet-status, add-bot, status]
-      mcp: [github]
+      connectors: [github]
       guardrails: [no-push-main, no-destructive-git, pii-protection, no-fabrication]
       protocols: [context-management, telegram-routing, telegram-formatting]
       resources: [timezone]

@@ -315,6 +315,23 @@ def test_many_units_go_down_and_come_back_with_one_call_for_all_of_them(computer
     assert "svc_activation_resume" not in computer.adapter.asked, "no unit needed a turn of its own"
 
 
+def test_a_unit_whose_published_file_was_missing_has_a_turn_of_its_own(computer):
+    """`config apply` stops it, puts the file back and starts it again. No joint call names it, going down or coming back."""
+    rows = [item["intent"] for item in computer.record["consumers"].values()]
+    rows[0]["puts_back"] = True
+    computer.has(rows, TIMERS, JOBS)
+    published = computer.generated / "a.timer"
+    content = published.read_bytes()
+    published.unlink()
+    computer.stop()
+    computer.stands_still()
+    assert computer.calls("mask") == [["mask", "a.timer"], ["mask", "b.timer"], ["mask", *JOBS]]
+    published.write_bytes(content)
+    computer.restore()
+    computer.is_back()
+    assert computer.calls("unmask") == [["unmask", *JOBS], ["unmask", "a.timer"], ["unmask", "b.timer"]]
+
+
 @pytest.mark.parametrize("which", [0, 1], ids=["timers", "services"])
 @pytest.mark.parametrize("cut, trouble", [
     (("before", "svc_activation_pause_each"), {}),

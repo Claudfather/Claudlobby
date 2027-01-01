@@ -6,6 +6,7 @@ import fcntl
 from io import StringIO
 import json
 import os
+import time
 from uuid import uuid4
 
 import pytest
@@ -776,9 +777,95 @@ def test_the_minute_job_starts_the_step_only_for_a_running_bot_of_its_team(tmp_p
     for number, bot in enumerate(("worker", "other")):
         answers_to_send.note(tmp_path, "example", f"ev_{number}", bot)
     assert (sweep("nobody"), sweep("other"), sweep("worker")) == ("", step, step), "one start sends them all"
+    answers_to_send.forget(tmp_path, "example", "ev_1")
+    answers_to_send.note(tmp_path, "example", f"left_{uuid4()}", "other")
+    assert (sweep("nobody"), sweep("other")) == ("", step), "a lead that is still to be told of a bot that left"
     for number, name in enumerate(("gone", answers_to_send.STUCK, "", "$(touch hit)"), 3):
         answers_to_send.note(tmp_path, "example", f"ev_{number}", name)
     assert sweep("nobody") == "" and sweep("worker") == step
+
+
+@pytest.fixture
+def gone(desk):
+    """``worker`` has left the team of ``desk`` with one open task, and its lead is still to be told."""
+    from claudlobby import activation_identity, bot_left, message_transport
+    from claudlobby.plane.fleet_events import fleet_event_request
+    from claudlobby.stop_record import replace_json
+    real = activation_identity.read_current_identity_bindings
+    bound = real(desk.root, "example")
+    desk.bot("task", "assign", desk.task_id, "--bot", "worker", "--request-id", str(uuid4()))
+    desk.patch.setattr(activation_identity, "read_current_identity_bindings", lambda *args, **how: {
+        **real(*args, **how), "bots": {"manager": bound["manager_uid"], **desk.back}})
+    desk.patch.setattr(message_transport, "send", lambda package, destination, *, message_id, body, repeatable: (
+        desk.sent.append((destination.session, body, repeatable)), TransportOutcome(desk.outcome))[1])
+    desk.back, desk.sent, desk.uid, desk.at = {}, [], bound["bots"]["worker"], int(time.time()) - 60
+    _box(desk, "empty")
+
+    def left(**change):
+        desk.change = str(uuid4())
+        place = desk.root / bot_left.FOLDER / desk.change
+        place.mkdir(parents=True)
+        replace_json(place, bot_left.NOTE, {"bot": "worker", "bot_uid": desk.uid, "at": desk.at, **change})
+        bot_left.note_lead(desk.root, "example", desk.change, "manager")
+
+    def started(conversation):
+        emit_batch(desk.root, [fleet_event_request(
+            "bot_session_started", fleet="example", subject_kind="actor", subject="bot:example/manager", source="startup",
+            data={"cause": "operator", "conversation": conversation})])
+    desk.left, desk.started = left, started
+    left()
+    return desk
+
+
+def _to_tell(desk):
+    return [path.name for path in (desk.root / "state/answers-to-send/example").iterdir()]
+
+
+def test_the_lead_is_told_once_of_the_open_tasks_of_a_bot_that_left(gone):
+    note = f"left_{gone.change}"
+    gone.started("resume")
+    _box(gone, "held")
+    assert (_sweep(gone), gone.sent, _to_tell(gone)) == (NONE, [], [note]), "it waits for an empty input box"
+    _box(gone, "empty")
+    gone.outcome = "failed"
+    assert (_sweep(gone), _to_tell(gone)) == ("left: worker with 1 open task: manager: failed\n", [note]), "nothing was typed"
+    gone.outcome = "unknown"
+    assert (_sweep(gone), _to_tell(gone)) == ("left: worker with 1 open task: manager: unknown\n", []), "it may be in"
+    assert (_sweep(gone), len(gone.sent)) == (NONE, 2)
+    assert gone.sent[-1] == ("manager", "worker left the team and still has 1 open task: hand each to another bot with claudlobby "
+                             "task reassign, or end it with claudlobby task withdraw. claudlobby brief lists them.", True)
+
+
+def test_a_run_that_is_cut_off_while_it_types_does_not_say_it_again(gone):
+    from claudlobby import message_transport
+
+    class Killed(BaseException):
+        pass
+
+    def killed(*_args, **_how):
+        raise Killed
+    with gone.patch.context() as patch:
+        patch.setattr(message_transport, "send", killed)
+        with pytest.raises(Killed):
+            _sweep(gone)
+    assert (_sweep(gone), gone.sent, _to_tell(gone)) == (NONE, [], [])
+
+
+@pytest.mark.parametrize("why", ["nothing open", "its brief said it", "the bot is back", "no folder"])
+def test_the_lead_is_told_nothing_that_is_over_or_that_it_knows(gone, why):
+    from claudlobby import bot_left
+    if why == "nothing open":
+        gone.bot("task", "withdraw", gone.task_id, "--reason", "Not now", "--request-id", str(uuid4()))
+    elif why == "its brief said it":
+        gone.started("fresh")
+    elif why == "the bot is back":
+        gone.back = {"worker": gone.uid}
+    else:
+        (gone.root / bot_left.FOLDER / gone.change / bot_left.NOTE).unlink()
+    assert (_sweep(gone), gone.sent, _to_tell(gone)) == (NONE, [], [])
+    if why == "its brief said it":  # a conversation that began before the bot left doesn't know it
+        gone.left(at=gone.at + 3600)
+        assert _sweep(gone) == "left: worker with 1 open task: manager: submitted\n" and len(gone.sent) == 1
 
 
 def test_an_answer_that_can_never_be_sent_says_so(desk):

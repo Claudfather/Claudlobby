@@ -34,11 +34,12 @@ class PlanError(ValueError):
 
 
 class ConfigInputChanged(PlanError):
-    """An observed input or publication destination differs from its frozen state; ``path`` names it."""
+    """An observed input or publication destination differs from its frozen state; ``path`` names it. ``needs_yes``: a
+    person can take it as it is, at a terminal."""
 
-    def __init__(self, message, path=None):
+    def __init__(self, message, path=None, needs_yes=False):
         super().__init__(message)
-        self.path = path
+        self.path, self.needs_yes = path, needs_yes
 
 
 class LevelUnopened(PlanError):
@@ -181,6 +182,12 @@ def same_input(one: dict | None, other: dict | None) -> bool:
     return told(one) == told(other)
 
 
+def authored(effects: dict) -> set[str]:
+    """The settings files that a publication writes: the one a person changed with a reviewed edit, and each that the
+    update itself rewrites (``connector_conversion``). They stay the person's, so no update owns or removes them."""
+    return {*filter(None, [effects.get("authored_edit")]), *effects.get("rewritten", ())}
+
+
 @dataclass(frozen=True)
 class ConfigChange:
     target: str
@@ -236,7 +243,7 @@ class _FrozenConfiguration:
                     or "authored_edit" in self.effects or any(row.target == str(path) for row in self.changes)):
                 raise PlanError("unbound or writable published declaration")
             return path, None if digest is None and not required else self.blob(digest)
-        if isinstance(self, RenderedConfiguration) and self.effects.get("authored_edit") == str(path):
+        if isinstance(self, RenderedConfiguration) and str(path) in authored(self.effects):
             change = next((change for change in self.changes if change.target == str(path)), None)
             if (change is None or change.before != recorded["state"]
                     or node["kind"] != "file" or change.after.get("sha256") != digest):
@@ -272,7 +279,9 @@ class _FrozenConfiguration:
                 raise ConfigInputChanged("cannot verify launch overrides in an environment file", level) from exc
         for source, destination in self.effects.get("mount_sources", {}).items():
             if destination is None and self.effects.get("update_intent"):
-                raise ConfigInputChanged("cannot verify mount destination before updating", source)
+                raise ConfigInputChanged(
+                    f"cannot verify mount destination before updating: {source}. Put it right, or take the mount out of the "
+                    "team's file. Then run claudlobby config apply", source)
             if mount_destination(Path(source)) != destination:
                 raise ConfigInputChanged("mount destination changed", source)
         for change in self.changes:
@@ -347,6 +356,7 @@ class ConfigPlanBuilder:
         self.asset_links: dict[str, set[str]] = {}
         self.changes: dict[str, ConfigChange] = {}
         self.contents: dict[str, bytes] = {}
+        self.account_settings: str | None = None  # `config_evidence.account_digest`, once the teams are rendered
 
     def input(self, path: Path, *, follow_links: bool = True,
               capture: _AssetCapture | None = None) -> None:

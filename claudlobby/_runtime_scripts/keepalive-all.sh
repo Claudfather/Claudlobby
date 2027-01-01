@@ -126,9 +126,10 @@ done
 
 # Answers to a bot's question that the bot does not have yet (claudlobby/answers_to_send.py). Each file
 # holds the name of the bot it goes to, so while that bot is down, or has left, nothing is started. The
-# command reads the answers from the record and sends each once.
+# command reads the answers from the record and sends each once. It also tells a lead of the open tasks of
+# a bot that left the team, which has a note of its own there (claudlobby/bot_left.py).
 _kf_down=" "
-for note in "$CLAUDLOBBY_ROOT/state/answers-to-send/$_kf_name"/ev_*; do
+for note in "$CLAUDLOBBY_ROOT/state/answers-to-send/$_kf_name"/*; do
     [ -f "$note" ] || continue
     { read -r bot_name <"$note"; } 2>/dev/null || continue # sent meanwhile
     bot_in_fleet "$bot_name" "$_sweep_members" || continue

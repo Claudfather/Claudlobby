@@ -6274,7 +6274,7 @@ bot_in_fleet() {
 #   * A measurement is the special case where empty licenses a WRONG NUMBER: a
 #     denominator that silently shrinks by a whole fleet turns 6 of 21 into
 #     6 of 19 and the baseline stops being comparable. Same rule, same verdict
-#     (selfstart-snapshot.sh, and why composer.py::_fleet_bot_count() must not
+#     (boot-capture.sh, and why composer.py::_fleet_bot_count() must not
 #     be copied either).
 #
 # So there are deliberately TWO doors rather than one widened door: four
@@ -6360,128 +6360,13 @@ _bots_from_manifest() {
     ' "$1" 2>/dev/null
 }
 
-# boot_start_class <transcript_dir> <boot_cmp_iso> [composed_startup_prompt]
-# Classify HOW a bot's session came to life after a boot, from its transcript
-# alone. Emits "<class><TAB><timestamp>":
-#
-#   payload <ts>   the WHOLE boot injection submitted. <ts> is when the bot's own
-#                  composed prompt landed. Whether the bot did that itself or a
-#                  rescuer did it for them is NOT decidable here: the caller
-#                  settles it by comparing <ts> against an external receipt.
-#   partial <ts>   something startup-shaped submitted at <ts>, but the bot's own
-#                  composed STARTUP_PROMPT never did. See below.
-#   inbound <ts>   the session was woken by an INBOUND CHANNEL MESSAGE. Neither
-#                  self-start nor rescue, and the class that matters: a bot can
-#                  be woken by a human messaging it, then run real work and
-#                  report normally, while never having started on its own. Every
-#                  liveness signal calls that healthy. Liveness is not self-start.
-#   none    -      no post-boot user record at all.
-#
-# WHY `partial` EXISTS. A boot injection is TWO sends (see start-bot.sh): a bare
-# `/claudna:session resume --auto` and then `set +H; $STARTUP_PROMPT`. Asserting
-# that SOMETHING startup-shaped arrived passes a bot whose injection only half
-# landed — measured, one bot's composed prompt was still unsubmitted 39 minutes
-# after boot and another's never arrived at all, and both read as clean
-# self-starters. So the whole injection is asserted, not any part of it.
-#
-# Only the PROSE half is asserted, and that asymmetry is forced rather than
-# chosen: start-bot.sh sends the prose whenever STARTUP_PROMPT is non-empty, so
-# its absence is decidable. The slash half is gated on fresh_session_resume,
-# which depends on checkpoint freshness AT BOOT and is not recoverable
-# afterwards — so a missing slash command cannot be distinguished from one that
-# was correctly never sent, and claiming otherwise would manufacture defects.
-#
-# The prose is matched as `set +H; <prompt>`, the exact form start-bot.sh emits,
-# against the bot's OWN composed value. That is a property check against the
-# injector, not a guess at what a payload looks like — and it is the opposite
-# discipline from the typing above ON PURPOSE. Typing asks "is this a payload at
-# all", where payloads vary without limit and only the denylist survives.
-# This asks "did THIS bot's known prompt land", which has exactly one right
-# answer per bot and must be compared against the composed artifact. A resend in
-# any other wording therefore reads as `partial`, which is the fail-closed
-# direction: a bot is never promoted to self-starter on weaker evidence.
-#
-# With no prompt supplied the assertion is skipped and `payload` means only that
-# the first record was one — callers that can read bot.conf should pass it.
-#
-# DENYLIST THE INVARIANT, NEVER ALLOWLIST THE VARIANT. This is the whole design
-# and it is the reusable part. Startup payloads are authored per bot and vary
-# without limit — one bot is sent prose, another a bare slash command that lands
-# as <command-message> with no prose at all, and a rescuer types an approximation
-# of neither. Any detector that tries to RECOGNISE a payload is matching the
-# variant, and every one written for this failed. The two shapes that do NOT vary
-# are machine-authored: the channel injection has exactly one form, and so does a
-# tool_result record. So those are matched, and "payload" is simply what is left
-# once they are excluded. Adding a bot, or rewording a prompt, cannot break it.
-#
-# isMeta is deliberately NOT filtered: channel injections ARE isMeta, so dropping
-# meta records to remove system noise silently drops exactly the evidence this
-# function exists to find.
-#
-# Residual ambiguity, stated because it is real: a payload that quotes the
-# channel marker in its own text reads as inbound. That only ever moves a bot OUT
-# of the self-started count, so it cannot inflate the headline — the one
-# direction a measurement must not fail in.
-boot_start_class() {
-    local tdir="$1" boot_cmp="$2" prompt="${3:-}" f first="" prose="" esc="" wrapped=""
-    for f in "$tdir"/*.jsonl; do
-        [ -f "$f" ] || continue
-        first="$(printf '%s\n%s\n' "$first" "$(awk -v boot="$boot_cmp" '
-            index($0, "\"type\":\"user\"") == 0 { next }
-            index($0, "\"type\":\"tool_result\"") { next }
-            {
-                i = index($0, "\"timestamp\":\"")
-                if (i == 0) next
-                rest = substr($0, i + 13)
-                j = index(rest, "\"")
-                if (j == 0) next
-                ts = substr(rest, 1, j - 1)
-                if (ts <= boot) next
-                print ts "\t" (index($0, "<channel source=") ? "inbound" : "payload")
-            }
-        ' "$f" 2>/dev/null)" | grep -v '^$' | sort | head -1)"
-    done
-    if [ -z "$first" ]; then
-        printf 'none\t-\n'
-        return 0
-    fi
-    local cls ts
-    cls="$(printf '%s' "$first" | cut -f2)"
-    ts="$(printf '%s' "$first" | cut -f1)"
-
-    if [ "$cls" = "payload" ] && [ -n "$prompt" ]; then
-        # The record holds the prompt JSON-encoded, so the needle is escaped the
-        # same way before a fixed-string search. Backslash first, or the escaping
-        # of the quotes is itself re-escaped.
-        esc="$(json_escape "$prompt")"
-        wrapped="FLEET_STARTUP_INSTRUCTIONS_BEGIN\\n${esc}\\nFLEET_STARTUP_INSTRUCTIONS_END"
-        for f in "$tdir"/*.jsonl; do
-            [ -f "$f" ] || continue
-            prose="$(printf '%s\n%s\n' "$prose" "$({ grep -F "set +H; $esc" "$f" 2>/dev/null; \
-                    grep -F 'set +H; FLEET_STARTUP_BOOTSTRAP_V1' "$f" 2>/dev/null | grep -F "$wrapped" || true; } \
-                | grep '"type":"user"' \
-                | grep -o '"timestamp":"[^"]*"' | sed 's/.*:"//; s/"$//' \
-                | awk -v boot="$boot_cmp" '$0 > boot')" | grep -v '^$' | sort | head -1)"
-        done
-        if [ -n "$prose" ]; then
-            printf 'payload\t%s\n' "$prose"
-        else
-            printf 'partial\t%s\n' "$ts"
-        fi
-        return 0
-    fi
-    printf '%s\t%s\n' "$cls" "$ts"
-}
-
 # ── Boot facts: the doors a boot measurement reads ──────────────────────────
-# Promoted here from selfstart-snapshot.sh (#1265), where both were private.
-# That script was the only reader; the post-boot recorder is the second, and a
-# private copy of a boot fact is exactly how a fleet-wide predicate forks —
-# the rule declared_bots_strict and boot_start_class are already here for.
+# Shared (#1265), because a private copy of a boot fact is exactly how a
+# fleet-wide predicate forks — the rule declared_bots_strict is already here for.
 #
 # The rung reader matters most: it decides when a bot was DUE, and two answers
-# to that question would let the recorder and the snapshot describe the same
-# boot differently with nothing flagging the disagreement.
+# to that question would describe the same boot differently with nothing
+# flagging the disagreement.
 
 # sysctl_bin — the sysctl binary, or rc 1. Bare `sysctl` is not on the PATH a
 # launchd unit composes (/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:

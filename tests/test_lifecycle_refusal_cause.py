@@ -284,11 +284,12 @@ def test_each_door_names_a_generated_unit_that_differs_from_its_committed_config
     rc = main(["--root", str(worker.root), "--json", *DRIFT_COMMANDS[command]])
     body = json.loads(capsys.readouterr().out)
     expected_rc, code, refusal = _drift_refusal(command)
-    cause = f"current generated unit differs from its committed configuration: {unit} (changed: other mode)"
+    cause = f"a service file is not as it was published: {unit} (changed: other mode)"
     assert (rc, body["ok"], body["error"]["code"]) == (expected_rc, False, code), body
     assert body["error"]["message"] == f"{refusal}: {cause}"
     assert body["data"]["cause"] == cause
     assert body["data"]["drift"] == [{"path": str(unit), "state": "changed: other mode"}]
+    assert body["error"]["hint"].startswith("Move your version of a changed file away, then run claudlobby config apply")
     assert worker.native.actions == []
     # Without --json the same message is the first line on stderr.
     assert main(["--root", str(worker.root), *DRIFT_COMMANDS[command]]) == expected_rc

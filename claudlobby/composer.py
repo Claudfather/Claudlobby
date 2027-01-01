@@ -594,7 +594,7 @@ def _startup_prompt_line(prompt: str) -> str:
     """The bot.conf line that gives a bot its start prompt, word for word.
 
     The prompt is typed into the session as one line, so line breaks and other control characters become a space.
-    Escaped for double quotes; ``selfstart-snapshot.sh`` undoes that when it reads the line back.
+    Escaped for double quotes.
     """
     text = re.sub(r"\s*[\x00-\x1f\x7f-\x9f\u2028\u2029]\s*", " ", prompt).strip()
     return 'STARTUP_PROMPT="' + re.sub(r'([\\"$`])', r"\\\1", text) + '"'
@@ -1893,7 +1893,7 @@ def link_mounts(bot: BotConfig, bot_dir: Path, log) -> None:
     for name, target_path in resolve_mount_sources(bot, bot_dir, log).items():
         link = mounts_dir / name
         if link.is_symlink():
-            if link.resolve() == target_path.resolve():
+            if os.path.realpath(link) == os.path.realpath(target_path):
                 continue
             link.unlink()
         link.symlink_to(target_path)
@@ -1903,8 +1903,8 @@ def resolve_mount_sources(bot: BotConfig, bot_dir: Path, log) -> dict[str, Path]
     """Return allowed mount targets without changing links or creating directories."""
     sources: dict[str, Path] = {}
     for name, target in bot.mounts.items():
-        target_path = Path(target).expanduser()
         try:
+            target_path = Path(target).expanduser()
             resolved = target_path.resolve()
             if not resolved.is_relative_to(Path.home()) and not resolved.is_relative_to(
                 bot_dir
@@ -1913,18 +1913,20 @@ def resolve_mount_sources(bot: BotConfig, bot_dir: Path, log) -> dict[str, Path]
                     f"  mount '{name}': target {target_path} escapes home and bot dir — skipping"
                 )
                 continue
-        except (ValueError, OSError):
-            log(f"  mount '{name}': could not resolve target {target_path} — skipping")
+        except (TypeError, ValueError, OSError, RuntimeError):
+            # TypeError: no text, as after an empty `name:`. RuntimeError: links in a circle, or no such account behind a ~.
+            log(f"  mount '{name}': could not resolve target {target} — skipping")
             continue
         link = bot_dir / "mounts" / name
-        if link.is_symlink():
-            if link.resolve() == target_path.resolve():
+        # os.path, because pathlib raises below a folder that can't be opened, and before Python 3.13 for links in a circle.
+        if os.path.islink(link):
+            if os.path.realpath(link) == os.path.realpath(target_path):
                 sources[name] = target_path
                 continue  # already correct
-        elif link.exists():
+        elif os.path.exists(link):
             log(f"  mount '{name}': non-symlink already exists at {link} — skipping")
             continue
-        if not target_path.exists():
+        if not os.path.exists(target_path):
             log(
                 f"  mount '{name}' target does not exist: {target_path} — creating dangling symlink"
             )

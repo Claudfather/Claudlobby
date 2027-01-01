@@ -27,7 +27,7 @@ fleet:
     account: default
     model: sonnet
     channels: []
-    mcp: []
+    connectors: []
     account_connectors: false
     remote_control: false
     permission_mode: auto

@@ -57,6 +57,11 @@ def case(tmp_path, monkeypatch):
     case.later, _ = _recorded_source(case, tmp_path)
     assert updater._fetch_prepared_target(case.installation, case.later) == case.later
     case.tree = tree
+    _stages_end_as_processes(monkeypatch)
+    return case
+
+
+def _stages_end_as_processes(monkeypatch):
     stage = updater._application_stage
 
     def as_its_own_process(store, name, **options):
@@ -71,7 +76,6 @@ def case(tmp_path, monkeypatch):
             raise updater.UpdateError(f"application stage {name} refused; continue the retained operation") from (
                 subprocess.CalledProcessError(1, ["python3"], stderr=f"{exc}\n"))
     monkeypatch.setattr(updater, "_application_stage", as_its_own_process)
-    return case
 
 
 def _file(text):

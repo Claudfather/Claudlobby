@@ -338,14 +338,15 @@ def _settings_review(record, current, candidate, rendered, rows, package):
     from .active_config import snapshot_context
     from .composer import effective_permission_mode
     from .config_evidence import account_settings_digest, compare_settings, named_proof, open_settings
-    from .config_install import change_effect, missing_review_output
+    from .config_install import change_effect, outputs_put_right
     from .known_values import KNOWN_EFFORTS, is_known_model
     from .local_files import changes as changed_files, for_review, why_left_out
 
     basis = record["publication_basis"]
-    if left_out := why_left_out(rendered.effects.get("local_files"), rendered.data_root):
+    files = basis.get("local_files"), rendered.effects.get("local_files")
+    if left_out := why_left_out(*files, rendered.data_root):
         raise UpdateError(left_out)
-    found = changed_files(basis.get("local_files"), rendered.effects.get("local_files"))
+    found = changed_files(*files)
     comparison = compare_settings(basis["settings"], named_proof(rendered.effects["settings_proof"],
                                                                  rendered.effects.get("settings_gaps", {})), files=found)
     if unknown := [key for key, value in comparison.items() if value == "unknown"]:
@@ -355,12 +356,11 @@ def _settings_review(record, current, candidate, rendered, rows, package):
     review = {"gaps": gaps} if gaps else {}
     if found.moved if found is not None else basis.get("account_settings") != account_settings_digest(rendered, package):
         review["hold"] = "account_review_required"
-    elif missing_review_output(rendered, current):
-        review["hold"] = "output_review_required"
-    if "hold" in review:
         categories.append(review["hold"])
     elif found:
         review["local_files"] = for_review(found)
+    if outputs := outputs_put_right(rendered, current):
+        review["outputs"] = outputs
     if rendered.effects["restart_notice"] != basis["restart_notice"]:
         categories.append("restart_notice")
         after = rendered.effects["restart_notice"]
@@ -1110,13 +1110,14 @@ def _set_aside(store, record):
     """Move what the bot leaves to its place, before any file of the team is written anew: until then the others have the
     rules about its folder, and those about the place they all have. Every bot that restarts is down."""
     import yaml
-    from .bot_left import set_aside
+    from .bot_left import note_lead, set_aside
     edit = record["mission_edit"]
     home, keys = _what_it_leaves(record)
     before = yaml.safe_load(read_current_config(store.root, installation=store.installation)["fleets"][edit["fleet"]]["fleet"])
     record["leaves"]["folder"] = set_aside(store.root, record["request_id"], home, keys, {
         **{key: edit[key] for key in ("fleet", "bot", "bot_uid", "shown")}, "folder": str(home), "keys": str(keys),
         "at": _epoch(), "declared": before["fleet"]["bots"].get(edit["bot"])})
+    note_lead(store.root, edit["fleet"], record["request_id"], before["fleet"].get("manager"))
     store.save(record)
 
 
