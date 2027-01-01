@@ -8,7 +8,7 @@ import shutil
 import stat
 import sys
 
-from . import resources
+from .standalone import resources
 
 
 RUNTIME_EXECUTABLES = ("tmux", "claude", "jq")

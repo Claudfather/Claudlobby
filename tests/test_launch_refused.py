@@ -14,8 +14,8 @@ The launch runs here from start-bot.sh's own text, from its comment through the
 line that adds the session flag, with lib-common sourced and the ERR trap
 installed as the start installs it (a failing command raises a critical
 script_error). Stubbed: the claudlobby CLI (it refuses with the reason the case names, or
-launches), the manager's session check and the two calls beneath the
-manager-pane send. The alert's plane event lands on a served scratch plane and
+launches), the manager's session check and the manager-pane send.
+The alert's plane event lands on a served scratch plane and
 its Telegram send on the tg-post stub.
 """
 
@@ -52,8 +52,7 @@ PRELUDE = r"""
 set -Eeuo pipefail
 install_error_trap "$BOT_DIR"
 check_tmux_session() { return 0; }
-bot_tmux() { return 0; }
-pane_send_verified() { printf 'pane %s %s: %s\n' "$1" "$2" "$3" >> "$RECORD"; }
+bot_tmux_send() { printf 'pane %s %s: %s\n' "$1" "$2" "$3" >> "$RECORD"; }
 """
 
 

@@ -33,6 +33,7 @@ DOOR_FILES = (
 
 def _plane_lib(tmp_path: Path, *, scratch_plane_env, initialize=False) -> tuple[Path, dict]:
     libdir = tmp_path / "lib"
+    (tmp_path / "standalone").symlink_to(LIB_DIR.parent / "standalone", target_is_directory=True)
     libdir.mkdir()
     for name in DOOR_FILES:
         (libdir / name).symlink_to(LIB_DIR / name)

@@ -298,6 +298,19 @@ can't answer them yet (`no_team`).
 A no on the open card that carries that name is recorded as a decline in the same
 run, also when the branch, its review or the task moved meanwhile; without the name
 the card is only closed (`declined`).
+A page that can show pictures says so in the start of an `approve`: `"pictures": true` in
+`answer`, never `false`. Only then, behind the card of a change (`kind: "merge"`), the same
+run sends `picture` frames, since a page that doesn't know them ends its run at the first.
+Earlier versions of Claudlobby refuse a start with that key, so a page asks only a computer
+whose version takes it. They say how a page of exactly that commit looks, taken by this
+computer while the card is open. Each view (`phone`, `desktop`) is a still WebP picture in
+base64 pieces, with the page's path, how many other pages the change touches and whether the
+page goes on below; or the frame says why there is none: `taking`, `no_page`, `needs_build`,
+`no_browser`, `busy` or `failed`. The picture only shows, and it is no proof: a page can
+look different to a person later. It is no part of the card, the recorded answer or its
+checks, no answer waits for it, and it ends with the answer. One is taken at a time: a
+second card gets its own after the first. The frames have 640 KiB of their own beside what
+the run itself may say.
 A decline asked for from the start shows no card and is recorded the same way. Repeating an answer this
 computer already recorded shows no card: it answers `answered` again and resends an unconfirmed notice. The result is
 `state: "answered"` with `decision` and `notified`. The run never does the

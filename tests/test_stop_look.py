@@ -1,4 +1,4 @@
-"""The look a stop takes at a bot before it stops it (supervisor.sh, svc_stop_look).
+"""The look a stop takes at a bot before it stops it (bot_operations._stop_look).
 
 The turn marks decide and the screen only adds a reason to wait, so every screen of a bot doing
 nothing must read `none`: a stop that waited on one would never end. A tmux stand-in on PATH shows
@@ -23,6 +23,8 @@ TMUX = r"""#!/bin/bash
 case " $* " in
     *" has-session "*) [ -z "$TMUX_SAYS" ] || { printf '%s\n' "$TMUX_SAYS" >&2; exit 1; } ;;
     *" capture-pane "*) [ -f "$SCREEN" ] || exit 1; cat "$SCREEN" ;;
+    *" display-message "*) echo '0 0' ;;
+    *" send-keys "*) echo "$*" >> "$SCREEN.sent" ;;
     *" list-panes "*) printf '100\n' ;;
 esac
 """
@@ -37,8 +39,12 @@ def _screen(footer, box="❯\u00a0"):
 
 
 @pytest.fixture
-def look(tmp_path):
+def look(tmp_path, monkeypatch):
     """Look at a bot whose last turn ended ten minutes ago, unless ``marks`` say otherwise."""
+    from types import SimpleNamespace
+
+    from claudlobby.bot_operations import Adapter, _stop_look
+
     stubs, bot = tmp_path / "bin", tmp_path / "bot"
     stubs.mkdir()
     for name, text in (("tmux", TMUX), ("ps", PS)):
@@ -55,15 +61,16 @@ def look(tmp_path):
             os.utime(bot / "data" / name, (time.time() - age,) * 2)
         if screen is not None:
             (tmp_path / "screen").write_text(screen)
-        done = subprocess.run(
-            ["/bin/bash", "-c", '_SUPERVISOR_LIB_DIR="$1"; . "$1/supervisor.sh"; svc_stop_look "$2" "$3" "$4"',
-             "look", str(NATIVE), str(bot), LABEL, str(tmp_path)],
-            env=constructed_env(PATH=f"{stubs}:{os.environ['PATH']}", CLAUDLOBBY_ROOT=str(tmp_path),
-                                SCREEN=str(tmp_path / "screen"), TMUX_SAYS=says, PS_DIR=str(tmp_path),
-                                **env),
-            capture_output=True, text=True, timeout=40)
-        assert done.returncode == 0, done.stderr
-        return done.stdout.removesuffix("\n")
+        with monkeypatch.context() as patch:
+            patch.setenv("PATH", f"{stubs}:{os.environ['PATH']}")
+            patch.setenv("SCREEN", str(tmp_path / "screen"))
+            patch.setenv("TMUX_SAYS", says)
+            patch.setenv("PS_DIR", str(tmp_path))
+            for key, value in env.items():
+                patch.setenv(key, value)
+            spec = SimpleNamespace(bot_dir=bot, label=LABEL, environment={"TMUX_TMPDIR": str(tmp_path)})
+            reason, name = _stop_look(tmp_path, "example", spec, Adapter())
+            return reason + "\t" + (name or "") if reason == "background_command" else reason or "none"
     run.dir = tmp_path
     return run
 
@@ -96,6 +103,12 @@ def test_an_activity_line_named_by_its_task_is_a_step(look):
     assert look("● I looked at the tests… (more tomorrow)\n" + _screen("")) == "none"
 
 
+def test_a_custom_busy_marker_keeps_a_stop_waiting(look):
+    frame = "Building 42\n" + _screen("")
+    assert look(frame) == "none"
+    assert look(frame, KEEPALIVE_BUSY_PATTERNS="^Building [[:digit:]]+$") == "step"
+
+
 def test_an_open_turn_is_a_step_whatever_the_screen_shows(look):
     menu = (SCREENS / "compact-question-menu.txt").read_text()
     assert look(menu, marks={".turn-open": 0}) == "step"
@@ -120,14 +133,12 @@ def test_a_turn_that_only_just_ended_is_given_its_moment(look):
 
 
 @pytest.mark.parametrize("settle, ago", [("0120", 100), ("090", 60)])
-def test_a_leading_zero_in_the_settle_time_is_read_in_base_10(look, settle, ago):
-    slept = look.dir / "slept"
-    sleep = look.dir / "bin" / "sleep"
-    sleep.write_text(f'#!/bin/bash\nprintf "%s\\n" "$1" >> "{slept}"\n')
-    sleep.chmod(0o755)
+def test_a_leading_zero_in_the_settle_time_is_read_in_base_10(look, settle, ago, monkeypatch):
+    slept = []
+    monkeypatch.setattr(time, "sleep", slept.append)
     assert look(_screen(""), marks={".turn-ended": ago}, COMPACT_TURN_SETTLE_S=settle) == "none"
-    assert slept.exists(), "no wait for the turn that had just ended"
-    assert 0 < int(slept.read_text().split()[0]) <= int(settle) - ago
+    assert slept, "no wait for the turn that had just ended"
+    assert 0 < slept[0] <= int(settle) - ago
 
 
 def test_a_background_command_is_named_by_its_program_and_never_by_its_arguments(look):
@@ -169,12 +180,13 @@ def test_a_count_in_the_answer_or_in_a_hint_is_no_background_command(look):
 
 
 def _send(tmp_path, *, accepted=""):
+    (tmp_path / "screen.sent").unlink(missing_ok=True)
     return subprocess.run(
-        ["/bin/bash", "-c", '. "$1/lib-common.sh"; pane_await_input_box() { printf reached; }; '
-         'pane_capture() { printf "❯ \\n"; }; _pane_leave_mode() { :; }; '
-         '_pane_send_payload() { echo typed; return 1; }; '
+        ["/bin/bash", "-c", '. "$1/lib-common.sh"; '
          f'pane_send_verified {LABEL} worker hello', "send", str(NATIVE)],
         env=constructed_env(CLAUDLOBBY_ROOT=str(tmp_path),
+                            TMUX_BIN=str(tmp_path / "tmux"), SCREEN=str(tmp_path / "screen"),
+                            PANE_SEND_SHOWN_TICKS="0",
                             PANE_SEND_ACCEPTED=accepted),
         capture_output=True, text=True, timeout=20)
 
@@ -184,9 +196,15 @@ def test_a_stopping_bot_takes_no_new_message_and_the_sender_is_told_why(tmp_path
 
     requests = tmp_path / "state/stop-requests"
     requests.mkdir(parents=True)
-    assert "typed" in _send(tmp_path).stdout
+    (tmp_path / "tmux").write_text(TMUX)
+    (tmp_path / "tmux").chmod(0o755)
+    (tmp_path / "screen").write_text(_screen("⏵⏵ auto mode on"))
+    sent = tmp_path / "screen.sent"
+    _send(tmp_path)
+    assert "hello" in sent.read_text()
     (requests / f"{LABEL}.json").write_text("{}")
     refused = _send(tmp_path)
-    assert refused.returncode == 4 and "typed" not in refused.stdout
+    assert refused.returncode == 4 and not sent.exists()
     assert any(line.decode() in refused.stderr and "a stop is on record" in why for line, why in _REFUSALS.items())
-    assert "typed" in _send(tmp_path, accepted="1").stdout  # one it was already owed
+    _send(tmp_path, accepted="1")
+    assert "hello" in sent.read_text()  # one it was already owed

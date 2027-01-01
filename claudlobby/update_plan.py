@@ -11,6 +11,7 @@ from pathlib import Path
 import plistlib
 import re
 import subprocess
+import sys
 import time
 
 from .command_result import CommandFailure
@@ -18,7 +19,7 @@ from .commands.operator_context import _read_operator_context
 from .git_update import (UpdateError, _digest, _git_tool, _lock_bytes, _pending,
                          _record_stamp, _remaining, prepared_source, read_update)
 from .paths import _iter_fleet_dirs
-from .resources import get_resources
+from .standalone.resources import get_resources
 from .stop_record import stop_evidence
 from .supervision_inventory import Adapter, _catalog, _moved, read_bounded_regular, read_settled
 
@@ -171,9 +172,14 @@ def summarize(installation, head, requested, inputs, deadline):
     if package.source_revision != head:
         return {**header, "blockers": ["source_changed"]}
 
+    runner = None
+    if sys.platform == "darwin":
+        from .standalone.supervisor_launchd import run_forecast_probe
+        runner = run_forecast_probe
+
     def gate(until=deadline):
         _remaining(until)
-        adapter = Adapter(package, batch_launchd=True, remaining=lambda: _remaining(until))
+        adapter = Adapter(package, runner=runner, batch_launchd=True, remaining=lambda: _remaining(until))
         return _read_operator_context(root, adapter=adapter)
 
     def changed():

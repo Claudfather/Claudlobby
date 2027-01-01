@@ -36,6 +36,7 @@ def _pulse_lib(tmp_path, capture, *, matcher_stub=None):
     (and, for the refused-overdue pin, a dispatch-overdue.py that refuses)."""
     libdir = tmp_path / "lib"
     libdir.mkdir()
+    (tmp_path / "standalone").symlink_to(LIB.parent / "standalone", target_is_directory=True)
     for f in LIB.iterdir():
         if f.name == "tg-post.sh" or (matcher_stub and f.name == "dispatch-overdue.py"):
             continue

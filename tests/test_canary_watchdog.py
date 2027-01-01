@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from claudlobby.standalone.supervisor import UnitState
 from claudlobby import canary
 from claudlobby.canary_agent import (
     MANAGER_CONTROLS, DRAFT_TEXT, WORKER_EXIT, WORKER_IDLE, _manager_control,
@@ -64,11 +65,10 @@ def test_unproved_server_never_reaches_stop(fixture, monkeypatch, scratch_plane_
     fixture.mark("a" * 64)
 
     class Reader:
-        def read(self, verb, path, target):
-            assert verb == "svc_inventory_state"
+        def unit_state(self, path, target):
             if bad == "unloaded" and target == "target":
-                return "unchanged unloaded inactive"
-            return "unchanged loaded active"
+                return UnitState("unchanged", "unloaded", "inactive")
+            return UnitState("unchanged", "loaded", "active")
 
     def read(bot):
         worker = bot.name == "worker"
@@ -121,11 +121,12 @@ def test_server_fault_excludes_private_cli_replacement_through_stop(fixture, mon
         return {}, binding
 
     class Adapter:
-        def read(self, verb, *args):
+        def stop_private_server(self, *args):
+            from claudlobby.standalone.supervisor import ActivationResult
             assert args == binding
             competing_restart()  # after verification, at the effect boundary
-            calls.append(verb)
-            return "effect-attempted\n"
+            calls.append("stop_private_server")
+            return ActivationResult(True, 0)
 
     monkeypatch.setattr(canary, "Adapter", lambda _: Adapter())
     monkeypatch.setattr(canary, "_published", lambda *_: (None, [], {}))
@@ -134,7 +135,7 @@ def test_server_fault_excludes_private_cli_replacement_through_stop(fixture, mon
         canary.exercise(fixture.id, "crash", server=True)
     assert not calls
     canary.exercise(fixture.id, "crash", server=True)
-    assert calls == ["verified", "svc_activation_stop_private_server"]
+    assert calls == ["verified", "stop_private_server"]
     with _operation_lock(root, "bot start"):
         pass  # released after the single effect
 
@@ -271,6 +272,8 @@ def test_sweep_timeout_drains_the_group_and_releases_the_lease(fixture, monkeypa
 
 @pytest.mark.parametrize("bots", [canary.BOTS, ("manager",)])
 def test_linux_registration_is_private_exact_and_idempotent(fixture, monkeypatch, bots):
+    from claudlobby.standalone.supervisor import ActivationResult
+
     monkeypatch.setenv("HOME", str(fixture.base / "home"))
     native = canary.Native("Linux", "", fixture.base, (fixture.base,))
     files = list(native.files(fixture))
@@ -280,7 +283,12 @@ def test_linux_registration_is_private_exact_and_idempotent(fixture, monkeypatch
     monkeypatch.setattr(daemon, "probe_daemon_info", lambda _: {
         "cli": str(fixture.install.cli), "root": str(fixture.install.data_root)})
     monkeypatch.setattr(canary.Canary, "command", lambda *_: {"state": "running"})
-    started = canary._start(fixture, SimpleNamespace(read=lambda *_: None), native, bots=bots)
+    def enroll(source, file, target):
+        assert (file, target) == files[-1][1:3]
+        assert source == fixture.install.data_root / "runtime/_host/timers" / file.name
+        return ActivationResult(True, 0)
+
+    started = canary._start(fixture, SimpleNamespace(bot_enroll=enroll), native, bots=bots)
     assert tuple(started) == bots
     expected = {path for bot, path, _, _ in files if bot}
     assert {entry.readlink() for entry in directory.iterdir()} == expected

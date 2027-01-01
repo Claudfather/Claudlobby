@@ -10,7 +10,8 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from claudlobby import git_update as updater, mcp_direct, resources
+from claudlobby import git_update as updater, mcp_direct
+from claudlobby.standalone import resources
 from claudlobby.active_config import read_current_config
 from claudlobby.commands import host_env_cache
 from claudlobby.git_update import UpdateError, read_update

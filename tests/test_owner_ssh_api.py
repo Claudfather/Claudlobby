@@ -2304,7 +2304,7 @@ def test_api_admission_binds_current_source_without_a_finish_tuple(
     from claudlobby.commands import owner_api_stdio, owner_stdio
     from claudlobby.commands.owner_setup_consent import FixedOwnerProfile
     from claudlobby.commands.owner_stdio import StdioRefused
-    from claudlobby.installation import Installation
+    from claudlobby.standalone.installation import Installation
     from claudlobby.plane.owner_ssh import SSHSessionSource
 
     paths, request, *_ = darwin_fixed_profile

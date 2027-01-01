@@ -1,0 +1,100 @@
+{
+  "systemd": {
+    "status": 0,
+    "stdout": "Id=worker.service\nLoadState=loaded\nActiveState=active\nSubState=running\nUnitFileState=enabled\nFragmentPath=/fixture/worker.service\nControlGroup=\nMainPID=42\nControlPID=0\n",
+    "argv": [
+      [
+        "systemctl",
+        "--user",
+        "show",
+        "--property=Id,LoadState,ActiveState,UnitFileState,FragmentPath,WorkingDirectory,Environment,ExecStart,DropInPaths,NeedDaemonReload,Triggers,TriggeredBy",
+        "worker.service"
+      ]
+    ],
+    "stderr": ""
+  },
+  "group": {
+    "status": 0,
+    "stdout": "Id=worker.service\nLoadState=loaded\nActiveState=active\nSubState=running\nUnitFileState=enabled\nFragmentPath=/fixture/worker.service\nControlGroup=\nMainPID=42\nControlPID=0\n\nId=b.timer\n",
+    "argv": [
+      [
+        "systemctl",
+        "--user",
+        "show",
+        "--property=Id,LoadState,ActiveState,UnitFileState,FragmentPath,WorkingDirectory,Environment,ExecStart,DropInPaths,NeedDaemonReload,Triggers,TriggeredBy",
+        "worker.service",
+        "b.timer"
+      ]
+    ],
+    "stderr": ""
+  },
+  "option": {
+    "status": 3,
+    "stdout": "",
+    "argv": [],
+    "stderr": ""
+  },
+  "gui": {
+    "status": 0,
+    "stdout": "gui/501/worker = {\n}\n",
+    "argv": [
+      [
+        "launchctl",
+        "manageruid"
+      ],
+      [
+        "launchctl",
+        "managername"
+      ],
+      [
+        "launchctl",
+        "print",
+        "gui/501/worker"
+      ]
+    ],
+    "stderr": ""
+  },
+  "other-user": {
+    "status": 3,
+    "stdout": "",
+    "argv": [
+      [
+        "launchctl",
+        "manageruid"
+      ],
+      [
+        "launchctl",
+        "managername"
+      ],
+      [
+        "launchctl",
+        "manageruid"
+      ],
+      [
+        "launchctl",
+        "managername"
+      ]
+    ],
+    "stderr": ""
+  },
+  "failed": {
+    "status": 1,
+    "stdout": "",
+    "argv": [
+      [
+        "launchctl",
+        "manageruid"
+      ],
+      [
+        "launchctl",
+        "managername"
+      ],
+      [
+        "launchctl",
+        "print",
+        "gui/501/worker"
+      ]
+    ],
+    "stderr": ""
+  }
+}

@@ -44,7 +44,6 @@ WRAPPED = {
     "test_alert_recipient.sh": "test_alert_recipient",
     "test_boot_capture.sh": "test_boot_capture",
     "test_plane_emit.sh": "test_plane_emit_shim",
-    "test_selfstart_snapshot.sh": "test_selfstart_snapshot",
 }
 RUN_HERE = [suite for suite in SH_SUITES if suite not in WRAPPED]
 

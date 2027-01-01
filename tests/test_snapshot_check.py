@@ -17,7 +17,7 @@ import pytest
 from claudlobby import active_config
 from claudlobby.config import telegram_channel_rel
 from claudlobby.config_plan import PlanError
-from claudlobby.installation import Installation
+from claudlobby.standalone.installation import Installation
 from claudlobby.runtime_admission import wrap_unit_argv
 
 REVISION = "a" * 40

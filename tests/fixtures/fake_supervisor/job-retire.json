@@ -1,0 +1,9 @@
+{
+  "Linux-mask": {"status": 0, "commands": ["--user unmask --runtime job.timer", "--user daemon-reload", "--user show --property=Id,LoadState,ActiveState,SubState,UnitFileState,FragmentPath,ControlGroup,MainPID,ControlPID job.timer", "--user show --property=Id,LoadState,ActiveState,SubState,UnitFileState,FragmentPath,ControlGroup,MainPID,ControlPID job.timer"]},
+  "Linux-none": {"status": 0, "commands": ["--user daemon-reload", "--user show --property=Id,LoadState,ActiveState,SubState,UnitFileState,FragmentPath,ControlGroup,MainPID,ControlPID job.timer", "--user show --property=Id,LoadState,ActiveState,SubState,UnitFileState,FragmentPath,ControlGroup,MainPID,ControlPID job.timer"]},
+  "Linux-foreign": {"status": 3, "commands": []},
+  "Linux-file": {"status": 3, "commands": []},
+  "Linux-failed": {"status": 0, "commands": ["--user daemon-reload", "--user show --property=Id,LoadState,ActiveState,SubState,UnitFileState,FragmentPath,ControlGroup,MainPID,ControlPID job.timer", "--user reset-failed job.timer", "--user show --property=Id,LoadState,ActiveState,SubState,UnitFileState,FragmentPath,ControlGroup,MainPID,ControlPID job.timer"]},
+  "Linux-running": {"status": 3, "commands": ["--user daemon-reload", "--user show --property=Id,LoadState,ActiveState,SubState,UnitFileState,FragmentPath,ControlGroup,MainPID,ControlPID job.timer", "--user show --property=Id,LoadState,ActiveState,SubState,UnitFileState,FragmentPath,ControlGroup,MainPID,ControlPID job.timer"]},
+  "Darwin-loaded": {"status": 3, "commands": []}
+}

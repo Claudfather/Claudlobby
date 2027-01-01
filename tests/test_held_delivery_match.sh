@@ -21,8 +21,17 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 FIXTURE_DIR="$SCRIPT_DIR/fixtures/pane-states"
 
-# shellcheck source=../claudlobby/_runtime_scripts/lib-common.sh
-. "$REPO_DIR/claudlobby/_runtime_scripts/lib-common.sh"
+# Exercise the same pure reader as both the sender and the later watchdog look.
+held_delivery_match() {
+    printf '%s' "$1" | python3 -I -S -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+from standalone.pane_state import held_delivery
+verdict, match = held_delivery(sys.stdin.buffer.read().decode(), sys.argv[2], sys.argv[3])
+print(verdict)
+sys.exit(match is None)
+' "$REPO_DIR/claudlobby" "$2" "$3"
+}
 set +e
 
 passed=0
@@ -148,7 +157,7 @@ check_before held "text: the trailer names the message, whatever the box held" 0
 
 # --- the box starts at the line whose glyph sits at column 0 (#3041) -------------
 # A '>' or a quoted glyph that the wrap puts at the start of a row is not the
-# box's first line (see _held_box_region).
+# box's first line (see pane_state._held_box).
 check "text: a quoted '>' line the wrap puts at a row's start" 0 text \
     "$(box "$ENVELOPE Part 5 of 5. Your rule, quoted:" "> a pinned note is evidence, so nothing else is written into it." "$TRAILER")"
 check "text: a quoted prompt glyph the wrap puts at a row's start" 0 text \

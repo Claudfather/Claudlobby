@@ -340,12 +340,12 @@ def test_a_busy_answer_counts_only_when_asked(tmp_path):  # noqa: F811
     asked = []
 
     def runner(command, **kwargs):
-        asked.append(command[-1])
-        return SimpleNamespace(stdout=b"box-v1\tbusy\n")
+        asked.append(command)
+        return SimpleNamespace(returncode=0, stdout=_BUSY_EMPTY.encode())
 
-    assert message_transport.read_box(package, destination, runner=runner) == "unknown"
+    assert message_transport.read_box(package, destination, runner=runner) == "empty"
     assert message_transport.read_box(package, destination, runner=runner, busy=True) == "busy"
-    assert asked == ["worker", "busy"], "a plain read's command is unchanged"
+    assert asked == [["tmux", "-L", "private-none", "capture-pane", "-t", "=worker:", "-p", "-e"]] * 2
 
 
 _MSG = "msg_" + "e" * 32

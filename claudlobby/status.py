@@ -304,57 +304,10 @@ def _check_tmux_sessions(fleet, paths, bots=None, unanswered: set[str] | None = 
     return alive
 
 
-def _check_systemd_service(bot_id: str, service_label: str = "") -> tuple[bool, str]:
-    """Check systemd user unit. Returns (active, sub_state).
-
-    Keys off the BOT_SERVICE label the installer names the unit after
-    (``com.<fleet>.<bot>.service``), mirroring the launchd path; falls back to
-    the bare bot id only for a pre-BOT_SERVICE bot.conf.
-    """
-    label = service_label or bot_id
-    unit = f"{label}.service"
+def _check_service(adapter, label: str) -> tuple[bool, str]:
+    """Legacy display only. No answer is distinct from the manager's literal unknown substate."""
     try:
-        out = subprocess.run(
-            [
-                "systemctl",
-                "--user",
-                "show",
-                unit,
-                "--property=ActiveState,SubState",
-                "--no-pager",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        if out.returncode != 0:
-            return False, "not-found"
-        props = {}
-        for line in out.stdout.splitlines():
-            if "=" in line:
-                k, _, v = line.partition("=")
-                props[k.strip()] = v.strip()
-        active = props.get("ActiveState", "") == "active"
-        sub = props.get("SubState", "unknown")
-        return active, sub
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        # The 5s timeout expires under host load — exactly when this dashboard
-        # gets read.
-        return False, _SVC_UNDETERMINED
-
-
-def _check_launchd_service(bot_id: str, service_label: str) -> tuple[bool, str]:
-    """Check launchd service. Returns (active, sub_state)."""
-    try:
-        out = subprocess.run(
-            ["launchctl", "print", f"gui/{os.getuid()}/{service_label}"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        if out.returncode != 0:
-            return False, "not-found"
-        return True, "running"
+        return adapter.service_status(label)
     except (FileNotFoundError, subprocess.TimeoutExpired):
         return False, _SVC_UNDETERMINED
 
@@ -596,6 +549,9 @@ def collect_fleet_status(
     session_processes = session_process.read(pids, paths.lib) if pids else {}
     current_services = (_current_service_observations(fleet, paths, bots)
                         if paths.package.installation is not None else None)
+    if current_services is None:
+        from .standalone.supervision_inventory import Adapter
+        legacy = Adapter(paths.package)
     is_linux = platform.system() == "Linux"
     now = datetime.now(timezone.utc)
 
@@ -687,10 +643,8 @@ def collect_fleet_status(
             bs.service_active = service_running(current_services[bot_id], bs.tmux_alive)
             if bs.session_undetermined and service_running(current_services[bot_id], True) != bs.service_active:
                 bs.service_sub = _SVC_UNDETERMINED  # it runs if the session does
-        elif is_linux:
-            bs.service_active, bs.service_sub = _check_systemd_service(bot_id, label)
-        elif label:
-            bs.service_active, bs.service_sub = _check_launchd_service(bot_id, label)
+        elif is_linux or label:
+            bs.service_active, bs.service_sub = _check_service(legacy, label or bot_id)
 
         # the plane: heartbeat + pane state, then utilization over the series
         bs.plane_unreachable = plane_unreachable

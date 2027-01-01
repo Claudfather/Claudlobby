@@ -111,7 +111,7 @@ sys.path.insert(0, checkout)
 from claudlobby.config import load_fleet
 from claudlobby.composer import compose_fleet_timers
 from claudlobby.paths import Paths
-from claudlobby.resources import get_resources
+from claudlobby.standalone.resources import get_resources
 
 fleet, _ = load_fleet(Path(fleet_dir) / "fleet.yaml")
 paths = Paths(root=Path(checkout), fleet_dir=Path(fleet_dir), package=get_resources())

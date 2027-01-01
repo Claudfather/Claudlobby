@@ -26,7 +26,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from claudlobby import answers_to_send, application_messages, application_questions, git_projects, message_operations, message_transport
-from claudlobby import git_update as updater, stop_request, task_operations as tasks, task_questions
+from claudlobby import git_update as updater, page_picture, stop_request, task_operations as tasks, task_questions
 from claudlobby import task_permissions as permissions, workstream_operations
 from claudlobby.bot_left import keys_of
 from claudlobby.bot_operations import BotLifecycleError
@@ -57,7 +57,7 @@ from claudlobby.stop_record import write_stop
 from claudlobby.task_queries import list_task_escalations
 from claudlobby.task_state import TASK_EMITTER
 from claudlobby.team_from_choices import Differs, OneMore
-from claudlobby.update_job import update_job_label
+from claudlobby.standalone.update_job import update_job_label
 from claudlobby.update_services import WaitsAtFirstUse
 from tests import (test_host_install as host, test_host_start_again as again, test_linux_system_preinstall as root_steps, test_owner_computer_run as link_run,
                    test_plane_owner_connected_actions_http as actions_door,
@@ -1121,6 +1121,9 @@ class Guide(OwnerStdio):
         else:
             return
         says.update(version=1, seq=sum("page" in line for line in self.frames) + 1, session_id=frame["session_id"])
+        self._say(says)
+
+    def _say(self, says):
         self.frames.append({"page": says})
         os.write(self._page, frame_bytes(says))
 
@@ -1128,6 +1131,42 @@ class Guide(OwnerStdio):
         self._heard.close()
         for end in (self.incoming, self.outgoing, self._page):
             os.close(end)
+
+
+class Looks(Guide):
+    """The same page, whose person looks at all that comes beside the card and then closes it without an answer."""
+    _later = None
+
+    def _say(self, says):
+        if says["type"] == "decide":
+            self._later = {**says, "approve": False, "actor_alias": None}
+        else:
+            super()._say(says)
+
+    def _wait(self, remaining):
+        while self._beside is not None:
+            if line := self._next_beside():
+                os.write(self.outgoing, line)
+                self.frames.append({"computer": json.loads(self._heard.readline())})
+        if self._later:
+            later, self._later = self._later, None
+            super()._say(later)
+        return super()._wait(remaining)
+
+
+class Pictures:
+    """What ``page_picture.Beside`` says of a small page: that it starts, and one picture in one piece."""
+
+    def __init__(self, _root, _repository, commit):
+        picture = page_picture.Picture("phone", 780, 1688, False, b"RIFF....WEBP, the picture's bytes")
+        self._bodies = [{"commit": commit, "none": "taking"},
+                        *({"commit": commit, **body} for body in page_picture.pieces(page_picture.Page("index.html", 1), picture)), None]
+
+    def next(self):
+        return self._bodies.pop(0)
+
+    def close(self):
+        pass
 
 
 def message_context(samples, computer, profile):  # noqa: F811
@@ -1369,7 +1408,7 @@ def link_over_run(tmp_path, monkeypatch):  # noqa: F811
 @pytest.fixture
 def first_setup(owner_clock, tmp_path, monkeypatch):
     """The computer guide on a computer nobody has set up yet, from its first card to its last."""
-    from claudlobby.update_job import RESTART_NOTICE, RUN
+    from claudlobby.standalone.update_job import RESTART_NOTICE, RUN
     samples, website = Samples(), guide._WORKSPACE_ORIGINS
     computer = link_run.Computer(tmp_path, monkeypatch)
     case, home = computer.case, tmp_path / "home"
@@ -1429,7 +1468,7 @@ def root(tmp_path, monkeypatch):
             names = argv[argv.index("--") + 1:]
             if "gh" in names and not offered:
                 raise module.Refusal("native_inspection_failed")
-            return (jq if "jq" in names else "") + (gh if "gh" in names else "")
+            return (jq if "jq" in names else "") + (gh if "gh" in names else "") + (root_steps.PAGE_LIBRARIES if "libnss3" in names else "")
 
         patched.setattr(module, "native", apt)
         plan("read-the-package-lists-again", "index-refresh")
@@ -1692,6 +1731,16 @@ def answers(moment, setup_authority, profile, estate, tmp_path, monkeypatch):  #
     with team_start._broken(answer_run._receipt(records, deploy)):
         waiting("a-team-it-cannot-read-in-full")
     run("said-no-to-the-card", merge.permission_id, channel=team_run.Channel(decline=True))
+    channel = Looks(answer={"permission_id": merge.permission_id, "decision": "approve", "pictures": True})
+    with monkeypatch.context() as shown:
+        shown.setattr(owner_stdio, "time", SimpleNamespace(time=lambda: float(NOW), monotonic=time.monotonic))
+        shown.setattr(page_picture, "Beside", Pictures)
+        channel.hello()
+        asked = channel.start(computer=True)["answer"]
+        with pytest.raises(StdioRefused, match="declined"):
+            answered(asked, StdioGuideConsent(channel))
+    channel.close()
+    samples.add("runs/answer", "a-picture-beside-the-card", request={"answer": asked}, frames=channel.frames)
     run("yes-to-a-merge", merge.permission_id)
     run("yes-to-something-else", deploy.permission_id)
     spend = records.ask(records.task("Buy a web address"), "spend", "12 USD for one year", "Once")

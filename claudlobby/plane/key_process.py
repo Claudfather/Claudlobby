@@ -240,7 +240,7 @@ class _Work:
 
 def _for_the_service(root: Path, step: Callable[[], dict]) -> dict:
     """What ``step`` comes to, when this process belongs to the owner service of ``root``. A bot that starts it is refused."""
-    from ..resources import get_resources
+    from ..standalone.resources import get_resources
     from .owner_access import AccessDenied
     from .owner_service import _ACTION_MARKERS, admitted_action
 

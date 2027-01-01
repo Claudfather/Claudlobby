@@ -401,7 +401,7 @@ def test_it_works_for_the_owner_service_alone(native_owner_gateway, monkeypatch,
             monkeypatch.delenv(name)
     else:
         host.external_result = {"service": 1, "another process": 0, "nobody knows": 3}[who]
-    monkeypatch.setattr("claudlobby.resources.get_resources", lambda: adapter.package)
+    monkeypatch.setattr("claudlobby.standalone.resources.get_resources", lambda: adapter.package)
     taken: list[str] = []
 
     def step() -> dict:

@@ -993,7 +993,7 @@ def test_the_lib_door_and_the_registry_spell_the_knob_the_same_way():
     assert "PANE_SEND_CHUNK_BYTES" in body
     # the loud line the fold added, so an off switch is visible in the logs of
     # the host it is off on
-    assert "chunking OFF (PANE_SEND_CHUNK_BYTES=0)" in body
+    assert "chunking OFF (PANE_SEND_CHUNK_BYTES=0)" in (REPO / "claudlobby/standalone/pane_send.py").read_text()
     assert "pane-send-chunking" in body   # the door points at its registry row
 
 

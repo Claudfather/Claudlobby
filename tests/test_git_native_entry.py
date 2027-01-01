@@ -12,14 +12,14 @@ import time
 
 import pytest
 
-from claudlobby.installation import install_launcher, native_start_fence
+from claudlobby.standalone.installation import install_launcher, native_start_fence
 from claudlobby.runtime_admission import wrap_unit_argv
 from tests.conftest import constructed_env
 from tests.test_package_resources import REPO, _run, _source_installation
 
 
 def test_launcher_setup_refuses_wrong_record_before_creating_coordination_state(tmp_path):
-    from claudlobby.installation import Installation, InstallationError
+    from claudlobby.standalone.installation import Installation, InstallationError
     installation = _source_installation(tmp_path)
     other = Installation(installation.directory, tmp_path / "wrong-data")
     with pytest.raises(InstallationError, match="recorded paths"):
@@ -161,7 +161,7 @@ def test_keepalive_job_binds_the_admitted_roster(native, native_shell):
 
 @pytest.mark.parametrize("scheduled", [False, True])
 def test_both_sweeps_admit_local_and_external_published_teams(native, tmp_path, scheduled):
-    from claudlobby.installation import InstallationError, sweep_roster
+    from claudlobby.standalone.installation import InstallationError, sweep_roster
 
     installation, _, snapshot, save, _, _ = native
     roots = {"example": installation.data_root / "local/example", "alpha": tmp_path / "external"}
@@ -311,7 +311,7 @@ def test_native_and_short_cli_cannot_enter_during_cutover_exclusion(native):
 
 @pytest.mark.parametrize("entry", ["native-command", "native-cli", "short-cli"])
 def test_lock_covers_cli_lifetime_but_not_native_service_lifetime(native, entry):
-    from claudlobby.installation import InstallationError
+    from claudlobby.standalone.installation import InstallationError
     installation, marker, snapshot, save, _, _ = native
     released = installation.data_root / "finish"
     program = ("import pathlib,time; "
@@ -412,7 +412,7 @@ def test_the_stamp_names_when_its_process_started_not_when_it_stamped():
     kernel's clock tick and a scheduling delay."""
     late = 2
     code = ("import sys, time; time.sleep(float(sys.argv[2])); sys.path.insert(0, sys.argv[1]); "
-            "from claudlobby.installation import _unit_started; print(_unit_started())")
+            "from claudlobby.standalone.installation import _unit_started; print(_unit_started())")
     before = time.monotonic()
     child = subprocess.Popen([sys.executable, "-I", "-c", code, str(REPO), str(late)],
                              stdout=subprocess.PIPE, text=True)
@@ -638,7 +638,7 @@ def _await_native_shell(process, marker):
 
 @pytest.mark.parametrize("operation", ["start-bot", "keepalive"])
 def test_actual_shell_admission_holds_lock_and_resolves_recorded_python(native_shell, operation):
-    from claudlobby.installation import InstallationError
+    from claudlobby.standalone.installation import InstallationError
     installation, _, _, start = native_shell
     process = start(operation)
     try:
@@ -818,7 +818,7 @@ def test_generated_bot_cli_symlink_uses_stable_installation_and_preserves_fences
                    "CLAUDLOBBY_INSTALLATION": str(installation.directory)}
     if binding == "foreign-installation":
         # Even a real alternative record cannot retarget this launcher alias.
-        from claudlobby.installation import Installation, write_installation
+        from claudlobby.standalone.installation import Installation, write_installation
         other = Installation(installation.directory.parent / "other-installation",
                              installation.data_root.parent / "other-data")
         other.directory.mkdir()
