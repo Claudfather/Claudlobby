@@ -1,8 +1,7 @@
 """The failed-units read (#2532): which owned units are failed, or running, now.
 
 The selected plan's unit manifest is played by planned_units returning
-declarations, and the native state by a fake adapter's svc_inventory_failed
-text. The systemd blocks keep the shape `systemctl --user show` printed on a
+declarations, and the native state by a fake adapter using the native readers. The systemd blocks keep the shape `systemctl --user show` printed on a
 systemd 252 host (Result and ExecMainStatus first); the launchd rows are a test
 double in launchctl list's grammar, since no Mac ran this.
 """
@@ -15,9 +14,10 @@ from types import SimpleNamespace
 import pytest
 
 from claudlobby import activation_state, active_config, config_plan, config_units
-from claudlobby.installation import Installation
+from claudlobby.standalone.installation import Installation
 import os
 from claudlobby.failed_units import read_failed_units
+from claudlobby.standalone import supervisor_systemd, supervisor_launchd
 from claudlobby.supervision_inventory import InventoryError, UnitDeclaration
 
 RELEASE = ""
@@ -35,14 +35,19 @@ DARWIN = (_declared("com.t.creds-check.plist", "fleet", "F"), _declared("claudlo
 
 
 class FakeAdapter:
+    def catalog(self):
+        return self.read("svc_inventory_catalog")
+
     def __init__(self, text="", error=None):
         self.text, self.error, self.calls = text, error, []
 
-    def read(self, function, *args):
-        self.calls.append((function, *args))
+    def failed_units(self):
+        self.calls.append(("failed_units",))
         if self.error:
             raise self.error
-        return self.text
+        manager, _, body = self.text.partition("\n")
+        reader = supervisor_launchd if manager == "manager\tDarwin" else supervisor_systemd
+        return reader.parse_failed_units(body)
 
 
 @pytest.fixture
@@ -66,7 +71,6 @@ def selected(monkeypatch):
                 "environment":dict(d.environment),"fleet":d.fleet,"bot":d.bot,"service":d.service,"platform":manager}
                 for d in (DARWIN if manager=="Darwin" else LINUX)]}
     monkeypatch.setattr(FakeAdapter,"__init__",initialize)
-    original_read=FakeAdapter.read
     def read(self,function,*args):
         if function=="svc_inventory_catalog":
             self.calls.append((function,*args))
@@ -75,8 +79,8 @@ def selected(monkeypatch):
             domain=scene["snapshot"]["supervision"]["domain"]
             return (f"manager\t{manager}\n" + (f"domain\t{domain}\n" if domain else "")
                     + "directory\t/units\n" + ("PID\tStatus\tLabel\n" if manager == "Darwin" else ""))
-        return original_read(self,function,*args)
-    monkeypatch.setattr(FakeAdapter,"read",read)
+        pytest.fail(function)
+    monkeypatch.setattr(FakeAdapter,"read",read,raising=False)
     return scene
 
 
@@ -162,10 +166,6 @@ def test_a_launchd_job_whose_last_exit_was_zero_is_not_listed(selected):
 
 
 @pytest.mark.parametrize("text, message", [
-    ("", "named no manager"),
-    ("Linux\n", "named no manager"),
-    ("manager\tLinux", "named no manager"),
-    ("manager\tSunOS\n", "named no manager"),
     ("manager\tLinux\nId=a.service\nActiveState\n", "ambiguous native unit properties"),
     ("manager\tLinux\nId=a.service\nId=b.service\nActiveState=failed\n", "ambiguous native unit properties"),
     ("manager\tLinux\nResult=exit-code\nId=a.service\n", "no Id or ActiveState"),
@@ -214,11 +214,18 @@ def test_a_changed_committed_installation_refuses(selected):
         _read(_systemd())
 
 
+def test_manager_must_still_agree_with_the_catalog(selected):
+    adapter = FakeAdapter(_systemd())
+    adapter.text = "manager\tDarwin\nPID\tStatus\tLabel\n"
+    with pytest.raises(InventoryError, match="manager changed"):
+        read_failed_units(Path("/root"), adapter=adapter)
+
+
 def test_an_adapter_that_cannot_read_refuses(selected):
-    adapter = FakeAdapter(error=InventoryError("svc_inventory_failed failed (3): no user manager"))
+    adapter = FakeAdapter(error=InventoryError("failed_units failed (3): no user manager"))
     with pytest.raises(InventoryError, match="no user manager"):
         read_failed_units(Path("/root"), adapter=adapter)
-    assert adapter.calls == [("svc_inventory_catalog",),("svc_inventory_failed",)]
+    assert adapter.calls == [("svc_inventory_catalog",),("failed_units",)]
 
 
 from tests.test_git_composition import candidate  # noqa: F401
@@ -234,8 +241,7 @@ class _GitFailedNative(FakeAdapter):
         self.calls.append((function, *args))
         if function == 'svc_inventory_catalog':
             return f'manager\tLinux\ndirectory\t{self.directory}\n'
-        assert function == 'svc_inventory_failed'
-        return self.text
+        pytest.fail(function)
 
 
 def test_git_failed_units_use_committed_ownership_and_do_not_silence_alerts_for_drift(git_bot_binding, monkeypatch):
@@ -254,7 +260,7 @@ def test_git_failed_units_use_committed_ownership_and_do_not_silence_alerts_for_
     assert [(row['unit'], row['scope'], row['fleet'], row['bot']) for row in result['units']] == [
         ('com.example.lead.service', 'bot', 'example', 'lead')]
     assert result['declared'] == 1
-    assert native.calls == [('svc_inventory_catalog',), ('svc_inventory_failed',)]
+    assert native.calls == [('svc_inventory_catalog',), ('failed_units',)]
 
 
 @pytest.mark.parametrize('drift', ['native', 'directory', 'manager'])
@@ -271,4 +277,4 @@ def test_git_failed_unit_observation_refuses_wrong_adapter_or_placement(git_bot_
         case.snapshot['supervision']['manager'] = 'Darwin'
     with pytest.raises(InventoryError, match='differs'):
         read_failed_units(case.root, adapter=native)
-    assert ('svc_inventory_failed',) not in native.calls
+    assert ('failed_units',) not in native.calls

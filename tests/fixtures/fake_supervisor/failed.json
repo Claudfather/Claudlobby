@@ -1,0 +1,113 @@
+{
+  "linux": {
+    "status": 0,
+    "stdout": "manager\tLinux\nId=a.service\nActiveState=failed\n\nId=b.timer\nActiveState=activating\n",
+    "argv": [
+      [
+        "systemctl",
+        "--user",
+        "list-units",
+        "--all",
+        "--no-legend",
+        "--no-pager",
+        "--plain",
+        "--full",
+        "--state=failed,activating,deactivating,reloading"
+      ],
+      [
+        "systemctl",
+        "--user",
+        "show",
+        "--property=Id,ActiveState,SubState,Result,ExecMainStatus",
+        "--",
+        "a.service",
+        "b.timer"
+      ]
+    ]
+  },
+  "empty": {
+    "status": 0,
+    "stdout": "manager\tLinux\n",
+    "argv": [
+      [
+        "systemctl",
+        "--user",
+        "list-units",
+        "--all",
+        "--no-legend",
+        "--no-pager",
+        "--plain",
+        "--full",
+        "--state=failed,activating,deactivating,reloading"
+      ]
+    ]
+  },
+  "list-refused": {
+    "status": 3,
+    "stdout": "manager\tLinux\n",
+    "argv": [
+      [
+        "systemctl",
+        "--user",
+        "list-units",
+        "--all",
+        "--no-legend",
+        "--no-pager",
+        "--plain",
+        "--full",
+        "--state=failed,activating,deactivating,reloading"
+      ]
+    ]
+  },
+  "show-refused": {
+    "status": 3,
+    "stdout": "manager\tLinux\n",
+    "argv": [
+      [
+        "systemctl",
+        "--user",
+        "list-units",
+        "--all",
+        "--no-legend",
+        "--no-pager",
+        "--plain",
+        "--full",
+        "--state=failed,activating,deactivating,reloading"
+      ],
+      [
+        "systemctl",
+        "--user",
+        "show",
+        "--property=Id,ActiveState,SubState,Result,ExecMainStatus",
+        "--",
+        "a.service",
+        "b.timer"
+      ]
+    ]
+  },
+  "darwin": {
+    "status": 0,
+    "stdout": "manager\tDarwin\nPID\tStatus\tLabel\n123\t0\tsvc-alpha\n-\t1\tsvc-beta\n",
+    "argv": [
+      [
+        "launchctl",
+        "list"
+      ]
+    ]
+  },
+  "launchd-refused": {
+    "status": 3,
+    "stdout": "manager\tDarwin\n",
+    "argv": [
+      [
+        "launchctl",
+        "list"
+      ]
+    ]
+  },
+  "unsupported": {
+    "status": 3,
+    "stdout": "manager\tSunOS\n",
+    "argv": []
+  }
+}

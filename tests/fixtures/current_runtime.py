@@ -21,12 +21,12 @@ from claudlobby.config_install import prepare_publication, apply_publication
 from claudlobby.config_plan import ConfigPlanBuilder
 from claudlobby.config_units import unit_family
 from claudlobby.git_update import UpdateStore
-from claudlobby.installation import install_launcher
+from claudlobby.standalone.installation import install_launcher
 from claudlobby.plane.db import db_path
 from claudlobby.plane.identity import resolve
 from claudlobby.plane.ids import ensure_host_uid
 from claudlobby.plane.migrations import migrate
-from claudlobby.resources import get_resources
+from claudlobby.standalone.resources import get_resources
 from tests.test_package_resources import _source_installation, _run
 from tests.test_task_audit import _insert
 

@@ -290,7 +290,8 @@ def _dispatch(args) -> CommandOutput:
             result = set_bot_running(root=root, fleet=args.fleet, bot=args.bot_id,
                                      running=True, restart=action == "restart",
                                      ceiling=ceiling,
-                                     fresh=getattr(args, "fresh", False), before_stop=say_before_stop(args.bot_id))
+                                     before_stop=say_before_stop(args.bot_id), fresh=getattr(args, "fresh", False),
+                                     adopt=getattr(args, "adopt", False))
     except BotLifecycleError as exc:
         if exc.source_revision is not None:
             data.update(source_revision=exc.source_revision, config_fingerprint=exc.config_fingerprint)
@@ -312,7 +313,7 @@ def _dispatch(args) -> CommandOutput:
                     else keep_hint(args.bot_id, begun=exc.begun))
             raise CommandFailure("conflict", str(exc), data=data, retryable=not exc.held,
                                  hint=f"{todo}; {keep}") from exc
-        if exc.busy:
+        if exc.busy and not exc.effect_attempted:
             raise CommandFailure("conflict", str(exc), data=data, retryable=True,
                                  hint="retry after the running bot lifecycle operation finishes") from exc
         if isinstance(exc, SessionStillExiting):
@@ -374,7 +375,7 @@ def _dispatch(args) -> CommandOutput:
                         f"run bot stop {args.bot_id} --now again{then}, or keepalive starts the bot again; "
                         "if the stop refuses again, inspect what is left")
             else:
-                message = "bot lifecycle effect is unverified; inspect native state"
+                message = str(exc) if exc.busy else "bot lifecycle effect is unverified; inspect native state"
                 hint = "inspect the exact bot's native unit and private session before retrying"
             raise CommandFailure("unavailable", message, data=data, release_id=exc.release_id,
                                  hint=hint) from exc
@@ -392,6 +393,9 @@ def _dispatch(args) -> CommandOutput:
             # the way out of a start that refuses (#2713), and its hint does not name bot
             # restart, which refuses the failed or activating unit such a start leaves.
             fresh = action == "start" and getattr(args, "fresh", False)
+            if getattr(args, "adopt", False):
+                raise CommandFailure("unavailable", str(exc), data=data,
+                                     hint="Run fleet reconcile to check the service and private session before retrying.") from exc
             message = (str(exc) if action in {"stop", "restart"} or fresh
                        else "bot native or session readiness cannot be established")
             hint = (f"inspect the exact bot's native unit and private session; the way out is "
@@ -404,10 +408,10 @@ def _dispatch(args) -> CommandOutput:
     except ReleaseError as exc:
         raise CommandFailure("release_mismatch", "selected bot release differs from this executable", data=data) from exc
     except (ActivationError, PlanError, OperationContextError) as exc:
-        message = "selected bot configuration or activation is incomplete"
+        message, hint = "selected bot configuration or activation is incomplete", None
         if drift_cause(exc, data):  # a drifted unit stopped the bot's binding (#2954)
-            message = f"{message}: {data['cause']}"
-        raise CommandFailure("conflict", message, data=data) from exc
+            message, hint = f"{message}: {data['cause']}", exc.way_out
+        raise CommandFailure("conflict", message, data=data, hint=hint) from exc
     except (InventoryError, OSError) as exc:
         raise native_state_refusal("bot", exc, data) from exc
     if action == "handoff" and getattr(args, "check", False):

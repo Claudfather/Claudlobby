@@ -46,7 +46,7 @@ with tempfile.TemporaryDirectory(prefix='supervisor-callers-') as temp:
         (bot / 'data').mkdir()
         trace = root / 'trace'
         trace.touch()
-        for file in ('supervisor.sh', 'keepalive.sh', 'spin-up-bot.sh', 'spin-down-bot.sh'):
+        for file in ('supervisor.sh', 'keepalive.sh', 'spin-down-bot.sh'):
             shutil.copy2(source / 'claudlobby/_runtime_scripts' / file, lib / file)
         if (source / 'claudlobby/_runtime_scripts/runtime-admission.sh').exists():
             # This suite characterizes behavior after admission. Its actual
@@ -98,7 +98,7 @@ load_bot_conf() {
 if [ "${PROBE_FAULT:-}" = socket ]; then tmux_socket_for_bot() { return 1; }; fi
 if [ "${PROBE_FAULT:-}" = callback ]; then
     echo() {
-        case "$*" in 'spin-up-bot: '*|'TS RESTART '*) return 17 ;; esac
+        case "$*" in 'TS RESTART '*) return 17 ;; esac
         builtin echo "$@"
     }
 fi
@@ -120,12 +120,11 @@ fi
                 + noted_cause + read_success + 'exit "${PROBE_RC:-0}"\n')
         executable(bindir / 'uname', 'printf "%s\\n" "$PROBE_OS"\n')
         executable(bindir / 'hostname', 'printf test-host\n')
-        for script in ('install-bot-systemd.sh', 'install-bot.sh', 'start-bot.sh'):
-            executable(lib / script,
-                'printf "action:%s %s\\n" "${0##*/}" "$*" >> "$PROBE_TRACE"\n'
-                '[ -z "${CLAUDLOBBY_START_CAUSE:-}" ] || '
-                'printf "%s:%s\\n" "${0##*/}" "$CLAUDLOBBY_START_CAUSE" >> "$PROBE_TRACE.cause"\n'
-                'exit "${PROBE_RC:-0}"\n')
+        executable(lib / 'start-bot.sh',
+            'printf "action:%s %s\\n" "${0##*/}" "$*" >> "$PROBE_TRACE"\n'
+            '[ -z "${CLAUDLOBBY_START_CAUSE:-}" ] || '
+            'printf "%s:%s\\n" "${0##*/}" "$CLAUDLOBBY_START_CAUSE" >> "$PROBE_TRACE.cause"\n'
+            'exit "${PROBE_RC:-0}"\n')
         executable(lib / 'fleet-state-update.sh',
             'printf "action:fleet-state-update.sh %s\\n" "$*" >> "$PROBE_TRACE"\n'
             'rm -f "$FLEET_STATE_PATH"\n')
@@ -245,7 +244,7 @@ fi
             # No start, so no cause is left for a later one to read.
             assert not causes and not (bot / 'data/.start-cause').exists(), (name, snapshot)
             return
-        if (door == 'keepalive' and platform in ('Linux', 'Darwin')
+        if (platform in ('Linux', 'Darwin')
                 and shape in ('legacy', 'migration', 'missing', 'empty', 'empty-name')):
             # On a supported supervisor, an absent exact unit is a deliberate
             # de-enrollment. The old direct-start / legacy-label fallback would
@@ -256,41 +255,26 @@ fi
             return
         assert proc.returncode == rc, (name, snapshot)
         assert len(actions) == 1, (name, snapshot)
-        canonical = shape in ('canonical', 'expanded', 'duplicate', 'regenerated')
-        legacy = shape in ('legacy', 'migration', 'empty-name')
-        if platform == 'Linux' and door == 'spin-up-bot' and shape == 'migration':
-            expected = 'action:install-bot-systemd.sh <ROOT>/bots/slug'
-        elif platform == 'Linux' and (canonical or legacy):
-            label = 'canonical' if canonical else ('' if shape == 'empty-name' else 'alpha')
-            expected = f'action:systemctl --user restart {label}.service'
-        elif platform == 'Darwin' and canonical:
+        if platform == 'Linux':
+            expected = 'action:systemctl --user restart canonical.service'
+        elif platform == 'Darwin':
             expected = 'action:launchctl kickstart -k gui/UID/canonical'
-        elif door == 'keepalive' or platform == 'SunOS':
-            expected = 'action:start-bot.sh <ROOT>/bots/slug'
         else:
-            installer = 'install-bot-systemd.sh' if platform == 'Linux' else 'install-bot.sh'
-            expected = f'action:{installer} <ROOT>/bots/slug'
+            expected = 'action:start-bot.sh <ROOT>/bots/slug'
         assert actions == [expected], (name, snapshot, expected)
         # CI Bash 5 also reports the enclosing function boundary through ERR;
         # the contract is a visible failure, with one action (pinned above).
         assert bool(errors) == bool(rc), (name, snapshot)
         if shape in ('expanded', 'duplicate', 'regenerated'):
             assert 'canonical' in actions[0] and 'after-regeneration' not in actions[0], (name, snapshot)
-        if door == 'keepalive':
-            restart = next(i for i, s in enumerate(snapshot['trace']) if s.startswith(('event:keepalive_restart:', 'event_failed:keepalive_restart')))
-            action = snapshot['trace'].index(actions[0])
-            assert restart < action, (name, snapshot)
-            # Its start carries the cause watchdog: noted in data/.start-cause
-            # before the supervisor is asked, or in the direct start's own
-            # environment.
-            tool = actions[0].split(' ', 1)[0].removeprefix('action:')
-            assert len(causes) == 1 and causes[0].startswith(f'{tool}:watchdog'), (name, snapshot, causes)
-        else:
-            # spin-up-bot names no cause: its starts record what they can prove.
-            assert not causes, (name, snapshot, causes)
-        if door != 'keepalive' and platform == 'Linux' and shape == 'migration':
-            assert 'install-bot-systemd.sh' in actions[0], (name, snapshot)
-            assert snapshot['stdout'] == ['spin-up-bot: migrating alpha → canonical'], (name, snapshot)
+        restart = next(i for i, s in enumerate(snapshot['trace']) if s.startswith(('event:keepalive_restart:', 'event_failed:keepalive_restart')))
+        action = snapshot['trace'].index(actions[0])
+        assert restart < action, (name, snapshot)
+        # Its start carries the cause watchdog: noted in data/.start-cause
+        # before the supervisor is asked, or in the direct start's own
+        # environment.
+        tool = actions[0].split(' ', 1)[0].removeprefix('action:')
+        assert len(causes) == 1 and causes[0].startswith(f'{tool}:watchdog'), (name, snapshot, causes)
 
     if context == 'bridge':
         for rc in (0, 1, 2, 127):
@@ -298,15 +282,14 @@ fi
         run('keepalive', 'Linux', fault='callback')
     else:
         for platform in ('Linux', 'Darwin', 'SunOS'):
-            for door in ('keepalive', 'spin-up-bot'):
-                for shape in ('canonical', 'legacy', 'migration', 'missing', 'empty'):
-                    for rc in (0, 1, 2, 127):
-                        run(door, platform, shape, rc)
-                if platform != 'SunOS':
-                    for shape in ('expanded', 'duplicate', 'regenerated'):
-                        run(door, platform, shape)
-                    run(door, platform, shape='empty-name')
-                    run(door, platform, fault='callback')
+            for shape in ('canonical', 'legacy', 'migration', 'missing', 'empty'):
+                for rc in (0, 1, 2, 127):
+                    run('keepalive', platform, shape, rc)
+            if platform != 'SunOS':
+                for shape in ('expanded', 'duplicate', 'regenerated'):
+                    run('keepalive', platform, shape)
+                run('keepalive', platform, shape='empty-name')
+                run('keepalive', platform, fault='callback')
             run('keepalive', platform, fault='log-open')
             run('keepalive', platform, fault='receipt')
             for shape in ('canonical', 'legacy', 'missing', 'empty', 'gone'):

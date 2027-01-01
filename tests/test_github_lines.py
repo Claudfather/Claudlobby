@@ -266,7 +266,7 @@ def test_a_bots_session_is_looked_at_without_the_version_that_is_in_place(case, 
     _write(folder / "bot.conf", "TMUX_SOCKET=t-ada\n")
     with TemporaryDirectory(dir="/tmp") as short:  # a socket's path has to be
         at = Path(short) / "t-ada"
-        monkeypatch.setattr("claudlobby.supervision_inventory.private_socket_path", lambda *_: at)
+        monkeypatch.setattr("claudlobby.standalone.supervision_inventory.private_socket_path", lambda *_: at)
         assert has(None) == {} and tmux.call_args.args == (folder, "t-ada", "/tmp")
         with socket.socket(socket.AF_UNIX) as server:
             server.bind(str(at))

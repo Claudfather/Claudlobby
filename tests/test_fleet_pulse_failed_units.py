@@ -255,12 +255,12 @@ def test_pulse_completion_requires_managed_members_and_readers(host, refused):
         # Model an observable live session, except for declared stops or a refused query.
         if refused not in ("all_stopped", "unknown_stop", "peer"):
             common.write(f"check_tmux_session() {{ return {1 if refused == 'session' else 0}; }}\n")
-            common.write(f"bot_tmux() {{ return {1 if refused == 'pane' else 0}; }}\n")
+            common.write(f"pane_capture() {{ return {1 if refused == 'pane' else 0}; }}\n")
             if refused == "blank":
                 # A bare name also selects a different session with that prefix.
-                common.write('bot_tmux() { [ "$4" = "=b1:" ] || [ "$4" = "=b2:" ]; }\n')
+                common.write('pane_capture() { [ "$2" = "=b1:" ] || [ "$2" = "=b2:" ]; }\n')
         elif refused == "unknown_stop":
-            common.write('check_tmux_session() { [ "$1" = b2 ]; }\nbot_tmux() { return 0; }\n')
+            common.write('check_tmux_session() { [ "$1" = b2 ]; }\npane_capture() { return 0; }\n')
     if refused == "peer":
         # Both exact b1 sessions answer. Only the published socket can prove work.
         sockets = ("com.t.b1", "peer.b1")
@@ -346,7 +346,7 @@ def test_pulse_completion_requires_managed_members_and_readers(host, refused):
 def _publish_pulses(host, *teams):
     """Give the observation fixture real committed pulse commands without installing services."""
     from claudlobby import active_config, composer, config_staging, config_units
-    from claudlobby.installation import read_installation
+    from claudlobby.standalone.installation import read_installation
 
     installation = read_installation(Path(host.published).parent.parent)
     snapshot, contexts = active_config.read_current_snapshot(host.root, installation=installation)
@@ -381,7 +381,7 @@ def test_browser_owner_and_host_reporter_follow_the_publication(host):
     with (host.lib / "lib-common.sh").open("a") as script:
         script.write(f'\ncheck_tmux_session() {{ [ "$1" = b2 ]; }}\n'
                      'pane_capture() { echo "> "; }\nbot_tmux() { :; }\n'
-                     'pane_send_verified() { printf "%s\\n" "$*" >> ' + shlex.quote(str(pushed)) + '; }\n')
+                     'bot_tmux_send() { printf "%s\\n" "$*" >> ' + shlex.quote(str(pushed)) + '; }\n')
     host.pending()
     _publish_pulses(host, "F", "G")
     host.reads([unit("claudlobby-disk-monitor.service", scope="host")])

@@ -1,0 +1,60 @@
+{
+  "success": {
+    "status": 0,
+    "stdout": "gui/501/worker = {\n}\n\u00000\u0000gui/501/worker = {\n}\n\u00000\u0000",
+    "argv": [
+      [
+        "launchctl",
+        "manageruid"
+      ],
+      [
+        "launchctl",
+        "managername"
+      ],
+      [
+        "launchctl",
+        "print",
+        "gui/501/worker"
+      ],
+      [
+        "launchctl",
+        "print",
+        "gui/501/helper"
+      ]
+    ],
+    "stderr": "\u0000\u0000"
+  },
+  "failed": {
+    "status": 0,
+    "stdout": "\u00001\u0000\u00001\u0000",
+    "argv": [
+      [
+        "launchctl",
+        "manageruid"
+      ],
+      [
+        "launchctl",
+        "managername"
+      ],
+      [
+        "launchctl",
+        "manageruid"
+      ],
+      [
+        "launchctl",
+        "managername"
+      ],
+      [
+        "launchctl",
+        "print",
+        "user/501/worker"
+      ],
+      [
+        "launchctl",
+        "print",
+        "user/501/helper"
+      ]
+    ],
+    "stderr": "\u0000\u0000"
+  }
+}

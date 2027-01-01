@@ -47,6 +47,7 @@ class Host:
         (self.root / "home").mkdir()
         self.lib = tmp / "lib"
         self.lib.mkdir()
+        (tmp / "standalone").symlink_to(LIB.parent / "standalone", target_is_directory=True)
         for f in LIB.iterdir():
             if f.name not in STUBS:
                 (self.lib / f.name).symlink_to(f)

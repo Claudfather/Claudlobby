@@ -407,8 +407,8 @@ def _started_with(context, bot: str) -> dict[str, str] | None:
     can't be read. ``Look`` finds the sessions by the publication and wants the version that is in place. An update asks from
     the one that isn't yet, so this asks tmux itself."""
     from .supervision import _TMUX_TMPDIR
-    from .supervision_inventory import Adapter, private_socket_path
-    from .supervision_runtime import assert_private_endpoint_quiet
+    from .standalone.supervision_inventory import Adapter, private_socket_path
+    from .standalone.supervision_runtime import assert_private_endpoint_quiet
 
     try:
         if not ((folder := context.paths.bot_runtime(bot)) / "bot.conf").exists():

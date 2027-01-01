@@ -1,5 +1,6 @@
 """Selected bot placement remains readable after deliberate de-enrollment."""
 
+from tests.package_fixtures import RecordedQuiet
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -20,9 +21,11 @@ import time
 
 import pytest
 
+from claudlobby.standalone.pane_process import SessionPane
+from claudlobby.standalone.supervisor import ActivationResult, SupervisorRefused, UnitState
 from claudlobby import bot_operations, context, active_config, handoff_file, native_session, stop_request
 from claudlobby.__main__ import main
-from claudlobby.supervision_runtime import RuntimeEvidenceError
+from claudlobby.standalone.supervision_runtime import RuntimeEvidenceError
 from claudlobby.config_plan import ConfigPlanBuilder
 from claudlobby.config_units import current_git_declarations
 from tests.conftest import constructed_env, fake_tmux_input_box
@@ -33,41 +36,35 @@ from tests.test_self_restart_handoff import _checkpointed, _stamp
 from tests.test_git_composition import candidate  # noqa: F401 — lightweight Git composition fixture
 
 
-def test_private_control_uses_one_exact_native_send(tmp_path):
-    """Exercise the shell adapter with fake tmux; no live session is touched."""
-    native = Path(__file__).resolve().parents[1] / "claudlobby/_runtime_scripts/supervisor.sh"
-    private = tmp_path / "native"
-    private.mkdir()
-    (private / "lib-common.sh").write_text("""
-tmux_session_name() { printf 'worker'; }
-bot_tmux() { printf 'tmux %s\\n' "$*" >> "$CONTROL_LOG"; }
-pane_send_key() { printf 'key %s\\n' "$*" >> "$CONTROL_LOG"; }
-pane_send_verified() {
-    printf 'pane %s %s %s ticks=%s\\n' "$1" "$2" "$3" "$PANE_SEND_VERIFY_TICKS" >> "$CONTROL_LOG"
-}
-""")
+def test_private_control_uses_one_exact_native_send(tmp_path, monkeypatch):
+    """Use the real control worker with a private, observable input box."""
+    spec = SimpleNamespace(bot_dir=tmp_path / "worker", label="worker.socket",
+                           environment={"TMUX_TMPDIR": str(tmp_path)})
     log = tmp_path / "calls"
-    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "TMPDIR": str(tmp_path),
-           "_SUPERVISOR_LIB_DIR": str(private), "CONTROL_LOG": str(log),
-           "PLANE_EMIT_DISABLED": "1"}
-    script = '. "$1"; svc_bot_session_observe() { printf "ready\\n"; }; svc_bot_control_exact "$2" "$3" "$4" "$5"'
-    def run(control):
-        return subprocess.run(["/bin/bash", "-c", script, "control", str(native),
-                               str(tmp_path / "bot"), "worker.socket", str(tmp_path), control],
-                              env=env, capture_output=True, text=True, timeout=5)
+    state = tmp_path / "typed"
+    tmux = fake_tmux_input_box(tmp_path / "tmux", state)
+    tmux.write_text(tmux.read_text().replace("#!/bin/bash", """#!/bin/bash
+if [ "$3" = send-keys ]; then
+    printf '%s\\n' "$*" >> "$CONTROL_LOG"
+fi"""))
+    monkeypatch.setenv("CONTROL_LOG", str(log))
+    monkeypatch.setenv("TMUX_BIN", str(tmux))
+    adapter = bot_operations.Adapter()
+    monkeypatch.setattr(adapter, "session_state", lambda *_: "ready")
 
-    interrupt = run("interrupt")
-    assert interrupt.returncode == 0 and interrupt.stdout == "control-submitted\n"
-    # #2036: the Escape is a keystroke into the pane, so it takes the pane's send
-    # lock through pane_send_key, never a bare send-keys.
-    assert log.read_text() == "key worker.socket worker Escape interrupt\n"
+    def run(control):
+        return bot_operations._submit_control(tmp_path, spec, adapter, control)
+
+    assert run("interrupt")
+    assert (tmp_path / "state/pane-send/worker.socket--worker.lock").exists()
+    assert log.read_text().splitlines() == ["-L worker.socket send-keys -t =worker: Escape"]
     log.unlink()
-    compact = run("compact")
-    assert compact.returncode == 0 and compact.stdout == "control-submitted\n"
-    assert log.read_text() == "pane worker.socket worker /compact ticks=0\n"
+    state.unlink()
+    assert run("compact")
+    assert log.read_text().splitlines() == ["-L worker.socket send-keys -t =worker: -l -- /compact",
+                                           "-L worker.socket send-keys -t =worker: Enter"]
     log.unlink()
-    refused = run("message")
-    assert refused.returncode == 3 and refused.stdout == "" and not log.exists()
+    assert not run("message") and not log.exists()
 
 
 @pytest.mark.parametrize("message, mode, expected_rc", [
@@ -121,6 +118,30 @@ bot_tmux() {
         result = subprocess.run(["/bin/bash", "-c", '. "$1"; svc_activation_stop_private_server "$2" worker.socket "$3" "$4"',
                                  "stop", str(native), str(tmp_path / "bot"), str(tmp_path), mode],
                                 env=env, capture_output=True, text=True, timeout=5)
+        # Leave the shell probe queued. On macOS a second stream connect
+        # now sees ECONNREFUSED even though the listener is still live.
+        if mode != "retired-purge":  # purge belongs to the shell-only teardown tool
+            from claudlobby.standalone.supervisor import Read
+            from claudlobby.standalone.supervisor_lifecycle import PrivateServer
+
+            directory = tmp_path / "bot"
+            directory.mkdir()
+            (directory / "bot.conf").write_text("BOT_SERVICE=worker.socket\n")
+            server = PrivateServer(directory, "worker.socket", str(tmp_path))
+
+            def unavailable(argv, **kwargs):
+                assert argv[3] == "list-sessions"
+                message = f"{env['FAILURE']} {env['SOCKET_ROOT']}/{endpoint_path.parent.name}/worker.socket"
+                if env["FAILURE"] == "missing endpoint":
+                    message = f"error connecting to {endpoint_path} (No such file or directory)"
+                return subprocess.CompletedProcess(argv, 1, "", message + "\n")
+
+            try:
+                stopped = server.stop(Read(unavailable, "stop"), retired=mode == "retired")
+            except SupervisorRefused:
+                assert expected_rc == 3
+            else:
+                assert stopped.returncode == expected_rc == 0 and not stopped.attempted
     finally:
         if listener is not None:
             listener.close()
@@ -129,20 +150,19 @@ bot_tmux() {
         assert "liveness is unverified" in result.stderr
 
 
-@pytest.mark.parametrize("stdout, attempted", [("", False), ("effect-attempted\n", True)])
-def test_disenroll_native_phase_is_reported_honestly(stdout, attempted, tmp_path, monkeypatch):
+@pytest.mark.parametrize("attempted", [False, True])
+def test_disenroll_native_phase_is_reported_honestly(attempted, tmp_path, monkeypatch):
     from claudlobby import bot_stop
     from claudlobby.command_result import CommandFailure
     from claudlobby.commands import bot_runtime
 
-    class Native:
-        def call(self, function, *args, timeout=30):
-            assert function == "svc_bot_disenroll_exact"
-            return subprocess.CompletedProcess([function], 3, stdout,
-                                               "activation supervision unknown: caller ancestry")
+    def disenroll(*args, timeout=30):
+        if not attempted:
+            raise SupervisorRefused("unknown caller ancestry")
+        return ActivationResult(True, 3)
 
     with pytest.raises(bot_operations.BotLifecycleError) as error:
-        bot_operations._native(Native(), "svc_bot_disenroll_exact", "source", "installed")
+        bot_operations._bot_effect(disenroll, "svc_bot_disenroll_exact", "source", "installed")
     assert error.value.effect_attempted is attempted
     assert ("after beginning" if attempted else "before a native effect") in str(error.value)
 
@@ -322,53 +342,54 @@ def _worker_bot_dir(tmp_path):
     return bot_dir
 
 
-def _pre_stop_handoff(tmp_path, bot_dir, *mode, cli=None, **extra_env):
-    script = Path(__file__).resolve().parents[1] / "claudlobby/_runtime_scripts/pre-stop-handoff.sh"
-    env = constructed_env(PATH="/usr/bin:/bin", HOME=tmp_path, TMPDIR=tmp_path, CLAUDLOBBY_ROOT=tmp_path)
-    if cli:
-        env["CLAUDLOBBY_CLI"] = str(cli)
-    env.update(extra_env)
-    return subprocess.run(["/bin/bash", str(script), str(bot_dir), *mode],
-                          env=env, capture_output=True, text=True, timeout=60)
+def _ask_handoff(tmp_path, bot_dir, *, tmux=None, command="/handoff-save --auto"):
+    from claudlobby.supervision_inventory import Adapter
+    if tmux is None:
+        tmux = tmp_path / "gone"
+        tmux.write_text('#!/bin/sh\n[ "$3" = list-sessions ] || exit 1\necho worker\n')
+        tmux.chmod(0o755)
+    spec = SimpleNamespace(bot_dir=bot_dir, label="com.example.worker", environment={"TMUX_TMPDIR": str(tmp_path)})
+    adapter = Adapter()
+    adapter._tmux = lambda: str(tmux)
+    return bot_operations._explicit_handoff(tmp_path, spec, adapter, command, tmp_path / "account")
 
 
-def test_explicit_handoff_keeps_the_running_sessions_env(tmp_path, test_cli):
+def test_explicit_handoff_keeps_the_running_sessions_env(tmp_path):
     """The handoff leaves the running session in place, and so its launch-time
     secret file: on a recent handoff, and with no session to ask."""
     bot_dir = _worker_bot_dir(tmp_path)
     _checkpointed(bot_dir, refreshed=datetime.now(timezone.utc), captured=datetime.now(timezone.utc), field=None)
     secret_env = bot_dir / ".tmux-env"
     secret_env.write_text("private launch values\n")
-    explicit = _pre_stop_handoff(tmp_path, bot_dir, "--explicit", cli=test_cli)
+    explicit = _ask_handoff(tmp_path, bot_dir)
     assert explicit.returncode == 0, explicit.stderr
-    assert explicit.stdout.strip() == "handoff-skipped:recent"
+    assert explicit.marker == "handoff-skipped:recent"
     assert secret_env.read_text() == "private launch values\n"
     # A handoff older than 300 s and no session to send one to: that exit
     # keeps the file as well.
     written = datetime.now(timezone.utc).timestamp() - 400
     os.utime(bot_dir / ".claude/session.md", (written, written))
-    no_session = _pre_stop_handoff(tmp_path, bot_dir, "--explicit")
+    no_session = _ask_handoff(tmp_path, bot_dir)
     assert no_session.returncode == 0, no_session.stderr
-    assert no_session.stdout.strip() == "handoff-skipped:no-session"
+    assert no_session.marker == "handoff-skipped:no-session"
     assert secret_env.exists(), "the explicit no-session exit deleted the launch-time secret file"
     assert secret_env.read_text() == "private launch values\n"
 
 
-@pytest.mark.parametrize("mode", [(), ("--stop",)], ids=["no-mode", "another-mode"])
-def test_a_handoff_without_explicit_is_refused(tmp_path, test_cli, mode):
-    """The stop mode, which ran without --explicit and deleted the launch-time
-    secret file, is gone: nothing called it. A call without the flag is refused
-    before it reads or sends anything, here on a handoff it would have taken as
-    recent."""
+@pytest.mark.parametrize("conf", ["", "TMUX_SOCKET=another", "TMUX_SOCKET=com.example.worker\nTMUX_TMPDIR=/wrong"])
+def test_explicit_handoff_refuses_an_unverified_server(tmp_path, conf):
     bot_dir = _worker_bot_dir(tmp_path)
-    _checkpointed(bot_dir, refreshed=datetime.now(timezone.utc), captured=datetime.now(timezone.utc), field=None)
-    secret_env = bot_dir / ".tmux-env"
-    secret_env.write_text("private launch values\n")
-    refused = _pre_stop_handoff(tmp_path, bot_dir, *mode, cli=test_cli)
-    assert refused.returncode == 2, refused.stderr
-    assert refused.stdout == ""
-    assert "--explicit is required" in refused.stderr
-    assert secret_env.read_text() == "private launch values\n"
+    (bot_dir / "bot.conf").write_text(conf)
+    refused = _ask_handoff(tmp_path, bot_dir, tmux=_pane_that_saves(tmp_path, ":"))
+    assert (refused.marker, refused.returncode) == ("handoff-unavailable", 3)
+    assert not (tmp_path / "submitted").exists()
+
+
+@pytest.mark.parametrize("command", ["", "/absent:save --auto"])
+def test_explicit_handoff_skips_a_known_missing_capability(tmp_path, command):
+    skipped = _ask_handoff(tmp_path, _worker_bot_dir(tmp_path), command=command, tmux=_pane_that_saves(tmp_path, ":"))
+    assert (skipped.marker, skipped.returncode) == ("handoff-skipped:capability", 0)
+    assert not (tmp_path / "submitted").exists()
 
 
 def _handoff_below_envelope(tmp_path, envelope, capture_age, written_age):
@@ -390,31 +411,28 @@ def _handoff_below_envelope(tmp_path, envelope, capture_age, written_age):
     return bot_dir
 
 
-@pytest.mark.parametrize("envelope, capture_age, written_age, with_cli, recent", [
-    pytest.param("references_refreshed", 10, 0, True, True, id="envelope-capture-10s"),
-    pytest.param("references_refreshed", 400, 0, True, False, id="envelope-capture-400s"),
-    pytest.param("references_refreshed", 10, 400, True, False, id="envelope-capture-10s-written-400s-ago"),
-    pytest.param("references_refreshed", None, 0, True, False, id="envelope-only"),
-    pytest.param("last_updated", None, 0, True, False, id="pre-2094-envelope-only"),
-    pytest.param("references_refreshed", 10, 0, False, False, id="no-reader"),
-    pytest.param(None, 400, 0, True, False, id="unmarked-written-now"),
-    pytest.param(None, 306, 243, True, False, id="ordinary-mtime243s-capture306s"),
-    pytest.param(None, 10, 0, True, True, id="ordinary-fresh-capture"),
-    pytest.param(None, 10, 0, False, False, id="ordinary-no-reader"),
-    pytest.param(None, 10, 400, True, False, id="unmarked-written-400s-ago"),
+@pytest.mark.parametrize("envelope, capture_age, written_age, recent", [
+    pytest.param("references_refreshed", 10, 0, True, id="envelope-capture-10s"),
+    pytest.param("references_refreshed", 400, 0, False, id="envelope-capture-400s"),
+    pytest.param("references_refreshed", 10, 400, False, id="envelope-capture-10s-written-400s-ago"),
+    pytest.param("references_refreshed", None, 0, False, id="envelope-only"),
+    pytest.param("last_updated", None, 0, False, id="pre-2094-envelope-only"),
+    pytest.param(None, 400, 0, False, id="unmarked-written-now"),
+    pytest.param(None, 306, 243, False, id="ordinary-mtime243s-capture306s"),
+    pytest.param(None, 10, 0, True, id="ordinary-fresh-capture"),
+    pytest.param(None, 10, 400, False, id="unmarked-written-400s-ago"),
 ])
 def test_explicit_handoff_is_recent_by_the_capture_below_the_refresh_envelope(
-        tmp_path, test_cli, envelope, capture_age, written_age, with_cli, recent):
+        tmp_path, envelope, capture_age, written_age, recent):
     """#2119 item 9(a): below activation's reference refresh, the capture's own
     last_updated decides, read by the self-restart check (#2123), so a handoff
     is recent when a self restart would accept it. An unmarked handoff uses the same capture verifier.
-    A capture that does not parse, or no reader, is
-    not recent."""
+    An unparseable capture is never recent."""
     bot_dir = _handoff_below_envelope(tmp_path, envelope, capture_age, written_age)
-    explicit = _pre_stop_handoff(tmp_path, bot_dir, "--explicit", cli=test_cli if with_cli else None)
+    explicit = _ask_handoff(tmp_path, bot_dir)
     assert explicit.returncode == 0, explicit.stderr
     # No session runs here: a handoff not read as recent would be sent to one.
-    assert explicit.stdout.strip() == ("handoff-skipped:recent" if recent
+    assert explicit.marker == ("handoff-skipped:recent" if recent
                                        else "handoff-skipped:no-session"), explicit.stderr
 
 
@@ -423,13 +441,9 @@ def test_explicit_handoff_is_recent_by_the_capture_below_the_refresh_envelope(
     pytest.param(400, True, False, id="own-stale-per-directory-fresh"),
     pytest.param(10, False, True, id="own-fresh-no-per-directory-file")])
 def test_explicit_handoff_is_recent_by_the_current_sessions_own_handoff(
-        tmp_path, test_cli, own_age, per_directory, recent):
+        tmp_path, own_age, per_directory, recent):
     """#2924: the recent check reads the file the current session saved, its own
-    (clauDNA 0.35) when it has one, through the CLI's private door. At main it read
-    .claude/session.md alone, so each case read the other way. #2927: in the first
-    two cases the per-directory file, written now, passes the script's own pre-check
-    (a file written in the last 300 s) before the door is asked; with no such file
-    only the session's own file can pass it."""
+    (clauDNA 0.35) when it has one, even with a newer per-directory file."""
     bot_dir = _worker_bot_dir(tmp_path)
     (bot_dir / "data").mkdir()
     _, sid = native_session.launch(bot_dir, "com.example.worker", tmp_path / "tmp", tmp_path / "account")
@@ -441,22 +455,25 @@ def test_explicit_handoff_is_recent_by_the_current_sessions_own_handoff(
     own = handoff_file.session_owned(bot_dir, sid)
     own.parent.mkdir(parents=True)
     own.write_text(f"---\nlast_updated: {_stamp(now - timedelta(seconds=own_age))}\n---\ncontext\n")
-    explicit = _pre_stop_handoff(tmp_path, bot_dir, "--explicit", cli=test_cli)
+    explicit = _ask_handoff(tmp_path, bot_dir)
     assert explicit.returncode == 0, explicit.stderr
     # No session runs here: a handoff not read as recent would be sent to one.
-    assert explicit.stdout.strip() == ("handoff-skipped:recent" if recent
+    assert explicit.marker == ("handoff-skipped:recent" if recent
                                        else "handoff-skipped:no-session"), explicit.stderr
 
 
-def _pane_that_saves(tmp_path, save):
-    """The bot's pane is the shared idle input box (conftest.fake_tmux_input_box);
-    the first Enter, which submits the handoff command, first runs the shell
-    line `save`: the session's save, before the box empties."""
+def _pane_that_saves(tmp_path, save, *, swallow_first=False):
+    """Save on submission, optionally leaving the command in the box on the first Enter."""
     box = fake_tmux_input_box(tmp_path / "box-tmux", tmp_path / "box")
     submitted = shlex.quote(str(tmp_path / "submitted"))
+    held = shlex.quote(str(tmp_path / "held"))
+    typed = shlex.quote(str(tmp_path / "box"))
+    swallow = f'if [ ! -e {held} ]; then cp {typed} {held}; exit 0; fi' if swallow_first else ""
     tmux = tmp_path / "tmux"
     tmux.write_text("#!/bin/bash\n"
-                    f'if [ "${{@: -1}}" = Enter ] && [ ! -e {submitted} ]; then : > {submitted}; {save}; fi\n'
+                    'if [ "$3" = list-sessions ]; then echo worker; exit 0; fi\n'
+                    f'if [ "${{@: -1}}" = Enter ] && [ ! -e {submitted} ]; then\n'
+                    f'    {swallow}\n    cp {typed} {submitted}; {save}\nfi\n'
                     f'exec {shlex.quote(str(box))} "$@"\n')
     tmux.chmod(0o755)
     return tmux
@@ -470,7 +487,7 @@ def _pane_that_saves(tmp_path, save):
     pytest.param(False, "per-directory", "handoff-saved", id="per-directory-file-saved"),
 ])
 def test_the_wait_ends_on_a_save_in_the_file_the_readers_read(
-        tmp_path, test_cli, own_at_request, saved_to, said):
+        tmp_path, own_at_request, saved_to, said):
     """#2927 item 3(c): the explicit handoff's wait loop over the watched files,
     driven through a fake pane. Once the session has its own file the readers read
     it alone, so the wait watches it alone: a save beside it in .claude/session.md
@@ -495,18 +512,18 @@ def test_the_wait_ends_on_a_save_in_the_file_the_readers_read(
         target = own if saved_to == "own" else legacy
         save = (f"mkdir -p {shlex.quote(str(target.parent))} && "
                 f"printf %s {shlex.quote(fresh)} > {shlex.quote(str(target))}")
-    explicit = _pre_stop_handoff(
-        tmp_path, bot_dir, "--explicit", cli=test_cli, TMUX_BIN=str(_pane_that_saves(tmp_path, save)),
-        SESSION_HANDOFF_COMMAND="/handoff-save --auto",  # a bare command: unverifiable, so sent
-        PANE_SEND_SETTLE_S="0", PANE_SEND_SHOWN_TICKS="2", PANE_SEND_VERIFY_TICKS="1")
-    assert (tmp_path / "submitted").exists(), explicit.stderr
-    assert explicit.stdout.strip() == said, explicit.stderr
+    swallowed = own_at_request and saved_to == "own"
+    explicit = _ask_handoff(tmp_path, bot_dir, tmux=_pane_that_saves(tmp_path, save, swallow_first=swallowed))
+    assert (tmp_path / "submitted").exists(), explicit
+    if swallowed:
+        assert (tmp_path / "held").read_text() == (tmp_path / "submitted").read_text() == "/handoff-save --auto"
+    assert explicit.marker == said, explicit.stderr
     assert explicit.returncode == (0 if said == "handoff-saved" else 3), explicit.stderr
 
 
 @pytest.mark.parametrize("on, said", [(True, "handoff-saved"), (False, "handoff-skipped:capability")],
                          ids=["on", "off"])
-def test_a_handoff_command_of_a_plugin_that_the_bot_has_off_is_not_typed(tmp_path, test_cli, on, said):
+def test_a_handoff_command_of_a_plugin_that_the_bot_has_off_is_not_typed(tmp_path, on, said):
     """The plugin's folder is in the profile, but the bot's own settings turn it off: its session has no such
     command, so nothing is typed and nothing is waited for, and stderr says why."""
     bot_dir, account = _worker_bot_dir(tmp_path), tmp_path / "account"
@@ -514,31 +531,11 @@ def test_a_handoff_command_of_a_plugin_that_the_bot_has_off_is_not_typed(tmp_pat
     (bot_dir / ".claude/settings.local.json").write_text(_enabled("claudna", Claudfather=on))
     fresh = f"---\nlast_updated: {_stamp(datetime.now(timezone.utc))}\n---\nnew context\n"
     save = f"printf %s {shlex.quote(fresh)} > {shlex.quote(str(handoff_file.legacy(bot_dir)))}"
-    explicit = _pre_stop_handoff(
-        tmp_path, bot_dir, "--explicit", cli=test_cli, TMUX_BIN=str(_pane_that_saves(tmp_path, save)),
-        CLAUDE_CONFIG_DIR=str(account),
-        PANE_SEND_SETTLE_S="0", PANE_SEND_SHOWN_TICKS="2", PANE_SEND_VERIFY_TICKS="1")
-    assert (explicit.stdout.strip(), explicit.returncode) == (said, 0), explicit.stderr
+    explicit = _ask_handoff(tmp_path, bot_dir, tmux=_pane_that_saves(tmp_path, save),
+                            command="/claudna:session handoff --auto")
+    assert (explicit.marker, explicit.returncode) == (said, 0), explicit.stderr
     assert (tmp_path / "submitted").exists() is on
     assert ("no session-handoff capability [plugin-off:claudna]" in explicit.stderr) is not on
-
-
-def test_the_recent_check_needs_no_interpreter_beside_the_cli(tmp_path, test_cli):
-    """A managed installation's CLI is a launcher in INSTALL/bin with no interpreter
-    beside it that imports the package (#2886), so the check asks the CLI's private
-    door. At main it looked for that interpreter, found none, and never read a
-    handoff as recent there (#2924)."""
-    launcher = tmp_path / "install/bin/claudlobby"
-    launcher.parent.mkdir(parents=True)
-    launcher.write_text(f'#!/bin/sh\nexec "{test_cli}" "$@"\n')
-    launcher.chmod(0o755)
-    assert not (launcher.parent / "python").exists(), "precondition: no interpreter beside it"
-    bot_dir = _worker_bot_dir(tmp_path)
-    now = datetime.now(timezone.utc)
-    _checkpointed(bot_dir, refreshed=now, captured=now, field=None)
-    explicit = _pre_stop_handoff(tmp_path, bot_dir, "--explicit", cli=launcher)
-    assert explicit.returncode == 0, explicit.stderr
-    assert explicit.stdout.strip() == "handoff-skipped:recent", explicit.stderr
 
 
 @pytest.mark.parametrize("stalled, late_witness", [
@@ -652,7 +649,7 @@ def _worker_cli(cold, monkeypatch, capsys, *, exec_start_pre=None):
             (host.directory/declaration.source.name).write_bytes(declaration.source.read_bytes())
             host.states[declaration.source.name]="enabled loaded active"
 
-    class Native:
+    class Native(RecordedQuiet):
         def __init__(self):
             self.package = package
             self.session = "ready"
@@ -663,10 +660,8 @@ def _worker_cli(cold, monkeypatch, capsys, *, exec_start_pre=None):
             self.explicit_handoff = "handoff-skipped:recent"
             # Where a saved handoff lands (#2924): "session" is the current session's own file.
             self.handoff_layout = "legacy"
-            # What the explicit handoff script says on stderr, which the adapter captures (#2927).
+            # The handoff worker can report diagnostics with any verdict (#2927).
             self.handoff_stderr = ""
-            # A callable that runs the real pre-stop-handoff.sh for the explicit handoff (#2927).
-            self.run_script = None
             self.readiness = "bridge-ready"
             self.fence_args = []
             self.enroll_args = []
@@ -679,24 +674,31 @@ def _worker_cli(cold, monkeypatch, capsys, *, exec_start_pre=None):
             self.saved_handoff = "read\t40"  # what a start would do with the saved handoff (#1638)
             self.cgroup_members = 0  # processes left in the unit's cgroup after a stop (#2981)
 
+        def _tmux(self):
+            return "tmux"
+
+        def _invoke(self, argv, timeout, *, tmux_tmpdir):
+            assert argv[-6:-2] == ["control", str(root), "com.example.worker", "worker"]
+            assert argv[-1] in {"interrupt", "compact"} and Path(tmux_tmpdir).is_absolute()
+            self.calls.append("pane_control")
+            return subprocess.CompletedProcess(argv, self.control_rc, "control-submitted\n" if not self.control_rc else "")
+
+        def native_session(self, bot_dir, label, tmpdir, *, caller=None, process_start=False):
+            self.calls.append("native_session")
+            return SessionPane(self.native_pid, 1700000000, self.native_idle)
+
         def call(self, function, *args, timeout=30):
             self.calls.append(function)
             target = self.target
-            if function == "svc_activation_handoff" and self.run_script is not None:
-                return self.run_script(*args)
             if function == "svc_inventory_catalog":
                 value=f"manager\tLinux\ndirectory\t{host.directory}\n"
                 value+="".join(f"installed\t{path.name}\n" for path in sorted(host.directory.iterdir()))
                 value+="".join(f"loaded\t{name}\n" for name in sorted(host.states))
                 return subprocess.CompletedProcess([function],0,value,"")
-            if function == "svc_inventory_state":
-                value = host.states.get(args[1], "not-found not-found inactive")
-            elif function == "svc_bot_session_observe":
+            if function == "session_state":
                 value = self.session
             elif function == "svc_bot_fresh_handoff":
                 value = self.saved_handoff
-            elif function == "svc_bot_native_session":
-                value = f"{self.native_pid}\t1700000000\t{'idle' if self.native_idle else 'unready'}"
             elif function == "svc_activation_quiet":
                 value = "inactive\tno-cgroup-witness"
             elif function == "svc_activation_cgroup_members":
@@ -706,25 +708,6 @@ def _worker_cli(cold, monkeypatch, capsys, *, exec_start_pre=None):
                 value = "0\tprivate-fence"
             elif function == "svc_activation_bot_ready":
                 value = self.readiness
-            elif function == "svc_activation_handoff":
-                value = self.explicit_handoff if len(args) == 4 else ""
-                if value == "handoff-saved":
-                    handoff = Path(args[0]) / ".claude/session.md"
-                    if self.handoff_layout == "session":
-                        handoff = handoff_file.session_owned(
-                            Path(args[0]), native_session.read(Path(args[0]))["session_id"])
-                    handoff.parent.mkdir(parents=True, exist_ok=True)
-                    # The real provider saved promptly but invented a future
-                    # timestamp. Explicit native capture witnessed this write.
-                    now = datetime.now(timezone.utc) + timedelta(minutes=7)
-                    handoff.write_text(f"---\nlast_updated: {now:%Y-%m-%dT%H:%M:%SZ}\n---\ncontext\n")
-            elif function == "svc_stop_look":
-                value = self.look() if callable(self.look) else self.look
-            elif function == "svc_bot_control_exact":
-                assert args[:2] == (root / "runtime/bots/worker", "com.example.worker")
-                assert Path(args[2]).is_absolute()
-                assert args[3] in {"interrupt", "compact"}
-                value = "control-submitted" if self.control_rc == 0 else ""
             elif function == "svc_bot_disenroll_exact":
                 self.actions.append("stop")
                 Path(args[1]).unlink()
@@ -748,11 +731,25 @@ def _worker_cli(cold, monkeypatch, capsys, *, exec_start_pre=None):
                 value = ""
             else:
                 raise AssertionError(f"unexpected native call: {function}")
-            return subprocess.CompletedProcess([function],
-                                               self.handoff_rc if function == "svc_activation_handoff" else
-                                               self.control_rc if function == "svc_bot_control_exact" else 0,
-                                               value + "\n",
-                                               self.handoff_stderr if function == "svc_activation_handoff" else "")
+            return subprocess.CompletedProcess([function], 0, value + "\n", "")
+
+        def stopped_members(self, file, target):
+            result = self.call("svc_activation_cgroup_members", file, target)
+            text = result.stdout.strip()
+            if result.returncode or not text.isdecimal() or str(int(text)) != text:
+                return None
+            return int(text)
+
+        def properties(self, *names, timeout=30):
+            from claudlobby.standalone.supervisor import PropertyRead
+            return PropertyRead.from_process(self.call("svc_inventory_properties", *names, timeout=timeout))
+
+        def catalog(self):
+            return self.read("svc_inventory_catalog")
+
+        def unit_state(self, file, target):
+            self.calls.append("svc_inventory_state")
+            return UnitState(*host.states.get(target, "not-found not-found inactive").split())
 
         def read(self, function, *args):
             return self.call(function, *args).stdout
@@ -769,6 +766,31 @@ def _worker_cli(cold, monkeypatch, capsys, *, exec_start_pre=None):
     from tests.test_native_session import retain_native_session
     retain_native_session(bot_directory, "com.example.worker", private_tmpdir, account, native)
     native.calls.clear()  # Fixture establishment is not an operator lifecycle action.
+
+    def handoff(root, spec, adapter, command, account, selected):
+        native.calls.append("handoff")
+        value = native.explicit_handoff
+        if value == "handoff-saved":
+            handoff = spec.bot_dir / ".claude/session.md"
+            if native.handoff_layout == "session":
+                handoff = handoff_file.session_owned(
+                    spec.bot_dir, native_session.read(spec.bot_dir)["session_id"])
+            handoff.parent.mkdir(parents=True, exist_ok=True)
+            # The real provider saved promptly but invented a future
+            # timestamp. Explicit native capture witnessed this write.
+            now = datetime.now(timezone.utc) + timedelta(minutes=7)
+            handoff.write_text(f"---\nlast_updated: {now:%Y-%m-%dT%H:%M:%SZ}\n---\ncontext\n")
+        return bot_operations._HandoffOutcome(value, native.handoff_rc, native.handoff_stderr)
+
+    monkeypatch.setattr(bot_operations, "_explicit_handoff", handoff)
+
+    def look(root, fleet, spec, adapter):
+        native.calls.append("stop_look")
+        found = native.look() if callable(native.look) else native.look
+        reason, _, on = found.partition("\t")
+        return (None if reason == "none" else reason), on or None
+
+    monkeypatch.setattr(bot_operations, "_stop_look", look)
 
     def observed(_root, _declarations, _adapter, target, installed_path):
         assert target == native.target
@@ -846,21 +868,21 @@ def test_public_bot_start_stop_decisions_use_selected_placement(cold, monkeypatc
     native.calls.clear()
     skipped = call("bot", "handoff", "worker")["data"]
     assert skipped["handoff"] == "skipped" and skipped["reason"] == "recent"
-    assert "svc_activation_handoff" in native.calls and native.actions == []
+    assert "handoff" in native.calls and native.actions == []
     for control in ("interrupt", "compact"):
         native.calls.clear()
         submitted = call("bot", control, "worker")["data"]
         assert submitted["outcome"] == "submitted" and submitted["control"] == control
-        assert native.calls.index("svc_bot_session_observe") < native.calls.index("svc_bot_control_exact")
+        assert native.calls.index("session_state") < native.calls.index("pane_control")
         assert native.actions == []
     native.control_rc = 3
     unknown_control = call("bot", "compact", "worker", expected=6)
     assert unknown_control["data"]["outcome"] == "unknown"
     assert "inspect" in unknown_control["error"]["hint"]
     native.control_rc = 0
-    before_control = native.calls.count("svc_bot_control_exact")
+    before_control = native.calls.count("pane_control")
     assert call("bot", "interrupt", "other", expected=4)["error"]["code"] == "conflict"
-    assert native.calls.count("svc_bot_control_exact") == before_control
+    assert native.calls.count("pane_control") == before_control
     # The same selected state must resolve identically for a generated manager
     # caller with an implicit fleet and one that spells out --fleet.
     monkeypatch.setenv("FLEET_NAME", "example")
@@ -872,14 +894,14 @@ def test_public_bot_start_stop_decisions_use_selected_placement(cold, monkeypatc
     implicit = call("bot", "handoff", "worker", use_root=False)["data"]
     explicit = call("--fleet", "example", "bot", "handoff", "worker", use_root=False)["data"]
     assert implicit == explicit == skipped
-    before_refusal = native.calls.count("svc_activation_handoff")
+    before_refusal = native.calls.count("handoff")
     assert call("bot", "handoff", "manager", expected=4)["error"]["code"] == "conflict"
     monkeypatch.setenv("BOT_ID", "worker")
     monkeypatch.setenv("BOT_DIR", str(root / "runtime/bots/worker"))
     assert call("bot", "handoff", "worker", expected=4)["error"]["code"] == "conflict"
-    assert native.calls.count("svc_activation_handoff") == before_refusal
+    assert native.calls.count("handoff") == before_refusal
     assert call("bot", "compact", "worker", expected=4)["error"]["code"] == "conflict"
-    assert native.calls.count("svc_bot_control_exact") == before_control
+    assert native.calls.count("pane_control") == before_control
     for key in ("FLEET_NAME", "BOT_ID", "BOT_DIR", "FLEET_ROOT",
                 "CLAUDLOBBY_ROOT"):
         monkeypatch.delenv(key)
@@ -888,10 +910,10 @@ def test_public_bot_start_stop_decisions_use_selected_placement(cold, monkeypatc
     assert unknown["error"]["code"] == "unavailable" and native.actions == []
     assert unknown["data"]["handoff"] == "unknown"
     assert unknown["data"]["reason"] == "unverified"
-    before_retry = native.calls.count("svc_activation_handoff")
+    before_retry = native.calls.count("handoff")
     pending = call("bot", "handoff", "worker", expected=6)
     assert pending["data"]["reason"] == "pending"
-    assert native.calls.count("svc_activation_handoff") == before_retry
+    assert native.calls.count("handoff") == before_retry
     # The first request genuinely completes before a distinct ordinary save.
     now = datetime.now(timezone.utc)
     _checkpointed(root / "runtime/bots/worker", refreshed=now, captured=now, field=None)
@@ -1002,9 +1024,9 @@ def test_public_bot_start_stop_decisions_use_selected_placement(cold, monkeypatc
     assert bounced["state"] == "running" and bounced["changed"] is True
     assert bounced["readiness"] == "bridge_ready"
     assert bounced["handoff"] == "native_session"
-    assert "svc_activation_handoff" not in native.calls
-    assert native.calls.index("svc_bot_session_observe") < native.calls.index("svc_bot_native_session")
-    assert native.calls.index("svc_bot_native_session") < native.calls.index("svc_activation_bot_fence")
+    assert "handoff" not in native.calls
+    assert native.calls.index("session_state") < native.calls.index("native_session")
+    assert native.calls.index("native_session") < native.calls.index("svc_activation_bot_fence")
     assert native.calls.index("svc_activation_bot_fence") < native.calls.index("svc_bot_enroll_exact")
     assert native.calls.index("svc_bot_enroll_exact") < native.calls.index("svc_activation_bot_ready")
     assert native.actions == ["start", "stop", "start", "stop", "start", "start"]
@@ -1092,7 +1114,7 @@ def test_public_bot_start_stop_decisions_use_selected_placement(cold, monkeypatc
     self_bounce = bot_operations.set_bot_running(root=root, fleet="example", bot="worker",
                                                  running=True, restart=True, _self_child=True)
     assert self_bounce.handoff == "native_session" and self_bounce.readiness == "bridge_ready"
-    assert "svc_activation_handoff" not in native.calls
+    assert "handoff" not in native.calls
     for key in ("FLEET_ROOT", "FLEET_NAME", "BOT_ID", "BOT_DIR"):
         monkeypatch.delenv(key)
     monkeypatch.setattr(bot_operations,"_current_bot_binding",original_binding)
@@ -1183,7 +1205,7 @@ def test_a_handoff_that_lands_after_the_door_timed_out_reads_saved_on_check(
     again = call("bot", "handoff", "worker", expected=6)
     assert again["data"]["reason"] == "pending"
     assert "resolves once worker's session saves a handoff" in again["error"]["hint"]
-    assert "svc_activation_handoff" not in native.calls
+    assert "handoff" not in native.calls
 
     now = datetime.now(timezone.utc)
     if layout == "session":
@@ -1194,7 +1216,7 @@ def test_a_handoff_that_lands_after_the_door_timed_out_reads_saved_on_check(
     saved = call("bot", "handoff", "worker", "--check")["data"]
     assert (saved["handoff"], saved["reason"]) == ("saved", "written_after_request")
     assert saved["requested_at"] <= saved["written_at"]
-    assert "svc_activation_handoff" not in native.calls and native.actions == []
+    assert "handoff" not in native.calls and native.actions == []
 
     monkeypatch.setenv("FLEET_NAME", "example")
     monkeypatch.setenv("BOT_ID", "worker")
@@ -1246,7 +1268,7 @@ def _handoff_with_stderr(worker, capsys, *argv, expected=0):
 
 
 def test_bot_handoff_passes_on_what_its_script_said_on_stderr(cold, monkeypatch, capsys):  # noqa: F811
-    """#2927 item 7: the adapter captures the explicit handoff script's stderr, and bot
+    """#2927 item 7: the adapter captures the explicit handoff worker's stderr, and bot
     handoff printed none of it. It passes it on, at most 20 lines, and says how many
     more there were."""
     worker = _worker_cli(cold, monkeypatch, capsys)
@@ -1255,7 +1277,7 @@ def test_bot_handoff_passes_on_what_its_script_said_on_stderr(cold, monkeypatch,
     assert (result["data"]["handoff"], result["data"]["reason"]) == ("skipped", "recent")
     said = [line for line in err.splitlines() if line.startswith("bot handoff worker: ")]
     assert said == [f"bot handoff worker: line {n}" for n in range(1, 21)] + [
-        "bot handoff worker: 5 more lines of the handoff script's stderr not shown"]
+        "bot handoff worker: 5 more lines of the handoff worker's stderr not shown"]
 
 
 class _BrokenStream:
@@ -1378,16 +1400,15 @@ def test_a_claude_directory_redirected_after_the_request_gets_the_directory_refu
     worker = _worker_cli(cold, monkeypatch, capsys)
     claude, elsewhere = worker.root / "runtime/bots/worker/.claude", tmp_path / "elsewhere"
     worker.native.explicit_handoff = "handoff-saved"  # the fake saves .claude/session.md
-    save = worker.native.call
+    save = bot_operations._explicit_handoff
 
-    def save_then_redirect(function, *args, timeout=30):
-        outcome = save(function, *args, timeout=timeout)
-        if function == "svc_activation_handoff":  # .claude moves elsewhere, and a link replaces it
-            claude.rename(elsewhere)
-            claude.symlink_to(elsewhere, target_is_directory=True)
+    def save_then_redirect(*args):
+        outcome = save(*args)
+        claude.rename(elsewhere)
+        claude.symlink_to(elsewhere, target_is_directory=True)
         return outcome
 
-    monkeypatch.setattr(worker.native, "call", save_then_redirect)
+    monkeypatch.setattr(bot_operations, "_explicit_handoff", save_then_redirect)
     refused = worker.call("bot", "handoff", "worker", expected=6)
     assert (refused["data"].get("handoff"), refused["data"].get("reason")) == ("unknown", "unverified"), refused
     assert refused["data"]["native_outcome"] == "unknown", refused
@@ -1472,7 +1493,7 @@ def test_a_directory_bot_handoff_cannot_record_its_request_through_is_named(
     assert hint.startswith(f"{repair} (worker's {directory} directory), then ask for the handoff "
                            "again: claudlobby --json bot handoff worker."), refused
     assert "--check has no request to read" in hint, refused
-    assert "svc_activation_handoff" not in worker.native.calls, worker.native.calls
+    assert "handoff" not in worker.native.calls, worker.native.calls
     assert not (bot_dir / "data/.handoff-request").exists()
     worker.native.explicit_handoff = "handoff-saved"  # the fake saves .claude/session.md
     asked_again = worker.call("bot", "handoff", "worker")["data"]
@@ -1493,7 +1514,7 @@ def test_a_refusal_no_directory_explains_keeps_the_generic_answer(cold, monkeypa
     assert refused["error"]["hint"] == ("inspect the exact private session; use bot restart for an "
                                         "intentional bounce"), refused
     assert refused["data"]["native_outcome"] == "unattempted", refused
-    assert "svc_activation_handoff" not in worker.native.calls, worker.native.calls
+    assert "handoff" not in worker.native.calls, worker.native.calls
     assert request.read_text() == "{"
 
 
@@ -1503,26 +1524,14 @@ def test_a_refusal_no_directory_explains_keeps_the_generic_answer(cold, monkeypa
                  id="capture-from-before-the-request"),
     pytest.param("symlinked-per-directory-file", "saved", "fresh_file_verified",
                  id="symlinked-per-directory-file"),
-    pytest.param("no-answer-from-the-door", "saved", "fresh_file_verified", id="no-answer-from-the-door"),
     pytest.param("malformed-receipt", "saved", "fresh_file_verified", id="malformed-receipt"),
 ])
-def test_the_door_verifies_the_save_its_script_waited_for(
-        cold, monkeypatch, capsys, tmp_path, test_cli, case, handoff, reason):  # noqa: F811
-    """#2927 items 9 and 10: bot handoff runs the real pre-stop-handoff.sh --explicit,
-    whose session saves through a fake pane (_pane_that_saves), and then verifies the
-    file its readers read, in one run. The session had its own file, an hour old, at
-    the request. A save the script saw reads saved only when the file holds a capture
-    written for the request: one stamped two minutes before it is fresh by age, and
-    the door refuses it. Item 10: a symlinked .claude/session.md beside the
-    session's own file refuses nothing, since only the session's own file is watched,
-    and the own file is the one verified (the readers refuse a symlinked one). Item 7:
-    with no answer from the CLI's door, the script watches .claude/session.md alone and
-    says so on stderr, which bot handoff passes on; the session's compatibility copy
-    there ends the wait, and the session's own file is still the one verified. Note 4 of
-    the #2929 review (#2927): a native-session receipt that cannot be read stops nothing
-    before the request, since nothing reads it there. The script's door says so on
-    stderr, which bot handoff passes on, and every reader then reads .claude/session.md,
-    where the session's compatibility copy is the save verified."""
+def test_the_door_verifies_the_save_its_worker_waited_for(
+        cold, monkeypatch, capsys, tmp_path, case, handoff, reason):
+    """Verify the request-bound save through the actual CLI, pane worker and file readers (#2927)."""
+    ask = bot_operations._explicit_handoff
+    # The generated test unit and bot.conf name the fixture's own tmux namespace.
+    monkeypatch.setattr("claudlobby.supervision._TMUX_TMPDIR", str(cold[3].tmux_dir))
     worker = _worker_cli(cold, monkeypatch, capsys)
     bot_dir = worker.root / "runtime/bots/worker"
     own = handoff_file.session_owned(bot_dir, native_session.read(bot_dir)["session_id"])
@@ -1546,27 +1555,20 @@ def test_the_door_verifies_the_save_its_script_waited_for(
              else '"$(date -u +%Y-%m-%dT%H:%M:%SZ)"')
     capture = shlex.quote("---\nlast_updated: %s\n---\nnew context\n")
     save = f"printf -- {capture} {stamp} > {shlex.quote(str(own))}"
-    if case in ("no-answer-from-the-door", "malformed-receipt"):  # and clauDNA's compatibility copy
+    if case == "malformed-receipt":  # and clauDNA's compatibility copy
         save += f" && printf -- {capture} {stamp} > {shlex.quote(str(legacy))}"
-    if case != "no-answer-from-the-door":
-        # The fixture installation's launcher has no runtime environment, so the CLI
-        # its composed bot.conf names gives the script no answer. A shim runs this
-        # checkout's CLI in its place, as an installation's launcher runs its own.
-        worker.installation.cli.write_text(f'#!/bin/sh\nexec {shlex.quote(str(test_cli))} "$@"\n')
-        worker.installation.cli.chmod(0o755)
+    from claudlobby.supervision_inventory import Adapter
     pane = tmp_path / "pane"
     pane.mkdir()
     tmux = _pane_that_saves(pane, save)
-    worker.native.run_script = lambda directory, *_: _pre_stop_handoff(
-        pane, Path(directory), "--explicit", TMUX_BIN=str(tmux),
-        SESSION_HANDOFF_COMMAND="/handoff-save --auto",  # a bare command: unverifiable, so sent
-        PANE_SEND_SETTLE_S="0", PANE_SEND_SHOWN_TICKS="2", PANE_SEND_VERIFY_TICKS="1")
+    monkeypatch.setattr(worker.native, "_tmux", lambda: str(tmux))
+    monkeypatch.setattr(worker.native, "_invoke", Adapter()._invoke)
+    monkeypatch.setattr(bot_operations, "_explicit_handoff", ask)
+    monkeypatch.setenv("SESSION_HANDOFF_COMMAND", "/handoff-save --auto")
     result, err = _handoff_with_stderr(worker, capsys, expected=0 if handoff == "saved" else 6)
     assert (pane / "submitted").exists(), err
     assert (result["data"]["handoff"], result["data"]["reason"]) == (handoff, reason), err
-    fell_back = f"bot handoff worker: handoff_files: no answer from _handoff-files watch; reading {legacy} alone"
-    assert (fell_back in err.splitlines()) is (case == "no-answer-from-the-door"), err
-    unreadable = (f"bot handoff worker: {bot_dir}: the native session receipt cannot be read "
+    unreadable = (f"{bot_dir}: the native session receipt cannot be read "
                   f"(native session receipt is invalid), so the session's own handoff cannot be "
                   f"named and {legacy} is read instead")
     assert err.splitlines().count(unreadable) == (1 if case == "malformed-receipt" else 0), err
@@ -1583,7 +1585,68 @@ def test_live_restart_refuses_unconfirmed_native_identity(cold, monkeypatch, cap
     assert failed["error"]["code"] == "unavailable"
     assert worker.native.actions == []
     assert "svc_activation_bot_fence" not in worker.native.calls
-    assert "svc_activation_handoff" not in worker.native.calls
+    assert "handoff" not in worker.native.calls
+
+
+@pytest.mark.parametrize("removing", [False, True])
+def test_only_adopt_checkpoints_the_exact_orphan_and_resumes_it(cold, monkeypatch, capsys, removing):
+    from claudlobby.standalone.supervision_inventory import Adapter
+
+    worker = _worker_cli(cold, monkeypatch, capsys)
+    native, call = worker.native, worker.call
+    directory = worker.root / "runtime/bots/worker"
+    original = native_session.read(directory)
+    call("bot", "start", "worker", "--adopt", expected=4)  # still enrolled
+    (worker.host.directory / native.target).unlink()
+    worker.host.states[native.target] = "not-found not-found inactive"
+
+    def quiet(*args, socket_path, **kwargs):
+        if socket_path is not None and native.session == "ready":
+            raise RuntimeEvidenceError("quiescence", native.target, "server is live")
+
+    def tmux(argv, *, env, **kwargs):
+        assert env["TMUX_TMPDIR"] == str(worker.private_tmpdir)
+        assert argv[1:3] == ["-L", "com.example.worker"]
+        proof = native_session.read(directory)
+        assert proof["session_id"] == original["session_id"] and proof["checkpoint"]
+        if argv[3] == "list-sessions":
+            return subprocess.CompletedProcess(argv, 0, listed, "")
+        assert argv[3:] == ["kill-server"]
+        native.actions.append("stop-private")
+        native.session = "absent"
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(bot_operations, "assert_quiescent", quiet)
+    native.stop_private_server = Adapter(native.package, runner=tmux).stop_private_server
+    call("bot", "start", "worker", expected=6)
+    native.session = "unknown"
+    call("bot", "start", "worker", "--adopt", expected=4)
+    native.session = "ready"
+    listed = "worker\n"
+    with monkeypatch.context() as change:
+        # A removal that begins after the readiness fence must leave the orphan running.
+        fences = len(native.fence_args)
+        change.setattr(bot_operations.planned_restart, "taking_off",
+                       lambda *_: "worker-b" if len(native.fence_args) > fences else None)
+        refused = call("bot", "start", "worker", "--adopt", expected=4)
+        assert "being taken off" in refused["error"]["message"] and native.actions == []
+    listed = "neighbour\n"
+    refused = call("bot", "start", "worker", "--adopt", expected=6)
+    assert refused["data"]["native_outcome"] == "unattempted" and native.actions == []
+    listed = "worker\n"
+    if removing:
+        # A team removal wins the last check, after the orphan has already been stopped.
+        monkeypatch.setattr(bot_operations.planned_restart, "taking_off",
+                            lambda *_: "worker-b" if native.actions else None)
+        refused = call("bot", "start", "worker", "--adopt", expected=6)
+        assert native.actions == ["stop-private"] and "being taken off" in refused["error"]["message"]
+        assert refused["data"]["native_outcome"] == "unknown" and not refused["error"]["retryable"]
+        return
+    result = call("bot", "start", "worker", "--adopt")["data"]
+    assert result["handoff"] == "native_session" and result["state"] == "running"
+    assert native.actions == ["stop-private", "start"]
+    current = native_session.read(directory)
+    assert current["session_id"] == original["session_id"] and current["process"] != original["process"]
 
 
 def test_planned_restart_waits_for_native_idle_and_resumes_exact_session(cold, monkeypatch, capsys):
@@ -1604,7 +1667,7 @@ def test_planned_restart_waits_for_native_idle_and_resumes_exact_session(cold, m
     assert current["session_id"] == original["session_id"]
     assert current["process"] != original["process"] and current["pending"] is False
     assert worker.native.actions == ["start"]
-    assert "svc_activation_handoff" not in worker.native.calls
+    assert "handoff" not in worker.native.calls
     assert not (bot_dir / "data/.handoff-request").exists()
 
 
@@ -1641,7 +1704,7 @@ def test_a_stderr_the_idle_wait_cannot_write_to_stops_no_restart(cold, monkeypat
     assert current["session_id"] == original["session_id"]
     assert current["process"] != original["process"] and current["pending"] is False
     assert worker.native.actions == ["start"]
-    assert "svc_activation_handoff" not in worker.native.calls
+    assert "handoff" not in worker.native.calls
 
 
 @pytest.mark.parametrize("receipt_state", ["pending", "unknown", "malformed", pytest.param(
@@ -1689,7 +1752,7 @@ def test_native_restart_preserves_independent_optional_handoff(cold, monkeypatch
             if receipt_state == "unreadable":
                 path.chmod(stat.S_IMODE(before.st_mode))
     assert path.read_bytes() == original
-    assert "svc_activation_handoff" not in worker.native.calls
+    assert "handoff" not in worker.native.calls
     assert worker.native.actions == ["start"]
 
 
@@ -1749,7 +1812,7 @@ def test_a_bot_whose_session_is_unknown_is_stopped_and_then_started(cold, monkey
     assert worker.call("bot", "stop", "worker", "--now")["data"]["state"] == "stopped"
     started = worker.call("bot", "start", "worker")["data"]
     assert started["changed"] is True and started["readiness"] == "bridge_ready"
-    assert "svc_bot_session_observe" not in native.calls[:native.calls.index("svc_bot_enroll_exact")]
+    assert "session_state" not in native.calls[:native.calls.index("svc_bot_enroll_exact")]
     assert native.actions == ["stop", "start"]
 
 
@@ -1759,7 +1822,7 @@ def test_restart_distinguishes_dead_session_recovery_from_unknown_live_state(
     worker = _worker_cli(cold, monkeypatch, capsys)
     worker.native.session = session
     result = worker.call("bot", "restart", "worker", expected=expected)
-    assert "svc_activation_handoff" not in worker.native.calls
+    assert "handoff" not in worker.native.calls
     assert worker.native.actions == (["start"] if session == "absent" else [])
     if session == "absent":
         assert result["data"]["handoff"] == "not_applicable"
@@ -2044,7 +2107,7 @@ def git_bot_binding(candidate, monkeypatch):
     current = GitCurrentRuntime(installation, snapshot["revision"], snapshot["fingerprint"], deepcopy(snapshot))
     monkeypatch.setattr(active_config, "read_current_config", lambda *_args, **_kwargs: snapshot)
     destination = SimpleNamespace(paths=paths, fleet=fleet)
-    adapter = SimpleNamespace(package=paths.package, read=lambda function:
+    adapter = SimpleNamespace(package=paths.package, catalog=lambda:
         f"manager\tLinux\ndirectory\t{directory}\n")
     return SimpleNamespace(root=installation.data_root, current=current, snapshot=snapshot,
                            destination=destination, adapter=adapter, directory=directory,
@@ -2143,8 +2206,7 @@ def test_git_bot_binding_uses_exact_committed_darwin_domain(git_bot_binding, com
         package = case.adapter.package
         def __init__(self, domain):
             self.domain = domain
-        def read(self, function):
-            assert function == "svc_inventory_catalog"
+        def catalog(self):
             return (f"manager\tDarwin\ndomain\t{self.domain}\ndirectory\t{case.directory}\n"
                     "PID\tStatus\tLabel\n")
         def in_selected_gui(self, target):
@@ -2162,7 +2224,7 @@ def test_git_bot_binding_refuses_gui_caller_for_committed_user_domain(git_bot_bi
     uid = os.getuid()
     case.snapshot["supervision"].update(manager="Darwin", domain=f"user/{uid}")
     current = replace(case.current, snapshot=deepcopy(case.snapshot))
-    adapter = SimpleNamespace(package=case.adapter.package, read=lambda _:
+    adapter = SimpleNamespace(package=case.adapter.package, catalog=lambda:
         f"manager\tDarwin\ndomain\tgui/{uid}\ndirectory\t{case.directory}\nPID\tStatus\tLabel\n",
         in_selected_gui=lambda _: pytest.fail("committed user target silently changed to GUI"))
     with pytest.raises(bot_operations.BotLifecycleError, match="domain differs"):
@@ -2192,7 +2254,7 @@ def test_fresh_restart_starts_a_new_session_and_a_plain_restart_continues(cold, 
     assert renewed["pending"] is False and renewed["process"] != original["process"]
     assert Path(original["transcript"]).exists()
     assert worker.native.actions == ["start"]
-    assert "svc_activation_handoff" not in worker.native.calls
+    assert "handoff" not in worker.native.calls
     continued = worker.call("bot", "restart", "worker")["data"]
     assert continued["handoff"] == "native_session"
     assert native_session.read(bot_dir)["session_id"] == renewed["session_id"]

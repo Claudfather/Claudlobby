@@ -31,7 +31,7 @@ from .directory_observations import observe_sessions
 from .git_update import read_update
 from .paths import managed_settings_path
 from .published_state import _ALWAYS_DIFFER, ChangesNotLive, require_live
-from .update_job import RESTART_NOTICE_JOB, restart_notice_on
+from .standalone.update_job import RESTART_NOTICE_JOB, restart_notice_on
 
 #: What `start-bot.sh` writes into the bot's folder just before the session begins, which then reads its files anew.
 #: Only a start writes it, and only after the session before is gone. A stop removes it.

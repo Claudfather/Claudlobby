@@ -628,17 +628,18 @@ def test_read_box_says_whether_the_box_holds_text_before_a_send(frame, state):
         assert log.read_bytes() == b""
 
 
-@pytest.mark.parametrize(("screen", "place"), [
-    ("usage-limit-menu", "menu"), ("menu-option", "menu"), ("compact-question-menu", "menu"),
-    ("idle-permission", "none"), ("predraw-empty", "none"), ("unknown-blank", "none"), ("unknown-output", "none"),
-    ("compact-idle-before-turn", "empty"), ("idle-placeholder", "empty"), ("usage-limit-menu-closed", "empty"),
-    ("signed-out-idle", "empty"), ("input-typed-unsubmitted", "held"), ("input-stuck-wrapped", "held"),
-    ("compact-running-turn", "empty"),
-])
+# Recorded from read_box (ordinary and busy-aware) and place_for_a_message
+# on ad7f33e7a with only pane_capture replaced by each saved screen.
+_FIXTURES = Path(__file__).parent / "fixtures"
+_READS = json.loads((_FIXTURES / "pane-reads.json").read_text())
+
+
+@pytest.mark.parametrize(("screen", "place"), [(name, row[2]) for name, row in _READS.items()])
 def test_a_recorded_screen_is_a_place_for_a_message_only_with_an_empty_input_box(screen, place):
-    """Screens recorded from Claude Code. The look at the box before a send calls a menu and a blank screen empty."""
-    frame = (Path(__file__).parent / "fixtures/pane-states" / f"{screen}.txt").read_text()
+    frame = (_FIXTURES / "pane-states" / f"{screen}.txt").read_text()
     assert _place(frame) == place
+    state = message_transport.pane_state.classify(frame)
+    assert [state.box(), state.box(busy=True)] == _READS[screen][:2]
 
 
 @pytest.mark.parametrize("prompt", ["user@host ~ % ", "user@host:~$ ", "❯ ", "> "])
@@ -647,11 +648,11 @@ def test_a_shell_is_no_place_for_a_message(prompt):
 
 
 def _place(frame):
-    """place_for_a_message's real script, with only the capture replaced."""
     def runner(command, *, env, **kwargs):
-        script = command[4].replace('pane=$(pane_capture "$2" "=$3:" 2>/dev/null)', 'pane=$FRAME')
-        assert script != command[4]
-        return subprocess.run([*command[:4], script, *command[5:]], env={**env, "FRAME": frame}, capture_output=True)
+        assert command == ["tmux", "-L", "socket", "capture-pane", "-t", "=worker:", "-p", "-e"]
+        assert env["TMUX_TMPDIR"] == str(root)
+        return subprocess.CompletedProcess(command, 0, frame.encode())
+
     root = Path(__file__).resolve().parents[1]
     return message_transport.place_for_a_message(
         replace(source_package(), native=root / "claudlobby/_runtime_scripts"),
@@ -964,16 +965,25 @@ def test_read_box_answers_unknown_on_every_failure(tmp_path):  # noqa: F811
             message_transport.read_box(package, destination, runner=raising(failure))
             == "unknown"
         ), failure
-    for stdout in (b"box-v1\tmaybe\n", b"", b"empty\n", b"box-v1\tempty"):
-        runner = lambda *args, _out=stdout, **kwargs: SimpleNamespace(stdout=_out)
-        assert (
-            message_transport.read_box(package, destination, runner=runner) == "unknown"
-        ), stdout
-    assert (
-        message_transport.read_box(
-            package,
-            destination,
-            runner=lambda *a, **k: SimpleNamespace(stdout=b"box-v1\tempty\n"),
-        )
-        == "empty"
-    )
+    for rc, stdout in ((1, EMPTY.encode()), (1, b""), (0, b"\xff"), (0, b"\x00")):
+        def runner(*args, **kwargs):
+            return SimpleNamespace(returncode=rc, stdout=stdout)
+        assert message_transport.read_box(package, destination, runner=runner) == "unknown"
+
+    calls = []
+    def plain_fallback(command, *, timeout, **kwargs):
+        calls.append((command, timeout))
+        return SimpleNamespace(returncode=0, stdout=b"\x1b(0" if "-e" in command else HELD.encode())
+
+    assert message_transport.read_box(package, destination, runner=plain_fallback) == "held"
+    first, second = calls
+    assert first[0] == second[0] + ["-e"] and 0 < second[1] <= first[1] <= 5
+
+
+@pytest.mark.parametrize("words,place", [
+    ("\x1b[2mAsk for anything", "empty"), ("\x1b[7mA\x1b[27;2msk for anything", "empty"),
+    ("Ask\x1b[2m for anything", "held"), ("\x1b[2m[Pasted text #1]", "held"),
+    ("\x1b[2m1. Yes, try it", "menu"), ("\x1b[38;5;2mtyped text", "held"),
+])
+def test_only_an_unedited_faint_suggestion_leaves_the_box_empty(words, place):
+    assert _place(_frame(words + "\x1b[0m")) == place

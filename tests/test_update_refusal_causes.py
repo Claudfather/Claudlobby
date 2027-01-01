@@ -104,7 +104,8 @@ def test_a_drift_refusal_lists_every_unit_in_the_json_result(tmp_path, operator)
     rows = [{"path": f"/data/runtime/bots/b{n}/b{n}.service", "state": "missing"} for n in range(12)]
     refused = _refusal(tmp_path, operator, UnitDriftError(rows))
     assert refused.data["drift"] == rows
-    assert refused.data["cause"].startswith("12 current generated units differ from their committed configuration")
+    assert refused.error.hint == "Run claudlobby config apply: it puts a missing file back as it was published"
+    assert refused.data["cause"].startswith("12 service files are not as they were published")
     assert len(refused.data["cause"]) == 500
 
 
@@ -172,7 +173,7 @@ def test_the_drift_check_names_every_unit_that_differs_missing_or_changed(curren
         current_git_declarations(host.snapshot, "Linux")
     assert list(refused.value.rows) == [{"path": str(missing), "state": "missing"},
                                         {"path": str(changed), "state": "changed: other bytes and mode"}]
-    assert str(refused.value) == ("2 current generated units differ from their committed configuration: "
+    assert str(refused.value) == ("2 service files are not as they were published: "
                                   f"{missing} (missing), {changed} (changed: other bytes and mode)")
     assert isinstance(refused.value, PlanError)
 
@@ -183,7 +184,7 @@ def test_one_unit_that_differs_is_named_as_before(current_runtime):
     unit.chmod(0o600)
     with pytest.raises(UnitDriftError) as refused:
         current_git_declarations(host.snapshot, "Linux")
-    assert str(refused.value) == ("current generated unit differs from its committed configuration: "
+    assert str(refused.value) == ("a service file is not as it was published: "
                                   f"{unit} (changed: other mode)")
 
 
@@ -227,7 +228,7 @@ def test_a_drift_refusal_read_against_a_candidate_says_whether_it_keeps_each_uni
                            {"source": "/data/gone.service", "platform": "Darwin"}]}
     named = UnitDriftError(rows).against(candidate, "Linux")
     assert [row["candidate"] for row in named.rows] == ["keeps", "drops"]
-    assert str(named) == ("2 current generated units differ from their committed configuration: "
+    assert str(named) == ("2 service files are not as they were published: "
                           "/data/kept.service (missing; the candidate keeps it), "
                           "/data/gone.service (changed: other bytes; the candidate drops it)")
 
@@ -241,7 +242,7 @@ def test_an_update_names_whether_its_candidate_keeps_each_drifted_unit(initial_s
     candidate = {**previous, "fingerprint": "candidate",
                  "units": [{"source": "/data/kept.service", "platform": "Linux"}]}
     rendered = SimpleNamespace(revision="target", fingerprint="render", check_inputs=lambda: None)
-    adapter = SimpleNamespace(package=None, read=lambda *_: "catalog")
+    adapter = SimpleNamespace(package=None, catalog=lambda: "catalog")
     monkeypatch.setattr(operation.platform, "system", lambda: "Linux")
     monkeypatch.setattr(operation, "_catalog", lambda *_: ("Linux", "", (), set(), {}))
     monkeypatch.setattr(operation, "read_current_config", lambda *_a, **_k: previous)
@@ -279,8 +280,7 @@ def _darwin(tmp_path):
 
 def _foreign_refusal(obs) -> str:
     with pytest.raises(InventoryError) as refused:
-        collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package,
-                           runner=obs.runner).require_complete()
+        collect_enrollment(obs.root, tuple(obs.declarations), adapter=obs.adapter()).require_complete()
     return str(refused.value)
 
 
@@ -312,8 +312,7 @@ def test_a_foreign_job_running_from_the_data_root_is_named_with_the_unload_step(
 def test_a_foreign_job_that_names_no_anchor_is_still_accepted(tmp_path):
     obs = _darwin(tmp_path)
     obs.launchd["application.fixture.plist"] = _app_print("/Applications/Foreign", ("HOME => /Users/example",))
-    result = collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package,
-                                runner=obs.runner).require_complete()
+    result = collect_enrollment(obs.root, tuple(obs.declarations), adapter=obs.adapter()).require_complete()
     assert result.issues == ()
 
 
@@ -451,7 +450,7 @@ def test_the_operator_check_names_each_drifted_unit_that_stopped_it(current_runt
     root, _installation, _rendered, host = current_runtime
     _operator_reads(monkeypatch, host.snapshot)
     monkeypatch.setattr(supervision_inventory, "Adapter",
-                        lambda _package: SimpleNamespace(read=lambda _name: "catalog"))
+                        lambda _package: SimpleNamespace(catalog=lambda: "catalog"))
     monkeypatch.setattr(supervision_inventory, "_catalog", lambda _text: ("Linux", "", [], set(), {}))
     monkeypatch.setattr(supervision_inventory, "collect_enrollment",
                         lambda *_a, **_k: pytest.fail("the drift check refuses before the inventory is read"))
@@ -460,10 +459,10 @@ def test_the_operator_check_names_each_drifted_unit_that_stopped_it(current_runt
     changed.write_bytes(changed.read_bytes() + b"# edited by hand\n")
     with pytest.raises(CommandFailure) as refused:
         require_operator_context(root)
-    cause = ("2 current generated units differ from their committed configuration: "
+    cause = ("2 service files are not as they were published: "
              f"{missing} (missing), {changed} (changed: other bytes)")
     assert (refused.value.error.code, refused.value.error.message, refused.value.data) == (
-        "unavailable", f"operator ancestry could not be verified: {cause}", {"cause": cause})
+        "unavailable", cause, {"cause": cause})  # what is wrong and nothing about the check that met it
     assert isinstance(refused.value.__cause__, UnitDriftError)
 
 
@@ -475,8 +474,7 @@ def test_the_operator_check_names_the_foreign_job_that_stopped_it(tmp_path, monk
     obs.launchd["application.fixture.plist"] = _app_print("/Applications/Foreign", (
         f"BOT_DIR => {bot}", f"CLAUDLOBBY_ROOT => {obs.root}", "PRIVATE_SETTING => print text that must stay out"))
     _operator_reads(monkeypatch, {})
-    shipped = supervision_inventory.Adapter
-    monkeypatch.setattr(supervision_inventory, "Adapter", lambda _package: shipped(obs.package, runner=obs.runner))
+    monkeypatch.setattr(supervision_inventory, "Adapter", lambda _package: obs.adapter())
     monkeypatch.setattr(config_units, "current_git_declarations", lambda *_: tuple(obs.declarations))
     with pytest.raises(CommandFailure) as refused:
         require_operator_context(obs.root)

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Read a bot unit's WorkingDirectory without executing its contents.
 
 Exit 0 for the expected directory, 1 for a different owner, 2 for a valid
@@ -10,8 +9,15 @@ unsupported syntax must preserve an installed unit, never authorize removal.
 from __future__ import annotations
 
 import plistlib
-import sys
+from enum import IntEnum
 from pathlib import Path
+
+
+class Ownership(IntEnum):
+    OWNED = 0
+    FOREIGN = 1
+    NO_DIRECTORY = 2
+    UNKNOWN = 3
 
 
 class _UniqueKeys(dict):
@@ -91,37 +97,31 @@ def _canonical_directory(value: str) -> Path:
     return path.resolve()
 
 
-def main(unit_file: str, expected_bot_dir: str) -> int:
+def read_owner(unit_file: str, expected_bot_dir: str) -> Ownership:
     try:
         unit = Path(unit_file)
         return owner_status(unit, unit.read_bytes(), expected_bot_dir)
     except Exception:
-        return 3
+        return Ownership.UNKNOWN
 
 
-def owner_status(unit: Path, data: bytes, expected_bot_dir: str) -> int:
+def owner_status(unit: Path, data: bytes, expected_bot_dir: str) -> Ownership:
     """Use the same ownership rules for a bounded inventory snapshot."""
     try:
         if unit.suffix == ".plist":
             content = plistlib.loads(data, dict_type=_UniqueKeys)
             if not isinstance(content, dict):
-                return 3
+                return Ownership.UNKNOWN
             directory = content.get("WorkingDirectory")
         elif unit.suffix == ".service":
             directory = _systemd_directory(data.decode("utf-8"))
         else:
-            return 3
-        return 0 if _canonical_directory(directory) == _canonical_directory(expected_bot_dir) else 1
+            return Ownership.UNKNOWN
+        return (Ownership.OWNED if _canonical_directory(directory) == _canonical_directory(expected_bot_dir)
+                else Ownership.FOREIGN)
     except _NoWorkingDirectory:
-        return 2
+        return Ownership.NO_DIRECTORY
     except Exception:
         # Any failed read/parse is unknown. In particular, plist parsers can
         # raise different exception classes for malformed XML and binary data.
-        return 3
-
-
-if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        print("usage: bot-unit-owner.py <unit-file> <expected-bot-dir>", file=sys.stderr)
-        sys.exit(3)
-    sys.exit(main(sys.argv[1], sys.argv[2]))
+        return Ownership.UNKNOWN

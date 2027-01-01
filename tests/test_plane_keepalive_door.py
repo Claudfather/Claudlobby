@@ -339,6 +339,14 @@ def test_future_marker_age_clamps_at_zero(tmp_path, *, scratch_plane_env):
     assert hb["marker_age_s"] == 0
 
 
+def _wedge_client(libdir, seconds):
+    """Stall only the Plane client. The pane reads also use Python."""
+    client = libdir / "plane-socket-client.py"
+    client.unlink()  # Replace the fixture link, never its target.
+    client.write_text(f"import time\ntime.sleep({seconds})\n")
+    return client
+
+
 def test_wedged_emit_never_stalls_the_tick(tmp_path, *, scratch_plane_env):
     """The fold's load-bearing property, pinned by TIME: with the emit
     rung wedged (a 60s-sleeping native client, no daemon), the tick must return
@@ -346,9 +354,7 @@ def test_wedged_emit_never_stalls_the_tick(tmp_path, *, scratch_plane_env):
     cannot see this (a synchronous emit passes them too — caught when the
     unbackground mutation came back green)."""
     libdir, bot, env = _rig(tmp_path, scratch_plane_env=scratch_plane_env)
-    wedge = tmp_path / "bin/python3"
-    wedge.write_text(f'#!/bin/bash\nsleep 60\nexec "{sys.executable}" "$@"\n')
-    wedge.chmod(0o755)
+    _wedge_client(libdir, 60)
     t0 = time.monotonic()
     r = _tick(libdir, bot, env)
     elapsed = time.monotonic() - t0
@@ -408,9 +414,7 @@ def test_wedged_emit_is_reaped_at_the_timeout(tmp_path, *, scratch_plane_env):
     KEEPALIVE_EMIT_TIMEOUT_S; the pin runs a 3s bound against a 300s
     wedge and asserts the wedge process is GONE shortly after."""
     libdir, bot, env = _rig(tmp_path, scratch_plane_env=scratch_plane_env)
-    wedge = tmp_path / "bin/python3"
-    wedge.write_text(f'#!/bin/bash\nsleep 300\nexec "{sys.executable}" "$@"\n')
-    wedge.chmod(0o755)
+    wedge = _wedge_client(libdir, 300)
     # 8s, not 3: under battery load the reaper can win the race against
     # the native-client SPAWN itself, failing
     # phase 1 vacuously — measured as a battery-only flake

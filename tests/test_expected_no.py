@@ -154,10 +154,10 @@ def test_a_send_to_a_pane_in_which_somebody_scrolls(host, scrolls_from, code, wo
     assert host.ask(question, SCREEN=scrolls_from) == (f"pane_send: recipient-copy-mode; {words}|{code}", [])
 
 
-@pytest.mark.parametrize("screen, code, words", [("gone", 1, ""), ("nobody", 4, "recipient-mode-not-left")])
-def test_a_pane_whose_mode_cannot_be_read(host, screen, code, words):
-    question = 'if _pane_leave_mode made-up worker > "$MARKS/said"; then :; else rc=$?; fi; said=$(cat "$MARKS/said")'
-    assert host.ask(question, SCREEN=screen) == (f"{words}|{code}", [])
+@pytest.mark.parametrize("screen, reason", [("gone", "recipient-unreadable"), ("nobody", "recipient-mode-not-left")])
+def test_a_pane_whose_mode_cannot_be_read(host, screen, reason):
+    question = 'pane_send_verified made-up worker hello 2>"$MARKS/said" || rc=$?; said=$(cat "$MARKS/said")'
+    assert host.ask(question, SCREEN=screen) == (f"pane_send: {reason}; no payload or Enter was sent|4", [])
 
 
 @pytest.mark.parametrize("box, code", [("a line", 1), ('────\n❯ Try "fix the tests"\n────', 0)],

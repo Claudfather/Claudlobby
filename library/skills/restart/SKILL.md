@@ -30,7 +30,7 @@ Parse `$ARGUMENTS`:
 
    **Use your session-handoff skill if you have one** (a skill whose job is capturing session context); pass `--auto` through if `/restart` was called with it and that skill accepts it. **If you have no such skill, write `<cwd>/.claude/session.md` yourself** — you are a live agent standing in the bot's own directory with file-write tools, and you know what this session was doing. A handoff you write is better than none, and better than a mechanical snapshot.
 
-   Capture it while the session is still alive and responsive. Whichever route you take, do **not** shell out to `pre-stop-handoff.sh`: that script sends the handoff as a tmux keystroke and waits for it, so run from inside this very session it would queue the handoff *behind* the restart and lose it. (`pre-stop-handoff.sh` is what `claudlobby --json bot handoff BOT` runs: the path for a manager acting from *outside* the session.)
+   Capture it while the session is still alive and responsive. Only an outside manager or operator uses `claudlobby --json bot handoff BOT`. Asking your own pane would queue the save behind the restart and lose it.
 
 2. **Notify on the channel.** Send a message confirming the handoff completed and that the restart is happening now. The restart kills this session — the user needs to know it is intentional and that context was saved. Best-effort: if the channel is unavailable, proceed anyway.
 
@@ -41,7 +41,7 @@ Parse `$ARGUMENTS`:
 
 ## Rules
 
-- Always capture the handoff BEFORE the restart. Never skip it — but "never skip it" binds you to *producing the artifact*, not to invoking any particular skill. If no session-handoff skill is installed, write `<cwd>/.claude/session.md` yourself and continue; a missing skill is never a reason to skip the handoff, and never a reason to abort the restart. Do not route it through `pre-stop-handoff.sh` from inside the session.
+- Always capture the handoff BEFORE the restart. Never skip it — but "never skip it" binds you to *producing the artifact*, not to invoking any particular skill. If no session-handoff skill is installed, write `<cwd>/.claude/session.md` yourself and continue; a missing skill is never a reason to skip the handoff, and never a reason to abort the restart.
 - Always notify the channel before restarting (best-effort).
 - The requested restart terminates this session. Nothing after the command is reliable; inspect its final log entry from the new session.
 - **Cross-platform:** never hardcode `launchctl` or `systemctl` here — the CLI's selected native owner chooses the platform.

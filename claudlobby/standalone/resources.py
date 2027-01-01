@@ -82,7 +82,7 @@ def get_resources(*, installation: Installation | None = None,
                                 content_sha256="", installation=installation)
     if checkout is not None:
         raise InstallationError("candidate checkout requires an explicit installation")
-    package = Path(__file__).resolve().parent
+    package = Path(__file__).resolve().parents[1]
     try:
         metadata = json.loads((package / "_artifact.json").read_text())
     except FileNotFoundError as exc:

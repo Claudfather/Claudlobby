@@ -17,10 +17,9 @@ import time
 from .git_update import (MissionConflict, UpdateError, UpdateStore, _head, _verify_inherited_lock, _candidate_revision,
                          _legacy_notice_failed, _notice_incomplete, _pending_files, healthy_done, settled_update,
                          _first_upgrade_candidate_stage, _initialization_scope, _check_initialization_intent, _pending, _plain,
-                         _STAGE_TIMEOUT, added_bot, closing_update, unconsented_candidate, unfinalized_addition, unfinalized_update)
-from .installation import read_installation
-
-_WEBSITE_PREDECESSOR = "2502c6a6aef47bd8d83ff297c7b0065f3024f33f"
+                         _STAGE_TIMEOUT, added_bot, closing_update, protect_declaration_links, unconsented_candidate,
+                         unfinalized_addition, unfinalized_update)
+from .standalone.installation import read_installation
 
 
 def _retire_completed_render(store, adapter=None, *, require_basis=None):
@@ -39,7 +38,7 @@ def _retire_completed_render(store, adapter=None, *, require_basis=None):
         from .config_evidence import named_proof
         from .config_plan import PlanError, read_rendered
         from .config_staging import _publication_basis
-        from .update_job import observe_restart_notice
+        from .standalone.update_job import observe_restart_notice
 
         try:
             rendered = read_rendered(store.root, record["config_fingerprint"])
@@ -186,6 +185,12 @@ def _retire_render(store, record, fingerprint, kind):
             raise UpdateError(f"{kind} render cleanup file changed")
     if not directory.exists():
         return
+    # A declaration can be relinked during review or interrupted cleanup. Even
+    # a decline or an apply without a settings proof must preserve its target.
+    from .active_config import config_absent, read_current_config
+    if not config_absent(store.root):
+        current = read_current_config(store.root, installation=store.installation)
+        protect_declaration_links(current, directory)
     if any(path.name not in {"render.json", "files"} for path in directory.iterdir()):
         raise UpdateError(f"{kind} render includes unknown scratch; retained")
     files = directory / "files"
@@ -213,7 +218,7 @@ def _authorize_initialization(store, scope, package):
         if not path.is_file():
             raise UpdateError("initialization manifest is not an existing authored file")
     directory = _plain(Path(scope["directory"]))
-    manager, _, directories, _, _ = _catalog(Adapter(package).read("svc_inventory_catalog"))
+    manager, _, directories, _, _ = _catalog(Adapter(package).catalog())
     if manager != platform.system() or directory not in directories:
         raise UpdateError("initial native directory is not observed in this host manager catalog")
     return {"directory": str(directory), "revision": package.source_revision}
@@ -231,7 +236,7 @@ def _authorize_conversion(store, package):
     baseline = (conversion_baseline(store, package) if record is not None and record.get('conversion_scope')
                 else read_sealed_baseline(store.root, package=package))
     adapter = Adapter(package)
-    manager, domain, _, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
+    manager, domain, _, _, _ = _catalog(adapter.catalog())
     if (manager, domain) != (baseline.manager, baseline.domain):
         raise UpdateError("sealed conversion requires its original native manager domain")
     inventory = read_whole_inventory(lambda: collect_enrollment(
@@ -244,8 +249,7 @@ def _authorize_conversion(store, package):
             continue
         installed = unit.installed[0].path if unit.installed else Path(parked["snapshot"]["path"])
         checked += 1
-        if adapter.call('svc_activation_assert_external', installed,
-                        unit.target, str(os.getpid())).returncode != 0:
+        if adapter.caller_status(installed, unit.target, str(os.getpid())) != 0:
             raise UpdateError('sealed conversion requires a proven external local operator')
     if not checked:
         raise UpdateError('sealed conversion has no native ancestry evidence')
@@ -268,8 +272,9 @@ def _verify_notice(store, record, current):
         raise UpdateError("cannot verify the original restart notice choice and committed generation")
 
 
-def _authorize_current(store, installation, package, *, mission_owner=False):
-    """The current application's operator gate, then its committed native placement.
+def _authorize_current(store, installation, package, *, mission_owner=False, puts_back=False):
+    """The current application's operator gate, then its committed native placement. ``puts_back``: the request
+    is a review of settings, which writes a missing published service file again.
 
     The gate reads itself again while its only refusal is the unit catalog changing
     during its inventory, and at most 3 times within 5 s while it finds only loaded
@@ -289,7 +294,7 @@ def _authorize_current(store, installation, package, *, mission_owner=False):
         admitted_action(check)(SimpleNamespace(root=store.root, package=package))
     else:
         from .commands.operator_context import require_operator_context
-        require_operator_context(store.root)
+        require_operator_context(store.root, puts_back=puts_back)
     from .supervision_inventory import Adapter
     snapshot = read_current_config(store.root, installation=installation, revision=package.source_revision)
     return _publication_facts(store, snapshot, Adapter(package))
@@ -313,7 +318,7 @@ def _publication_facts(store, snapshot, adapter):
             result["notes_it_ends"] = line
     if record and not record.get("config_committed") and record.get("publication_basis") and (
             record.get("declined_render") or settled_update(record)):
-        from .update_job import observe_restart_notice
+        from .standalone.update_job import observe_restart_notice
         result["restart_notice"] = observe_restart_notice(store.installation, adapter, Path(placement["directory"]))
     return result
 
@@ -322,14 +327,14 @@ def _observe_notice(store, record, adapter):
     """Read the notice at the exact published placement for an older retained worker."""
     from .active_config import read_current_config
     from .supervision_inventory import _catalog
-    from .update_job import observe_restart_notice
+    from .standalone.update_job import observe_restart_notice
 
     current = read_current_config(store.root, installation=store.installation, revision=record["target"])
     placement = current.get("supervision")
     if (not (healthy_done(record) or _notice_incomplete(record)) or record.get("candidate_config") != current
             or not placement or record["native_install_directory"] != placement["directory"]):
         raise UpdateError("restart notice differs from the committed generation")
-    manager, domain, *_ = _catalog(adapter.read("svc_inventory_catalog"))
+    manager, domain, *_ = _catalog(adapter.catalog())
     if (manager, domain) != (placement["manager"], placement["domain"]):
         raise UpdateError("restart notice manager differs from the committed placement")
     return observe_restart_notice(store.installation, adapter, Path(placement["directory"]))
@@ -348,7 +353,8 @@ def _authorize(store, installation, package, record, proposed, args):
             return _authorize_conversion(store, package)
         if scope is not None:
             return _authorize_initialization(store, scope, package)
-        return _authorize_current(store, installation, package, mission_owner=args.mission_owner)
+        return _authorize_current(store, installation, package, mission_owner=args.mission_owner,
+                                  puts_back=args.settings or pending and record.get("update_intent") == "settings")
     except CommandFailure as refused:
         hint = refused.error.hint
         raise UpdateError(f"{hint}; {refused.error.message}" if isinstance(hint, str)
@@ -485,13 +491,13 @@ def _render_candidate(store, record, package):
     from .config_plan import ConfigInputChanged
     from .config_staging import render_git_configuration
     from .connector_conversion import rewritten_files
-    from .git_update import _FIRST_UPGRADE_PREDECESSOR
+    from .git_update import _FIRST_UPGRADE_PREDECESSOR, _WEBSITE_PREDECESSOR, _WEBSITE_RECOVERY, _website_translation
 
     # Both old coordinators retire the published render before this stage gets control.
-    if record.get("before") == _WEBSITE_PREDECESSOR and _untyped_upgrade(store, record):
-        raise UpdateError("2502c6a6 needs a reviewed first upgrade from the original publication. "
-                          "Ignore any retry advice below. Keep pending edits and recover the complete pre-update "
-                          "snapshot. Going through 08be6e86 can publish pending edits.")
+    if record.get("before") == _WEBSITE_PREDECESSOR and (
+            _untyped_upgrade(store, record) or record.get("update_intent") == "software"
+            and not _website_translation(record.get("publication_basis"))):
+        raise UpdateError(_WEBSITE_RECOVERY)
     if record.get("before") == _FIRST_UPGRADE_PREDECESSOR and _untyped_upgrade(store, record):
         raise UpdateError("The old updater retired the published settings evidence. Do not run host update continue "
                           "or apply. Keep pending edits and recover the complete pre-update snapshot before using "
@@ -597,7 +603,7 @@ def _switches(argv):
     levels now (config_staging.changed_switches). It takes no lock and names a changed switch's file alone."""
     from .config_plan import read_rendered
     from .config_staging import changed_switches
-    from .resources import get_resources
+    from .standalone.resources import get_resources
 
     directory, _, fingerprint = argv
     installation = read_installation(Path(directory))
@@ -631,12 +637,16 @@ def main(argv=None):
     parser.add_argument("request_id")
     parser.add_argument("runtime_fd", type=int, nargs="?")
     parser.add_argument("--mission-owner", action="store_true")
+    parser.add_argument("--settings", action="store_true")
     parser.add_argument("--require-basis", choices=["software", "settings"])
     parser.add_argument("--initialization-scope")
     parser.add_argument("--convert-sealed", action="store_true")
     args = parser.parse_args(argv)
     if args.mission_owner and (args.stage != "authorize" or args.convert_sealed or args.initialization_scope is not None):
         raise UpdateError("invalid mission owner admission")
+    if args.settings and (args.stage != "authorize" or args.mission_owner or args.convert_sealed
+                          or args.initialization_scope is not None):
+        raise UpdateError("a settings review is named only at its operator authorization")
     if args.initialization_scope is not None and args.stage != "authorize":
         raise UpdateError("initialization consent is accepted only at operator authorization")
     if args.convert_sealed and (args.stage != "authorize" or args.initialization_scope is not None):
@@ -684,7 +694,7 @@ def main(argv=None):
             if args.runtime_fd is None:
                 raise UpdateError("application stage requires inherited runtime EX")
             _verify_inherited_lock(store.state / "runtime-use.lock", args.runtime_fd)
-        from .resources import get_resources
+        from .standalone.resources import get_resources
         if args.stage == "authorize":
             package = get_resources(limit=None, installation=installation)
             print(json.dumps(_authorize(store, installation, package, record, proposed, args)))

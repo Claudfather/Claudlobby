@@ -186,7 +186,8 @@ SWITCH = macos_choice.SWITCH_TEST
     "claudlobby/update_services.py", "claudlobby/supervision_inventory.py", "claudlobby/composer.py",
     "claudlobby/stop_record.py", "claudlobby/config_plan.py",  # by way of another module
     "claudlobby/_runtime_scripts/supervisor.sh", "claudlobby/_runtime_scripts/lib-common.sh",
-    "claudlobby/_runtime_scripts/supervisor-caller.py", macos_choice.SWITCH_SCRIPT, macos_choice.SWITCH_JOB,
+    "claudlobby/standalone/supervision_inventory.py", "claudlobby/standalone/supervisor_launchd.py",
+    "claudlobby/standalone/supervisor_caller.py", macos_choice.SWITCH_SCRIPT, macos_choice.SWITCH_JOB,
     "tests/test_macos_supervision.py",
 ])
 def test_the_long_switch_test_runs_for_what_it_uses(path):
@@ -231,7 +232,7 @@ def test_what_the_switch_script_loads_and_starts_is_known():
     known = macos_choice.switch_test_uses() | macos_choice.UNUSED
     loaded = {str(Path(line).resolve().relative_to(REPO)) for line in done.stdout.split()}
     assert "claudlobby/update_services.py" in loaded and loaded <= known, loaded - known
-    source = (REPO / "claudlobby/supervision_inventory.py").read_text()
+    source = (REPO / "claudlobby/standalone/supervision_inventory.py").read_text()
     started = set(re.findall(r'(?:native / "|\$_SUPERVISOR_LIB_DIR/)([\w.-]+)', source))
     assert "supervisor.sh" in started and {f"claudlobby/_runtime_scripts/{name}" for name in started} <= known
 

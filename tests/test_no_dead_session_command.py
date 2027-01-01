@@ -2,7 +2,7 @@
 
 clauDNA collapsed its three standalone session skills into one `/claudna:session`
 engine with SPACE-form subcommands (`/claudna:session resume|handoff|checkpoint|name`);
-the old spellings were hard-removed. `start-bot.sh` and `pre-stop-handoff.sh` inject
+the old spellings were hard-removed. `start-bot.sh` and `session_command.py` supply
 these commands as live keystrokes into the bot's Claude REPL on start and on `bot handoff`,
 so a dead spelling resolves to "Unknown command" and the handoff is silently lost (#543).
 
@@ -41,7 +41,7 @@ _DEAD_SESSION_CMD = re.compile(
 )
 
 
-@pytest.mark.parametrize("script", LIB_SCRIPTS, ids=lambda p: p.name)
+@pytest.mark.parametrize("script", [*LIB_SCRIPTS, LIB_SCRIPTS[0].parents[1] / "standalone/session_command.py"], ids=lambda p: p.name)
 def test_no_dead_session_skill_ref(script):
     hits = [
         f"  {script.name}:{i}: {line.strip()}"

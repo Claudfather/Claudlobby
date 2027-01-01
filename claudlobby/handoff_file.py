@@ -15,6 +15,7 @@ a manager's CLI runs with its own.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 import stat
@@ -126,6 +127,31 @@ def watch(bot_dir: Path) -> list[Path]:
         return [legacy(bot_dir)]
     own = session_owned(bot_dir, sid)
     return [own] if _has_own(bot_dir, own) else [own, legacy(bot_dir)]
+
+
+def snapshot(bot_dir: Path, files: list[Path]) -> tuple[list[bytes | None], float]:
+    """Fingerprint the frozen watch set, including missing files, without following links."""
+    digests = []
+    newest = 0.0
+    for path in files:
+        try:
+            if not _directories_present(bot_dir, path):
+                digests.append(None)
+                continue
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            digests.append(None)
+            continue
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                raise HandoffFileError("expected an owned handoff file")
+            newest = max(newest, info.st_mtime)
+            digest = hashlib.sha256()
+            while chunk := stream.read(65536):
+                digest.update(chunk)
+            digests.append(digest.digest())
+    return digests, newest
 
 
 def resume(bot_dir: Path, session_id: str) -> Path:

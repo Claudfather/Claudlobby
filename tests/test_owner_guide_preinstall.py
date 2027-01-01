@@ -119,7 +119,7 @@ def installed(tmp_path, monkeypatch):
     install, data = family / "install", family / "data"
     source = install / "src"
     source.mkdir(mode=0o700)
-    (source / "claudlobby").mkdir(mode=0o700)
+    (source / "claudlobby/standalone").mkdir(mode=0o700, parents=True)
     # Public fixture, executed only after the real prelude and Git admission.
     body = ("import json,os,sys\n"
             "assert sys.flags.isolated and sys.flags.no_site\n"
@@ -128,7 +128,7 @@ def installed(tmp_path, monkeypatch):
             "os.write(1,b'{\"type\":\"hello\",\"fixture\":true}\\n')\n"
             "if 'EXPECTED_SOURCE' in os.environ: assert os.environ['SSH_CONNECTION']==os.environ['EXPECTED_SOURCE']\n"
             "os.write(1,sys.stdin.buffer.readline())\n")
-    (source / "claudlobby/installation.py").write_text(body)
+    (source / "claudlobby/standalone/installation.py").write_text(body)
     (source / "requirements-runtime.lock").write_text("# public fixture\n")
     env = constructed_env(GIT_AUTHOR_NAME="Fixture", GIT_AUTHOR_EMAIL="fixture@example.invalid",
         GIT_COMMITTER_NAME="Fixture", GIT_COMMITTER_EMAIL="fixture@example.invalid")
@@ -183,7 +183,7 @@ def test_changed_installation_refuses_without_execution_or_repair(installed, cha
     if change == "binding":
         value["binding_sha256"] = "0" * 64
     elif change == "source":
-        (install / "src/claudlobby/installation.py").write_text("raise RuntimeError('never execute')\n")
+        (install / "src/claudlobby/standalone/installation.py").write_text("raise RuntimeError('never execute')\n")
     elif change == "incomplete":
         path = install / "preparation.json"
         state = json.loads(path.read_text()); state["complete"] = False
@@ -266,10 +266,12 @@ def test_actual_fixed_exec_preserves_normal_hello_and_following_guide_input(inst
     assert snapshot(home) == before
 
 
-def advance_source(module, install, python, home):
+def advance_source(module, install, python, home, *, flat=False):
     """An ordinary source advance: new commit and matching launcher, same preparation receipt."""
     source = install / "src"
-    installation = source / "claudlobby/installation.py"
+    installation = source / "claudlobby/standalone/installation.py"
+    if flat:
+        installation = installation.rename(source / "claudlobby/installation.py")
     installation.write_text(installation.read_text() + "# ordinary source advance\n")
     env = constructed_env(GIT_AUTHOR_NAME="Fixture", GIT_AUTHOR_EMAIL="fixture@example.invalid",
         GIT_COMMITTER_NAME="Fixture", GIT_COMMITTER_EMAIL="fixture@example.invalid")
@@ -299,9 +301,10 @@ def run_prelude(module, tmp_path, home, python, action, value):
         capture_output=True, timeout=15)
 
 
-def test_actual_api_prelude_admits_current_source_after_advance_without_finish_tuple(installed, tmp_path):
+@pytest.mark.parametrize("flat", [False, True])
+def test_actual_api_prelude_admits_current_source_after_advance_without_finish_tuple(installed, tmp_path, flat):
     module, home, install, value, python = installed
-    current = advance_source(module, install, python, home)
+    current = advance_source(module, install, python, home, flat=flat)
     assert current != value["source_revision"]
     # The preparation receipt (and so the binding) keeps the historical ref.
     assert json.loads((install / "preparation.json").read_text())["ref"] == value["source_revision"]

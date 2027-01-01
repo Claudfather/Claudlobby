@@ -17,6 +17,7 @@ import pytest
 
 from claudlobby import first_use, git_update, native_session, update_operation, update_services
 from claudlobby.first_use import FirstUse
+from claudlobby.supervision_inventory import Adapter
 from tests.conftest import constructed_env
 from tests.fixtures.current_runtime import current_runtime as cold  # noqa: F401
 from tests.test_bot_operations import _worker_cli
@@ -85,7 +86,10 @@ def seen_by(tmp_path, bot, *windows):
     """What each window reads as, "" for none of the screens."""
     for i, window in enumerate(windows):
         (tmp_path / f"w{i}").write_text(window)
-    r = shell(tmp_path, bot, f'for i in $(seq 0 {len(windows) - 1}); do pane_first_use "$(cat "{tmp_path}/w$i")" || echo; done')
+    r = shell(tmp_path, bot, f'for i in $(seq 0 {len(windows) - 1}); do '
+              f'cat "{tmp_path}/w$i" > "$HOME/window"; window_first_use b1 worker || echo; done')
+    from claudlobby.standalone.pane_state import first_use_screen
+    assert r.stdout.splitlines() == [first_use_screen(window.splitlines()) or "" for window in windows]
     return r.stdout.splitlines()
 
 
@@ -233,8 +237,9 @@ def test_a_start_whose_window_stays_unreadable_goes_on_and_says_so_once(tmp_path
     said, log = start_unread(tmp_path, bot, at_wait=at_wait)
     assert said == [MISS, MISS, unread_alert("its resume command or its startup prompt"), "went on", "ended 0"]
     assert log == [RESUME, f"t RESUME — {UNREAD}", f"t STARTUP — {UNREAD}"]
-    # Each of the two sends has one tick between its own two looks.
-    assert naps(tmp_path) == 10 + 2
+    # The start owns these ten waits. The two shorter rereads are inside
+    # the Python sender, outside the shell clock (test_message_transport).
+    assert naps(tmp_path) == 10
     assert not (tmp_path / "home/errors").exists()
 
 
@@ -251,7 +256,7 @@ def test_a_start_whose_session_is_gone_ends(tmp_path, bot):
     said, log = start_unread(tmp_path, bot)
     assert said == [MISS, "ended 1"]
     assert log == [RESUME, "t RESUME — NOT SENT: the session is gone, so the start ends"]
-    assert naps(tmp_path) == 1 + 2
+    assert naps(tmp_path) == 2  # two consecutive misses end the startup wait
 
 
 LOG_WAIT = CLOCK + f'wait_bridge_ready "$2" 7 {FENCE} || echo "$? $WAIT_BRIDGE_READY_OUTCOME"'
@@ -286,7 +291,7 @@ def native(tmp_path, bot, script):
     return shell(tmp_path, bot, script, file=LIB_COMMON.with_name("supervisor.sh")).stdout
 
 
-def test_the_native_readiness_check_names_the_screen(tmp_path, bot):
+def test_the_native_readiness_check_names_the_screen(tmp_path, bot, monkeypatch):
     show(tmp_path, STYLE)
     check = f'svc_activation_bot_ready "{tmp_path}/root" "$2" 0 {FENCE} "{tmp_path}"'
     logged(bot, SEEN)
@@ -298,10 +303,13 @@ def test_the_native_readiness_check_names_the_screen(tmp_path, bot):
     (bot / "bot.conf").write_text(f'BOT_SERVICE=b1\nTMUX_TMPDIR="{tmp_path}"\nCLAUDLOBBY_CLI="{cli}"\n')
     logged(bot, "READY — non-channel bot, no poller to await")
     assert native(tmp_path, bot, check) == "first-use\ttext-style\t\n"
-    look = f'svc_bot_first_use "$2" "{tmp_path}"'
-    assert native(tmp_path, bot, look) == "first-use\ttext-style\t\n"
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("TMUX_BIN", str(tmp_path / "home/tmux.sh"))
+    launched(bot, tmp_path)
+    assert first_use.waiting(Adapter(), bot) == FirstUse("text-style")
+    assert f"-L b1 capture-pane -t ={bot.name}: -p" in (tmp_path / "home/tmux").read_text()
     show(tmp_path, TALK)
-    assert native(tmp_path, bot, look) == ""
+    assert first_use.waiting(Adapter(), bot) is None
     assert native(tmp_path, bot, check + "; echo $?").strip().isdigit()
 
 
@@ -357,33 +365,40 @@ def launched(bot_dir, tmp_path):
     """A launch whose session has not reported its start."""
     (bot_dir / "data").mkdir(parents=True, exist_ok=True)
     (tmp_path / "account").mkdir(exist_ok=True)
+    if not (bot_dir / "bot.conf").exists():
+        (bot_dir / "bot.conf").write_text("BOT_SERVICE=b1\n")
     native_session.launch(bot_dir, "b1", tmp_path, tmp_path / "account")
 
 
 def test_only_a_launch_whose_session_has_not_reported_its_start_is_looked_at(tmp_path):
     calls = []
-    adapter = SimpleNamespace(call=lambda *args: calls.append(args) or subprocess.CompletedProcess(
-        args, 0, "first-use\ttext-style\t\n", ""))
+    adapter = SimpleNamespace(session_screen=lambda *args: calls.append(args) or STYLE)
     bot_dir = tmp_path / "b1"
     bot_dir.mkdir()
     assert first_use.waiting(adapter, bot_dir) is None and calls == []
     launched(bot_dir, tmp_path)
     assert first_use.waiting(adapter, bot_dir) == FirstUse("text-style")
-    assert calls == [("svc_bot_first_use", bot_dir, str(tmp_path))]
+    assert calls == [(bot_dir, "b1", str(tmp_path))]
     receipt = bot_dir / "data" / native_session.NAME
-    receipt.write_text(receipt.read_text().replace('"pending": true', '"pending": false'))
-    assert first_use.waiting(adapter, bot_dir) is None and len(calls) == 1
+    def reported(*args):
+        calls.append(args)
+        receipt.write_text(receipt.read_text().replace('"pending": true', '"pending": false'))
+        return STYLE
+
+    adapter.session_screen = reported
+    assert first_use.waiting(adapter, bot_dir) is None and len(calls) == 2
+    assert first_use.waiting(adapter, bot_dir) is None and len(calls) == 2
 
 
-@pytest.mark.parametrize("answer", [subprocess.CompletedProcess([], 3, "first-use\ttext-style\t\n", ""), OSError("no")])
+@pytest.mark.parametrize("answer", [None, OSError("no")])
 def test_nobody_can_tell_is_no_screen(tmp_path, answer):
-    def call(*_args):
+    def capture(*_args):
         if isinstance(answer, OSError):
             raise answer
         return answer
     (tmp_path / "b1").mkdir()
     launched(tmp_path / "b1", tmp_path)
-    assert first_use.waiting(SimpleNamespace(call=call), tmp_path / "b1") is None
+    assert first_use.waiting(SimpleNamespace(session_screen=capture), tmp_path / "b1") is None
 
 
 @pytest.mark.parametrize("action", ["start", "restart"])
@@ -411,9 +426,8 @@ def test_bot_start_replaces_a_bot_that_waits_there(cold, monkeypatch, capsys, se
     """A person has opened Claude since, which that bot's process never learns. One that shows none of the screens is
     treated as before: its session is on its way, or nobody can tell."""
     worker = _worker_cli(cold, monkeypatch, capsys)
-    call, bot_dir, window = worker.native.call, worker.root / "runtime/bots/worker", ["first-use\ttext-style\t\n"]
-    monkeypatch.setattr(worker.native, "call", lambda function, *args, **kwargs: subprocess.CompletedProcess(
-        [], 0, window[0], "") if function == "svc_bot_first_use" else call(function, *args, **kwargs))
+    bot_dir, window = worker.root / "runtime/bots/worker", [STYLE]
+    monkeypatch.setattr(worker.native, "session_screen", lambda *_: window[0], raising=False)
     worker.native.session = session
 
     def wait_there():
@@ -446,12 +460,17 @@ def test_continue_starts_the_bot_again_that_an_update_left_there(tmp_path, monke
         declarations(monkeypatch, row)
     key, store = row["target"], Store(tmp_path, row)
     store.record.update(phase="done", job_dispatch={"state": "entered", "attempt": 1})
+    account = tmp_path / "account"
+    (tmp_path / "bot.conf").write_text(f"BOT_SERVICE=b1\nCLAUDE_CONFIG_DIR='{account}'\n")
     launched(tmp_path, tmp_path)
-    screen = "first-use\ttext-style\t/a/b c"
+    screen = f"first-use\ttext-style\t{account}"
     shown, starts, logged = [screen], [screen], set()  # the window, what the starts to come will show, fences with lines
     failing = [None]
 
     class Waiting(StartingBotNative):
+        def session_screen(self, *args):
+            return STYLE if shown[0] else TALK
+
         def call(self, function, *args, timeout=30):
             if function == failing[0]:
                 failing[0] = None
@@ -463,8 +482,6 @@ def test_continue_starts_the_bot_again_that_an_update_left_there(tmp_path, monke
                     logged.add(fence)
                 if shown[0]:
                     return subprocess.CompletedProcess([], 0, shown[0], "")
-            if function == "svc_bot_first_use":
-                return subprocess.CompletedProcess([], 0, shown[0], "")
             if function == "svc_activation_bot_fence" and logged:
                 return subprocess.CompletedProcess([], 0, f"210\tRR_FENCE_{len(logged)}", "")
             if function in {"svc_activation_start", "svc_activation_resume"}:
@@ -487,7 +504,7 @@ def test_continue_starts_the_bot_again_that_an_update_left_there(tmp_path, monke
                                      "its original start remains pending")
     assert (kept["restore"], kept["no_token"], kept["first_use"]) == (
         "pending", False, {"screen": "text-style", "own_account": True})
-    assert "/a/b c" not in json.dumps(kept) and restarts() == []
+    assert str(account) not in json.dumps(kept) and restarts() == []
     if fails:
         failing[0] = fails
         kept = one_run()

@@ -55,11 +55,11 @@ def _session(args, context) -> CommandOutput:
     except FleetLifecycleError as exc:
         from .bot_runtime import drift_cause
 
-        data, message = {}, "private session or native enrollment could not be established"
+        data, message, hint = {}, "private session or native enrollment could not be established", None
         if drift_cause(exc.__cause__, data):  # the reconciliation wraps a drifted unit (#2954)
-            message = f"{message}: {data['cause']}"
+            message, hint = f"{message}: {data['cause']}", exc.__cause__.way_out
         raise CommandFailure("unavailable" if exc.unavailable else "conflict", message,
-                             data=data or None, release_id=exc.release_id) from exc
+                             data=data or None, release_id=exc.release_id, hint=hint) from exc
     except (ActivationError, PlanError, OperationContextError) as exc:
         raise CommandFailure("conflict", "selected bot configuration or activation is incomplete") from exc
     except (InventoryError, OSError) as exc:

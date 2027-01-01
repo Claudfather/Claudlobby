@@ -26,7 +26,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 HARNESS = REPO_ROOT / "tests" / "test_boot_capture.sh"
 
 # Raise this when cases are added; never lower it to make a red wrapper green.
-MIN_ASSERTIONS = 39
+MIN_ASSERTIONS = 49
 
 pytestmark = pytest.mark.skipif(
     shutil.which("tmux") is None,
@@ -82,6 +82,14 @@ def test_ladder_end_is_derived_from_the_composed_rungs(run):
     """The 3s stagger is a composer constant that will move; a copy decays."""
     assert "PASS: ladder end is the max composed rung, not a constant" in run.stdout
     assert "PASS: a different rung moves the ladder end" in run.stdout
+
+
+def test_the_events_carry_the_recorders_own_facts(run):
+    """One event per declared bot and one summary per boot, a boot included that closed
+    under an older version and wasn't sent."""
+    assert "PASS: each declared bot has one event, with the recorder's own facts" in run.stdout
+    assert "PASS: which names no bot as missing" in run.stdout
+    assert "PASS: its bots have their events" in run.stdout
 
 
 def test_an_empty_roster_refuses_instead_of_closing_the_boot(run):
