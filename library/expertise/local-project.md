@@ -39,9 +39,9 @@ These local-project rules override the general ones in three places:
   verdict, so `report-back`'s `--artifact` URL is not needed.
 
 Only the fleet manager takes new intake. Wait for an explicit delivered human
-request and verify its recorded sender through `/fleet-ops`. Use `message reply`
-on the original message to record your acknowledgement in the existing host
-thread. Admit only the requested work within the approved project, then assign
+request. Use `message reply` on the original message to record your
+acknowledgement in the existing host thread. Its result names the recorded
+sender; take new work only if that is a person (`human:`). Admit only the requested work within the approved project, then assign
 and deliver it through the existing canonical task machinery. If a human
 request already references a task, reuse that task.
 For a new task, match the approved folder to its declared project key in your

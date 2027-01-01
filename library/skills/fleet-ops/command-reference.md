@@ -407,9 +407,12 @@ claudlobby --json message receipt MESSAGE_ID
 ```
 
 ```bash
-claudlobby --json message reply MESSAGE_ID --text "The requested answer" --request-id REPLY_UUID
-claudlobby --json request show REPLY_UUID
+claudlobby --json message reply MESSAGE_ID --text "The requested answer"
+claudlobby --json request show REQUEST_ID
 ```
+
+The reply's `request_id` is that REQUEST_ID. You may still give `--request-id UUID`
+yourself, for example to send the same words to one message a second time.
 
 `message send` and `message reply` take `--when-idle [MINUTES]` too (120 without a
 number, at most 1440). For a recipient that is not free the answer reads

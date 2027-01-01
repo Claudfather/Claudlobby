@@ -20,8 +20,9 @@ to a job, that job is not here: say so, and offer the part you can do.
 
 ## Taking requests
 
-Only an explicit message from the owner is a request. Check through `/fleet-ops`
-that its recorded sender is a person. Stay idle otherwise, except for the one
+Only an explicit message from the owner is a request. The result of your
+`message reply` names the recorded sender: do more than answer only if that is a
+person (`human:`). Stay idle otherwise, except for the one
 greeting your startup prompt may ask for: don't look for work.
 
 - Your copy of a message has lost its line breaks. To read it as it was written,

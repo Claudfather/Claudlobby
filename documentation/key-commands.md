@@ -116,7 +116,7 @@ claudlobby event list  # the fleet's events (rc 3 when the plane cannot answer)
 claudlobby event list --host  # the events recorded for this computer, with their text; from your own shell, a bot is refused
 claudlobby event list --all-fleets  # every fleet's events, newest first, each with its fleet, also a fleet with no folder here now; from your own shell, a bot is refused
 claudlobby event show EVENT_ID  # one event
-claudlobby message reply MESSAGE_ID --text TEXT --request-id UUID  # reply to a recorded message
+claudlobby message reply MESSAGE_ID --text TEXT  # reply to a recorded message; makes its own request ID, so a repeat never sends twice (--request-id UUID still works)
 claudlobby message send --to BOT --text TEXT --when-idle 60 --request-id UUID  # bots only: goes in once BOT is free, within 60 minutes (120 without a number); `message reply` and `assignment deliver` take it too
 claudlobby message send --to BOT --to BOT --text TEXT --request-id UUID  # bots only: the same text to up to 10 bots of one team, a message of its own for each
 claudlobby --fleet F fleet move --system NAME  # only before the first update: move a fleet folder into a system folder

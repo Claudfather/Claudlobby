@@ -124,9 +124,9 @@ tool_grants:
 
 A fresh session (a new bot, or `bot restart BOT --fresh`) first receives the configured resume command as its own submission, when the bot's handoff is under a day old, then its authored startup prompt as another; a restart that continues the session receives neither. If the resume Skill is unavailable, requests permission, is refused, or fails to establish restored context, stop and report before following the startup prompt; do not reproduce the Skill another way. Preserve nonfatal repository-scan caveats. A submission is not proof that either step completed.
 
-Before a new mutation, run this granted standalone command once to mint its
-request UUID. `uuidgen` is not granted: a stock
-Debian host does not have it.
+`message reply` needs no request UUID. Before any other new mutation, run this
+granted standalone command once to mint its request UUID. `uuidgen` is not
+granted: a stock Debian host does not have it.
 
 ```bash
 python3 -I -c 'import uuid; print(uuid.uuid4())'
@@ -394,8 +394,10 @@ Reply only to a message addressed to you. The reply goes to the parent's
 recorded sender; do not choose another recipient. A reply to a human sender
 (`human:NAME`) is recorded on the plane and carried by nothing: it reports
 delivery `not_requested`, there is no receipt to wait for, and the human reads
-it with `message wait MESSAGE_ID --for reply`. Retain a new UUID for this
-reply and use that same UUID to inspect an uncertain outcome: §Messages.
+it with `message wait MESSAGE_ID --for reply`. Without `--request-id` a reply
+makes its own ID from the message and the text and returns it as `request_id`:
+the same command run again is the same reply and never goes out twice. Use that
+ID to inspect an uncertain outcome: §Messages.
 
 A visible marker or assignment row alone is not delivery proof. A missing or
 unavailable receipt stays unverified. `message wait MESSAGE_ID --for reply

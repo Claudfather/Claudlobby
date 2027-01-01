@@ -98,7 +98,7 @@ ONE_TASK = "wi_" + "1" * 32
     # what is missing, all of it at once
     ("task show", 2, "TASK_ID is missing"),
     ("task permission revoke", 3, "permission_id, --request-id, --reason and --scope-sha256 are missing"),
-    ("message reply", 2, "MESSAGE_ID, --request-id and one of --text or --file are missing"),
+    ("message reply", 2, "MESSAGE_ID and one of --text or --file are missing"),
     ("host supervision reap-orphans", 3, "one of --dry-run or --apply is missing"),
     ("canary manager", 2, f"ID and one of {PANE} are missing"),
     # an option and its value
@@ -335,9 +335,9 @@ def test_an_option_with_a_reader_of_its_own_repeats_no_value_without_a_command(c
 def test_nothing_is_called_missing_where_argparse_takes_values_in_another_way(cli, capsys, monkeypatch):
     """The arguments that a line gave are noted in one of argparse's own steps, which a later Python can leave out."""
     monkeypatch.delattr(command_result.ResultArgumentParser, "_get_values")
-    words = ("message", "reply")
-    assert _refused(cli, capsys, [*words, VALUE, "--text", VALUE]) == _says(
-        "message.reply", words, "command syntax", in_json=False)
+    words = ("message", "send")
+    assert _refused(cli, capsys, [*words, "--text", VALUE]) == _says(
+        "message.send", words, "command syntax", in_json=False)
 
 
 def test_a_private_command_and_a_line_without_one_stay_with_argparse(cli, capsys):

@@ -57,7 +57,9 @@ def register_message_write_subparsers(children):
     content = replying.add_mutually_exclusive_group(required=True)
     content.add_argument("--text", metavar="TEXT")
     content.add_argument("--file", metavar="FILE")
-    replying.add_argument("--request-id", required=True, metavar="UUID")
+    replying.add_argument("--request-id", metavar="UUID",
+                          help="Stable request UUID. Without it the command makes one from the message and the text, "
+                               "so the same command run again never sends the same answer twice.")
     replying.add_argument("--retry-uncertain", action="store_true")
     _add_when_idle(replying)
     replying.set_defaults(func=_dispatch, public_command="message.reply")

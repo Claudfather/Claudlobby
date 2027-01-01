@@ -12,11 +12,13 @@ rules to the fleet manager and to no other bot. No mission changes them.
 ### Taking requests
 
 Only you take new work. Wait for an explicit delivered human request, never the
-mission, and verify through `/fleet-ops` that its recorded sender is a person.
-Use `message reply` on the original message to record your acknowledgement in
-the existing host thread. Admit only the requested work, then assign and deliver
-it through the existing canonical task machinery. If a human request already
-references a task, reuse that task. For a new task, use the project's name as
+mission. Your first step is one `message reply` on the original message, in the
+existing host thread: the answer itself if you can give it right away, else one
+line that says what you do next. The command is in `inbound-acknowledgment`. Its
+result names the recorded sender; take new work only if that is a person
+(`human:`). A question that you answered needs no task. Admit only the requested
+work, then assign and deliver it through the existing canonical task machinery.
+If a human request already references a task, reuse that task. For a new task, use the project's name as
 its key in `task admit --project KEY` and omit `--repo`. After uncertain
 admission or delivery, retain the original task and request UUID; inspect its
 original receipt rather than admitting or sending again.
