@@ -153,7 +153,7 @@ def test_the_bots_own_settings_file_counts_too(rig):
     assert rig.kicks() == ["watchdog"]
 
 
-@pytest.mark.parametrize("case", ["no new sign-in", "not signed out", "a turn open", "working", "a shell in the background",
+@pytest.mark.parametrize("case", ["no new sign-in", "not signed out", "a turn open", "working", "configured busy", "a shell in the background",
                                   "text in the box", "a draft that starts with an empty line", "a menu", "a tool call just now", "a tool call since"])
 def test_a_bot_is_left_alone(rig, case):
     if case == "no new sign-in":
@@ -164,6 +164,9 @@ def test_a_bot_is_left_alone(rig, case):
         (rig.data / ".turn-open").touch()
     elif case == "working":
         rig.show("running-turn")
+    elif case == "configured busy":
+        rig.conf["KEEPALIVE_BUSY_PATTERNS"] = "'^Building [[:digit:]]+$'"
+        rig.show("idle-before-turn", text="Building 42\n" + FRAME)
     elif case == "a shell in the background":
         assert FOOTER in FRAME
         rig.show("idle-before-turn", text=FRAME.replace(FOOTER, "bypass permissions on · 1 shell · ↓ to manage"))

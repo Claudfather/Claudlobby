@@ -475,6 +475,11 @@ def _empty_refusal(region: list[str]) -> bool:
             and not re.search(r"· [0-9]+ [a-z]", "\n".join(region)))
 
 
+def refused_box_empty(frame: str) -> bool:
+    """A sign-in restart requires an empty, unoccupied prompt."""
+    return _empty_refusal(_unoccupied_region(frame))
+
+
 def session_idle(frame: str, *, refused_and_ended: bool, extra_idle: bool = False) -> bool:
     """Only a bare prompt or a confirmed, empty sign-in refusal can end a wait."""
     region = _unoccupied_region(frame)
@@ -510,11 +515,5 @@ if __name__ == "__main__":  # Remaining shell callers supply their existing capt
         kind = "held" if state.held else "menu" if state.place == "menu" else "empty"
         waiting = state.place == "menu" and _numbered_menu(frame)
         print(kind + (" waiting" if waiting else ""))
-    elif sys.argv[1:] == ["refused"]:
-        sys.exit(0 if _empty_refusal(_unoccupied_region(frame)) else 1)
-    elif len(sys.argv) == 3 and sys.argv[1] == "later-match":
-        verdict, proof = later_delivery(frame, sys.argv[2])
-        print(verdict if proof is None else f"{verdict} {proof}")
-        sys.exit(1 if proof is None else 0)
     else:
         sys.exit(2)

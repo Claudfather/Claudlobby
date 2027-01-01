@@ -220,7 +220,7 @@ def _observe(what, tmux, socket, target, *options):
     if what == "busy":
         # Only the last ten rows count. Older activity in the transcript is immaterial.
         frame = b"\n".join(raw.splitlines()[-10:]).decode(errors="replace").rstrip("\n")
-        return 0 if pane_state.is_busy(frame) or matches_pattern(frame, os.environ.get("KEEPALIVE_BUSY_PATTERNS")) else 1
+        return 0 if pane_state.is_busy(frame) or _configured_busy(frame) else 1
 
     screen = pane_state.first_use_screen(raw.decode(errors="replace").splitlines())
     if not screen:
@@ -418,11 +418,17 @@ def _submit_locked(run, capture, reader, target, wire, *, limit=CHUNK_BYTES, gap
                           recover=recover if box == "never-drawn" and verify else None)
 
 
+def _configured_busy(frame):
+    return matches_pattern(frame, os.environ.get("KEEPALIVE_BUSY_PATTERNS"))
+
+
 def _later_veto(run, before, expected):
     """Recheck the whole held delivery before the watchdog spends its one press."""
     frame = pane_state.read_frame(partial(run, "capture-pane", "-p"))
     if frame is None:
         return "capture_failed"
+    if _configured_busy(frame):
+        return "box_busy"
     verdict, proof = pane_state.later_delivery(frame, before)
     if not proof:
         return "box_" + verdict
@@ -571,6 +577,19 @@ def _script_payload(tmux, socket, target, wire, emit, cap, delay, settle, shown,
 
 
 def main() -> int:
+    if sys.argv[1:] == ["refused"] or (len(sys.argv) == 3 and sys.argv[1] == "later-match"):
+        try:
+            frame = sys.stdin.buffer.read().decode()
+        except UnicodeDecodeError:
+            return 2
+        # A turn marker can be above the last ten lines used for the tick's summary.
+        if _configured_busy(frame):
+            return 1
+        if sys.argv[1] == "refused":
+            return 0 if pane_state.refused_box_empty(frame) else 1
+        verdict, proof = pane_state.later_delivery(frame, sys.argv[2])
+        print(verdict if proof is None else f"{verdict} {proof}")
+        return 1 if proof is None else 0
     if len(sys.argv) == 6 and sys.argv[1] == "key":
         return _key_locked(*sys.argv[2:])
     if len(sys.argv) == 7 and sys.argv[1] == "check-held":

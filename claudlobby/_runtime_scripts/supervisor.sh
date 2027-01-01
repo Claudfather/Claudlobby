@@ -299,7 +299,8 @@ svc_refused() {
 svc_refused_box_empty() {
     local data="$1/data"
     svc_refused "$1" && [ -f "$data/.turn-ended" ] && [ ! -e "$data/.turn-open" ] || return 1
-    printf '%s' "$2" | python3 -I -S "$_LIB_COMMON_DIR/../standalone/pane_state.py" refused
+    printf '%s' "$2" | KEEPALIVE_BUSY_PATTERNS="${KEEPALIVE_BUSY_PATTERNS:-}" \
+        python3 -I -S "$_LIB_COMMON_DIR/../standalone/pane_send.py" refused
 }
 
 svc_activation_stop_private_server() (

@@ -675,7 +675,7 @@ def test_direct_tmux_requires_one_exact_live_pane(tmp_path, monkeypatch, rc, out
         assert env["TMUX_TMPDIR"] == directory
         return subprocess.CompletedProcess(argv, rc, output, "")
 
-    monkeypatch.delenv("TMUX_BIN", raising=False)
+    monkeypatch.setenv("TMUX_BIN", "tmux")
     adapter = Adapter(SimpleNamespace(), runner=run)
     with TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX) as server:
         endpoint = Path(directory) / f"tmux-{os.getuid()}" / "svc-xray"
@@ -706,7 +706,8 @@ def test_direct_tmux_requires_one_exact_live_pane(tmp_path, monkeypatch, rc, out
     (None, "/example/path/tmux", "/opt/homebrew/bin/tmux"),
     ("/example/override/tmux", "/example/path/tmux", None),
 ])
-def test_gui_probe_resolves_tmux_before_launchctl(tmp_path, monkeypatch, override, on_path, fallback):
+@pytest.mark.parametrize("as_user", [False, True])
+def test_probe_resolves_tmux_with_a_minimal_path(tmp_path, monkeypatch, override, on_path, fallback, as_user):
     import socket
     from tempfile import TemporaryDirectory
 
@@ -723,7 +724,9 @@ def test_gui_probe_resolves_tmux_before_launchctl(tmp_path, monkeypatch, overrid
 
     monkeypatch.setattr("claudlobby.standalone.supervision_inventory.shutil.which", lookup)
     runner = Mock(return_value=subprocess.CompletedProcess([], 0, "0:123:10:%0\n", ""))
-    gui = Adapter(SimpleNamespace(), runner=runner).in_selected_gui(f"gui/{os.getuid()}/svc-xray")
+    adapter = Adapter(SimpleNamespace(), runner=runner)
+    if as_user:
+        adapter = adapter.in_selected_gui(f"gui/{os.getuid()}/svc-xray")
     with TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX) as server:
         endpoint = Path(directory) / f"tmux-{os.getuid()}" / "svc-xray"
         endpoint.parent.mkdir()
@@ -731,11 +734,12 @@ def test_gui_probe_resolves_tmux_before_launchctl(tmp_path, monkeypatch, overrid
         args = (tmp_path / "xray", "svc-xray", directory)
         binary = override or on_path or fallback
         if binary is None:
-            assert gui.plain_session(*args) is None
+            assert adapter.plain_session(*args) is None
             runner.assert_not_called()
         else:
-            assert gui.plain_session(*args) == "ready"
-            assert runner.call_args.args[0][:4] == ["/bin/launchctl", "asuser", str(os.getuid()), binary]
+            assert adapter.plain_session(*args) == "ready"
+            prefix = ["/bin/launchctl", "asuser", str(os.getuid())] if as_user else []
+            assert runner.call_args.args[0][:len(prefix) + 1] == [*prefix, binary]
 
 
 def test_plain_pane_requires_an_unambiguous_no_bridge_binding():

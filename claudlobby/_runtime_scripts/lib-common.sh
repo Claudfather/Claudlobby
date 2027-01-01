@@ -3529,7 +3529,8 @@ pane_at_rest() {
 # A later Enter also requires the visible message ID and a digest of the
 # unwrapped text. The same Python reader judges the original sender's repair.
 held_later_match() {
-    printf '%s' "$1" | python3 -I -S "$_LIB_COMMON_DIR/../standalone/pane_state.py" later-match "${2:-}"
+    printf '%s' "$1" | KEEPALIVE_BUSY_PATTERNS="${KEEPALIVE_BUSY_PATTERNS:-}" \
+        python3 -I -S "$_LIB_COMMON_DIR/../standalone/pane_send.py" later-match "${2:-}"
 }
 
 # bot_dir_for_session <session> [bots_dir]
