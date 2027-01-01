@@ -242,9 +242,11 @@ def _path_is_left_as_found():
 
 
 @pytest.fixture(autouse=True)
-def _cards_name_the_same_account(monkeypatch):
+def _cards_name_the_same_account(_path_is_left_as_found, monkeypatch):
     """A card says which account the bots run in, and what it has of administrator rights. That is the account of whoever
-    runs the tests, so every test gets the same one. A test of the look itself calls what is behind ``facts``."""
+    runs the tests, so every test gets the same one. A test of the look itself calls what is behind ``facts``.
+
+    It asks for ``_path_is_left_as_found`` before ``monkeypatch``, as every fixture here that uses monkeypatch does."""
     from claudlobby import runs_as
     monkeypatch.setattr(runs_as, "facts", lambda: {"account": "example", "team_account": False, "administrator": "not_seen"})
 
