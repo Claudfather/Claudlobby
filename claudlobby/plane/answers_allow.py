@@ -19,16 +19,17 @@ Nothing here takes the permission back: ``host owner revoke-answers`` does, and 
 from __future__ import annotations
 
 from .mission_read import with_names
-from .owner_access import ACTION_DENIALS, AccessDenied
+from .owner_access import ACTION_DENIALS, AccessDenied, AccessUnavailable
 
 ACTION = "allow_answers"
 #: The card's keys. ``names`` joins them where the person gave the team a name.
 CARD_KEYS = ("alias", "app_user_id", "effects", "expires_at", "fleet", "host_uid", "issuer", "operational_origin",
              "principal", "workspace_id")
-#: What the card's first line says the yes does, and what it doesn't. Its second says how long that lasts, and where
-#: it ends.
+#: What the card's first line says the yes does, and what it doesn't. Its second says what a bot makes of an answer,
+#: as the terminal says before the same permission, and its third how long that lasts and where it ends.
 DOES = "answer the questions of this team's bots from the website, as {name},"
 LIMITS = "an answer approves nothing: a merge, a deployment, spending and a deletion keep their own approval"
+TAKEN = "A bot takes an answer as your own words, and as a yes to what it asked."
 LASTS = "It lasts until it is taken back in this computer's terminal, with `claudlobby host owner revoke-answers`."
 
 
@@ -51,6 +52,7 @@ def plan_answers(access, package, fleet):
     (the records no longer know that person as the permission names them) and ``busy`` while an update hasn't ended."""
     from ..active_config import runtime_read_stamp
     from ..activation_identity import read_current_identity_bindings
+    from ..activation_state import ActivationError
     from .owner_setup import PLAN_SECONDS
     from .owner_start import for_whom
     from .team_answer import _context, _owner
@@ -61,7 +63,10 @@ def plan_answers(access, package, fleet):
     stamp = runtime_read_stamp(root, package=package)  # first: a configuration nobody can read is no "no_team"
     if fleet not in _committed(root, package.installation):
         raise AccessDenied("no_team")
-    fleet_uid = read_current_identity_bindings(root, fleet, package=package)["fleet_uid"]
+    try:
+        fleet_uid = read_current_identity_bindings(root, fleet, package=package)["fleet_uid"]
+    except ActivationError as exc:  # a committed team without its recorded names: nobody can say whose it is
+        raise AccessUnavailable("the team's recorded names cannot be read") from exc
     with access._connection() as conn:
         under = access.connected().standing(conn)
         owner, link = access._grant(conn), access.workspace()._binding(conn)
@@ -80,7 +85,7 @@ def plan_answers(access, package, fleet):
     plan.expires_at = access._now() + PLAN_SECONDS
     does = DOES.format(name=messages.actor_alias.removeprefix("human:"))
     card = {"fleet": fleet, "alias": messages.actor_alias, "expires_at": plan.expires_at, **for_whom(link, does, LIMITS)}
-    card["effects"] = [*card["effects"], LASTS]
+    card["effects"] = [*card["effects"], TAKEN, LASTS]
     plan.card = with_names(card, root, package.installation, ())
     return plan
 

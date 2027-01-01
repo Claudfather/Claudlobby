@@ -833,8 +833,8 @@ endings, and `not-allowed` in `actions/answer` is what the session says before.
   with the `code` `answers_not_allowed` is the case for this run.
 - **The card is `allow_answers`.** `fleet` is the team and `alias` the name the team knows the person by, as `human:NAME`: the
   one they already write to it under. `principal`, `host_uid`, `workspace_id`, `app_user_id`, `issuer` and `operational_origin` say
-  whose permission it is, as on the card of a sign-in. `effects` has two sentences: what the yes does and what an answer never
-  approves, and how long it lasts. Nothing on the card comes from the page.
+  whose permission it is, as on the card of a sign-in. `effects` has three sentences: what the yes does and what an answer never
+  approves, what a bot makes of an answer, and how long it lasts. Nothing on the card comes from the page.
 - **The `decide` carries `actor_alias`,** as for the card of a new team. A yes repeats the card's `alias` letter for letter; with
   another name the run ends as `invalid_request`. A no may send null.
 - **What the yes gives.** A bot takes an answer as the person's own words, and as a yes to what it asked. It covers the
@@ -848,9 +848,9 @@ endings, and `not-allowed` in `actions/answer` is what the session says before.
 - **Refused before the card,** beside `not_here`, `not_started` and `setup_denied`: `no_team`; `messages_not_allowed` when the
   person may not write to the team, so that there is nobody to give it to; `no_alias` when the computer's records no longer know
   the person as that permission names them; `busy` while an update hasn't ended.
-- **Refused after it:** `preview_lapsed` when the owner, the link to the website, the team's configuration or the permission for
-  messages is no longer what the card stood on, also when that permission was taken back and given again; `busy` when an update
-  keeps the computer. Neither wrote anything. After any other ending, a line that broke too, ask again: a run that finds the
+- **Refused after it:** `preview_lapsed` when the owner, the link to the website, the computer's committed configuration (any
+  team's) or the permission for messages is no longer what the card stood on, also when that permission was taken back and given
+  again, and when answers were allowed meanwhile under another name; `busy` when an update keeps the computer. Neither wrote anything. After any other ending, a line that broke too, ask again: a run that finds the
   permission answers `answers_allowed` with no card.
 - **Where only the command is left:** on a Mac (`not_here`), on a computer with an approval of the older guided setup still on
   record (`use_full_guide`), and for a team the person may not write to yet. Say there that `claudlobby host owner connect` at

@@ -74,9 +74,10 @@ def test_one_card_and_its_yes_let_the_person_answer(press):
     assert (card["principal"], card["issuer"], card["operational_origin"]) == (
         {"namespace": OWNER.namespace, "subject": OWNER.subject}, ISSUER, ORIGIN)
     assert card["host_uid"] == press.fixture.owner.host_uid and card["workspace_id"] and card["app_user_id"]
-    line, lasts = card["effects"]
+    line, taken, lasts = card["effects"]
     assert line.startswith("answer the questions of this team's bots from the website, as paired-owner, for owner ")
     assert line.endswith("; " + answers_allow.LIMITS)
+    assert taken == "A bot takes an answer as your own words, and as a yes to what it asked."
     assert lasts == "It lasts until it is taken back in this computer's terminal, with `claudlobby host owner revoke-answers`."
     # Written for the person, the name and the team of the permission for messages, which stays as it was.
     answers = press.held("answer")
@@ -146,7 +147,11 @@ def test_a_person_the_records_no_longer_know_is_refused(press, monkeypatch):
                                caller=SimpleNamespace(uid="act_" + "0" * 32))
     monkeypatch.setattr(team_answer, "_context", another)
     press.refuses("no_alias")
-    monkeypatch.setattr(team_answer, "_context", lambda *_: (_ for _ in ()).throw(AccessDenied("no_alias")))
+
+    def elsewhere(root, package, fleet, alias):
+        found = real(root, package, fleet, alias)
+        return SimpleNamespace(host_uid="host_" + "0" * 32, fleet_uid=found.fleet_uid, caller=found.caller)
+    monkeypatch.setattr(team_answer, "_context", elsewhere)
     press.refuses("no_alias")
     assert press.held("answer") is None
 
@@ -178,6 +183,20 @@ def test_a_yes_to_a_card_that_no_longer_holds_writes_nothing(press, monkeypatch,
     door.allow(press.fixture, "message")
     press.refuses("preview_lapsed", cards=1, during=_changes(press, monkeypatch, what))
     assert press.held("answer") is None
+
+
+def test_answers_allowed_meanwhile_under_another_name_stay_theirs_and_the_yes_writes_nothing(press):
+    """The terminal can allow answers for somebody else while the card is open. The card named one person."""
+    fixture, access = press.fixture, press.access
+    door.allow(fixture, "message")
+
+    def other():
+        with access._connection(write=True) as conn:
+            access._allow_action_in(conn, "answer", fixture.owner, fixture.ctx.fleet_uid, fixture.ctx.bots["manager"].uid,
+                                    "human:somebody-else")
+    press.refuses("preview_lapsed", cards=1, during=other)
+    assert press.held("answer").actor_alias == "human:somebody-else"
+    assert press() == ALLOWED and press.channel.cards == []  # asked again: somebody may answer, so nothing is left to ask
 
 
 def test_answers_allowed_meanwhile_under_the_same_name_stay_as_they_are(press):
