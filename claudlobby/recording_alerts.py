@@ -17,6 +17,7 @@ import re
 import stat
 import subprocess
 import sys
+import threading
 import time
 from typing import Literal, Mapping
 from uuid import UUID
@@ -328,8 +329,7 @@ def _send_channels(context: Context, package: PackageResources,
         now = time.monotonic()
         deadline = now + (pane_s if channel == "manager" else chat_s)
         if until is not None:
-            # Reserve half of this bot's remaining time for its other channel.
-            deadline = min(deadline, (now + until) / 2 if channel == "manager" else until)
+            deadline = min(deadline, until)
         fd, lock_state = _acquire_episode_lock(state, context.fleet.name, channel, deadline,
                                                 episode)
         if lock_state == "contended":
@@ -339,6 +339,9 @@ def _send_channels(context: Context, package: PackageResources,
             continue
         marker = None if fd is None else state / f"{context.fleet.name}.{episode}_{channel}"
         try:
+            if incident and fd is not None:
+                # Last turn on this carrier. Success is still recorded only by the marker.
+                os.utime(fd)
             outcome = _run_channel(package, manager, channel, message, dict(env), marker, episode,
                                    int(raw_renotify), int(raw_rearm), deadline, runner, incident)
         except _StartedFailure:
@@ -361,9 +364,8 @@ _PANE_S = 30
 _CHAT_S = 8
 
 
-def page_start_failure(context: Context, bot: str, incident: str, message: str, *,
-                       until: float) -> RecordingAlertOutcome:
-    """Page each configured channel once for this bot's current failure."""
+def page_start_failures(context: Context, pending: list[tuple[str, str, str]], *, until: float) -> None:
+    """Keep each carrier serial and independent, serving deferred bots first next pulse."""
     from .env_tiers import read_tiers
     from .message_context import _transport
     from .standalone.env_files import read
@@ -373,10 +375,31 @@ def page_start_failure(context: Context, bot: str, incident: str, message: str, 
     for row in read_tiers(context.paths, bot_name=context.fleet.manager, fleet_name=context.fleet.name):
         if row.exists:
             trusted.update((key, value) for key, value in read(row.path).items() if key in _TIER_KEYS)
-    return _send_channels(context, context.paths.package, manager, message=message,
-                          trusted_tiers=trusted, episode=f"start_env_{bot}", incident=incident,
-                          at=datetime.now(timezone.utc), component="start_env_skipped", request_id=incident,
-                          pane_s=_PANE_S, chat_s=_CHAT_S, until=until)
+
+    def deliver(channel: str) -> None:
+        def last_turn(item):
+            lock = manager.root / "state/recording-alerts" / f"{manager.fleet}.start_env_{item[0]}_{channel}.lock"
+            try:
+                return lock.lstat().st_mtime_ns
+            except OSError:
+                return 0
+
+        for bot, incident, message in sorted(pending, key=last_turn):
+            if time.monotonic() >= until:
+                print(f"fleet-pulse: startup alerts pending on {channel} at deadline", file=sys.stderr)
+                break
+            try:
+                _send_channels(context, context.paths.package, manager, message=message, trusted_tiers=trusted,
+                               episode=f"start_env_{bot}", incident=incident, channels=(channel,),
+                               at=datetime.now(timezone.utc), component="start_env_skipped", request_id=incident,
+                               pane_s=_PANE_S, chat_s=_CHAT_S, until=until)
+            except Exception as exc:
+                print(f"fleet-pulse: {bot} {channel} startup alert unresolved ({type(exc).__name__})", file=sys.stderr)
+
+    pane = threading.Thread(target=deliver, args=("manager",))
+    pane.start()
+    deliver("telegram")
+    pane.join()
 
 
 def send_fleet_notification(context: Context, package: PackageResources,

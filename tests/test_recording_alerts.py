@@ -301,5 +301,33 @@ def test_startup_skips_bad_rows_and_only_rearms_the_page_after_recovery(private_
 
     monkeypatch.setattr(alerts, "_submit", stalled)
     _start_alerts(context, ["manager", "worker"], time.monotonic() + 30)
-    assert len(waits) == 2 and 0 < waits[0] <= 7.5 and 0 < waits[1] <= 15
+    assert len(waits) == 2 and all(0 < wait <= 30 for wait in waits)
     assert chat.read_text().count("bot line 1") == 4
+
+    # A single bad shared file can affect the whole team. Three seconds
+    # per healthy chat request fits ten bots in a 30s pulse, then two.
+    from types import SimpleNamespace
+
+    bots = [f"worker{i}" for i in range(12)]
+    (root / ".env").write_text("BAD=$(secret-token)\n")
+    for name in bots:
+        directory = context.paths.bot_runtime(name)
+        directory.mkdir()
+        startup_environment(root / "home", root, None, directory)
+    now = 0.0
+    run = alerts._run
+
+    def send(command, *, timeout, **kwargs):
+        nonlocal now
+        if str(command[0]).endswith("tg-post.sh"):
+            now += min(3, timeout)
+            if timeout < 3:
+                raise TimeoutError
+        return run(command, timeout=timeout, **kwargs)
+
+    monkeypatch.setattr(alerts, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(alerts, "_run", send)
+    _start_alerts(context, bots, 30)
+    assert chat.read_text().count("root line 1") == 10
+    _start_alerts(context, bots, 60)
+    assert chat.read_text().count("root line 1") == 12

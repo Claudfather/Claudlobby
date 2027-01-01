@@ -221,7 +221,7 @@ def _remind(installation, roster) -> None:
 
 def _start_alerts(context, bots, deadline: float) -> None:
     """Consume only admitted bots' redacted observations, never text supplied by a bot."""
-    from .recording_alerts import page_start_failure
+    from .recording_alerts import page_start_failures
     from .standalone.start_env import SKIPPED
 
     pending = []
@@ -234,31 +234,17 @@ def _start_alerts(context, bots, deadline: float) -> None:
             if (str(UUID(incident)) != incident or not re.fullmatch(r"(host|root|fleet|bot):[1-9][0-9]*", source)
                     or not re.fullmatch(r"[1-9][0-9]*", count)):
                 raise ValueError("invalid start observation")
-            pending.append((bot, incident, source, count))
+            tier, line = source.split(":")
+            pending.append((bot, incident, f"FLEET ALERT [{context.fleet.name}] {bot} skipped {count} unsupported "
+                            f".env line(s) at startup, first at {tier} line {line}. Run config validate."))
         except (OSError, ValueError) as exc:
             print(f"fleet-pulse: {bot} startup alert unreadable ({type(exc).__name__})", file=sys.stderr)
 
-    # Share the scheduled run across active failures. Unused time passes to
-    # later bots, but a stalled manager cannot consume the Telegram budget.
-    for index, (bot, incident, source, count) in enumerate(pending):
-        now = time.monotonic()
-        if now >= deadline:
-            print(f"fleet-pulse: {len(pending) - index} startup alerts pending at deadline", file=sys.stderr)
-            break
-        until = now + (deadline - now) / (len(pending) - index)
-        tier, line = source.split(":")
+    if pending:
         try:
-            page_start_failure(context, bot, incident,
-                               f"FLEET ALERT [{context.fleet.name}] {bot} skipped {count} unsupported "
-                               f".env line(s) at startup, first at {tier} line {line}. Run config validate.",
-                               until=until)
+            page_start_failures(context, pending, until=deadline)
         except Exception as exc:
-            print(f"fleet-pulse: {bot} startup alert unresolved ({type(exc).__name__})", file=sys.stderr)
-
-
-def _pulse_notices(installation, roster, context, deadline):
-    _remind(installation, roster)
-    _start_alerts(context, roster.teams[context.fleet.name][1], deadline)
+            print(f"fleet-pulse: startup alerts unresolved ({type(exc).__name__})", file=sys.stderr)
 
 
 def pulse_fleet(*, root: Path, fleet: str | None) -> FleetPulseResult:
@@ -289,9 +275,11 @@ def pulse_fleet(*, root: Path, fleet: str | None) -> FleetPulseResult:
         pulse = destination.fleet.fleet_pulse
         # Beside the sweep: a carrier that does not answer takes nothing of the sweep's time.
         deadline = _run_started() + largest_cap(pulse.timeout_s if pulse else None)
-        reminder = threading.Thread(target=_pulse_notices, args=(release.installation, roster, destination, deadline),
-                                    daemon=True)
-        reminder.start()
+        bots = roster.teams[destination.fleet.name][1]
+        notices = (threading.Thread(target=_remind, args=(release.installation, roster), daemon=True),
+                   threading.Thread(target=_start_alerts, args=(destination, bots, deadline), daemon=True))
+        for notice in notices:
+            notice.start()
         try:
             summary, stderr_tail, returncode = _sweep([str(native), destination.fleet.name], env,
                                                       timeout_s=pulse.timeout_s if pulse else None,
@@ -299,8 +287,9 @@ def pulse_fleet(*, root: Path, fleet: str | None) -> FleetPulseResult:
         except OSError as exc:
             raise FleetPulseError("private fleet pulse could not start", effect_attempted=False) from exc
         finally:
-            reminder.join(max(0, deadline + TERM_GRACE_S + REAP_WAIT_S - time.monotonic()))
-            if reminder.is_alive():
+            for notice in notices:
+                notice.join(max(0, deadline + TERM_GRACE_S + REAP_WAIT_S - time.monotonic()))
+            if any(notice.is_alive() for notice in notices):
                 print("fleet-pulse: notices still pending at exit", file=sys.stderr)
         if returncode:
             if "published supervision roster" in stderr_tail:
