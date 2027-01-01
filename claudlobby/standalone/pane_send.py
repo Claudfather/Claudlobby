@@ -21,6 +21,7 @@ if __name__ == "__main__":
     __package__ = "standalone"
 
 from . import compaction_lease, pane_state
+from .codex_pane import CodexReader
 from .pane_lock import acquire
 from .pane_process import matches_pattern
 
@@ -139,7 +140,7 @@ class Pane:
 
 
 @contextmanager
-def send_lock(root: Path, pane: Pane, *, repair=False, look=False, emit=None, what="payload"):
+def send_lock(root: Path, pane: Pane, *, repair=False, look=False, emit=None, what="payload", required=False):
     """Hold one lock from the first observation until the last keystroke."""
     # A script can name the same target as bot, =bot: or bot:window.pane.
     # Match the watchdog's byte-wise filename even for a non-ASCII socket.
@@ -166,6 +167,10 @@ def send_lock(root: Path, pane: Pane, *, repair=False, look=False, emit=None, wh
                 raise  # Never declare the pane safe to stop without its lock.
             # As in _pane_with_send_lock, an unavailable lock is distinct from
             # contention. Never run the body a second time after an I/O error.
+            if required:
+                print(f"pane_send: recipient lock unavailable for {pane.target}", file=sys.stderr)
+                yield False
+                return
             print(f"pane_send: sending to {pane.target} WITHOUT its send lock: {exc}", file=sys.stderr)
             if emit:
                 emit("send_unlocked", "lock-unavailable", what=what, detail=str(exc))
@@ -609,9 +614,16 @@ def main() -> int:
                 verdict, pressed, match = _repair_locked(pane, *sys.argv[4:])
         print(f"repair-v1\t{verdict}\t{int(pressed)}\t{match or '-'}")
         return 0
-    pane = Pane(*sys.argv[1:])
+    agent_cli, socket, session = sys.argv[1:]
+    pane = Pane(socket, session)
     root = Path(os.environ["CLAUDLOBBY_ROOT"])
     message_id = os.environ["PLANE_MSG_ID"]
+    if agent_cli == "codex":
+        reader = CodexReader(message_id)
+    elif agent_cli == "claude":
+        reader = ClaudeReader()
+    else:
+        return 1
     body = sys.stdin.buffer.read().decode()
     print("transport-v1\tinvoked", flush=True)
     digest = length = ""
@@ -621,8 +633,8 @@ def main() -> int:
         payload, digest, length = _wire(body, message_id)
         if not payload:
             return 1
-        with send_lock(root, pane) as admitted:
-            rc = _send_locked(root, pane, payload, ClaudeReader()) if admitted else 75
+        with send_lock(root, pane, required=agent_cli == "codex") as admitted:
+            rc = _send_locked(root, pane, payload, reader) if admitted else 75
         if rc == 4:
             digest = length = ""
     print(f"transport-v1\tresult\t{rc}\t{digest}\t{length}")

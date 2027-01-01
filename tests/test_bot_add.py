@@ -5,6 +5,7 @@ tests/test_add_team_or_bot.py has the job itself: it finishes, is killed, or is 
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import re
@@ -298,3 +299,197 @@ def test_the_file_gains_only_the_bot(text, name):
 ], ids=["one line", "shared list"])
 def test_a_file_it_cannot_add_to_plainly_is_refused(text):
     _refused("team_file_edited", bot_add.splice_bot, text.encode(), "designer", ENTRY)
+
+
+_CODEX_WORKER = {
+    "agent_cli": "codex", "model": "test-model", "effort": "high", "channels": [],
+    "tool_permissions": {"deny": ["Bash(claudlobby --json task admit *)"]},
+}
+
+
+def test_codex_add_shows_inherited_limits_without_starting_or_approving(tmp_path, monkeypatch):
+    case = _in_use(tmp_path, monkeypatch)
+    before = _state(case)
+    for start in (None, "0" * 64):
+        with pytest.raises(CommandFailure) as error:
+            _command(case, tmp_path, monkeypatch, start=start, **_CODEX_WORKER)
+        assert error.value.data["reason"] == "runtime_held", str(error.value)
+        assert "permission_mode" in str(error.value) and "tool_permissions" in str(error.value)
+        assert "designer would report to lead" in str(error.value)
+        assert "AGENTS.md exceeds 32768 bytes" in str(error.value)
+        assert "--start" not in str(error.value) and "review" not in error.value.data
+        assert _state(case) == before
+
+
+def test_codex_add_refuses_an_orphaned_private_home(tmp_path, monkeypatch):
+    from claudlobby.paths import Paths
+    case = _in_use(tmp_path, monkeypatch)
+    paths = Paths(case.root, package=case.package(case.target), fleet_dir=case.root / "local/web-app")
+    home = paths.fleet_state / "codex/designer"
+    home.mkdir(parents=True)
+    before = _state(case)
+    with pytest.raises(CommandFailure) as error:
+        _command(case, tmp_path, monkeypatch, **_CODEX_WORKER)
+    assert error.value.data["reason"] == "folder_taken"
+    assert _state(case) == before and not list(home.iterdir())
+
+
+def _claude_lead(tmp_path, monkeypatch):
+    """An existing channel-less Claude team with no shared project access."""
+    from tests.test_update_addition import _computer, _start
+    case = _computer(tmp_path, monkeypatch)
+    team = {"name": "web-app", "manager": "lead", "service_prefix": "com.example.web-app",
+            "system_defaults": False, "plugins": {"include_defaults": False},
+            "defaults": {"channels": [], "remote_control": False},
+            "bots": {"lead": {"model": "sonnet", "permission_mode": "auto",
+                              "expertise": ["local-project"], "manages": []}}}
+    _start(case, files={str(case.root / "local/web-app/fleet.yaml"): yaml.safe_dump({"fleet": team}).encode()})
+    assert case.run_job()["phase"] == "done"
+    return case
+
+
+def test_bot_add_binds_the_selected_package_hooks(tmp_path, monkeypatch):
+    from claudlobby import codex_lifecycle
+    from claudlobby.config_plan import RenderedConfiguration
+    from tests.test_update_addition import _computer, _start
+
+    case = _computer(tmp_path, monkeypatch)
+    _worker_binary(case, monkeypatch)
+    monkeypatch.setattr(codex_lifecycle, "QUALIFIED_COORDINATORS", codex_lifecycle.QUALIFIED_WORKERS)
+    team = {
+        "name": "web-app", "manager": "lead", "service_prefix": "com.example.web-app",
+        "system_defaults": {"hooks": False, "guardrails": False, "protocols": False, "skills": False,
+                            "resources": False, "timers": False, "observability": False},
+        "plugins": {"include_defaults": False},
+        "defaults": {"agent_cli": "codex", "channels": [], "remote_control": False,
+                     "model": "test-model", "effort": "low"},
+        "bots": {"lead": {"expertise": ["local-project"], "manages": ["helper"]},
+                 "helper": {"expertise": ["local-project"], "reports_to": "lead"}},
+    }
+    _start(case, files={str(case.root / "local/web-app/fleet.yaml"): yaml.safe_dump({"fleet": team}).encode()})
+    assert case.run_job()["phase"] == "done"
+    before = _state(case)
+    entry = dict(agent_cli="claude", permission_mode="acceptEdits", system_defaults={"hooks": True})
+    with pytest.raises(CommandFailure) as error:
+        _command(case, tmp_path, monkeypatch, hooks={"Stop": [{"command": "true"}]}, **entry)
+    assert error.value.data["reason"] == "permissions"
+    plan = _command(case, tmp_path, monkeypatch, **entry)
+    assert _state(case) == before
+    original = RenderedConfiguration.content
+
+    def changed(self, change):
+        data = original(self, change)
+        if change.target.endswith("/designer/.claude/settings.local.json"):
+            return data.replace(b"plane-dispatch-in.sh", b"changed.sh")
+        return data
+
+    with monkeypatch.context() as patch:
+        patch.setattr(RenderedConfiguration, "content", changed)
+        with pytest.raises(CommandFailure) as error:
+            _command(case, tmp_path, monkeypatch, start=plan.data["review"], **entry)
+        assert error.value.data["reason"] == "plan_changed"
+    assert _state(case) == before
+    _command(case, tmp_path, monkeypatch, start=plan.data["review"], **entry)
+    assert case.run_job()["phase"] == "done"
+    bots = case.root / "local/web-app/runtime/bots"
+    assert (bots / "designer/.claude/settings.local.json").read_text().count("plane-dispatch-in.sh") == 1
+    assert (bots / "designer/CLAUDE.md").is_file()
+    assert not (bots / "designer/AGENTS.md").exists()
+    for name in ("lead", "helper"):
+        assert (bots / name / "AGENTS.md").is_file()
+        assert not (bots / name / "CLAUDE.md").exists()
+        assert not (bots / name / ".claude/settings.local.json").exists()
+    published = yaml.safe_load(_config(case)["fleets"]["web-app"]["fleet"])["fleet"]
+    assert published["bots"]["lead"]["manages"] == ["helper", "designer"]
+
+
+def test_codex_add_reports_only_the_workers_task_commands(tmp_path, monkeypatch, capsys):
+    from claudlobby.standalone import resources
+    from claudlobby.__main__ import main
+
+    case = _claude_lead(tmp_path, monkeypatch)
+    before = _state(case)
+    source = tmp_path / "worker.yaml"
+    source.write_bytes(_file(**_CODEX_WORKER))
+    monkeypatch.setattr(resources, "get_resources", lambda **_: case.package(case.target))
+    capsys.readouterr()
+    assert main(["--json", "--root", str(case.root), "--fleet", "web-app",
+                 "bot", "add", "--config", str(source)]) == 4
+    result = json.loads(capsys.readouterr().out)
+    assert result["data"]["reason"] == "runtime_held"
+    message = result["error"]["message"]
+    assert "#2149" in message and "permission_mode" not in message and "tool_permissions" not in message
+    assert ("Allowed task command prefixes include assignment accept, assignment complete, "
+            "message receipt, assignment show.") in message
+    assert "Forbidden prefixes include task admit, task assign, assignment deliver." in message
+    assert _state(case) == before
+
+
+def _worker_binary(case, monkeypatch):
+    import hashlib
+    import sys
+
+    from claudlobby import codex_lifecycle
+
+    binary = case.installation.bin / "codex"
+    binary.write_bytes(b"#!/bin/sh\nexit 97\n")
+    binary.chmod(0o755)
+    host = binary.with_name("codex-code-mode-host")
+    host.write_bytes(b"#!/bin/sh\nexit 98\n")
+    host.chmod(0o755)
+    monkeypatch.setattr(codex_lifecycle, "QUALIFIED_WORKERS", frozenset({
+        (sys.platform, hashlib.sha256(binary.read_bytes()).hexdigest(),
+         hashlib.sha256(host.read_bytes()).hexdigest())}))
+    return binary
+
+
+def test_codex_add_checks_the_actual_frozen_policy_before_dispatch(tmp_path, monkeypatch):
+    """Exercise the updater below admission, on Case's fake computer. No CLI or services run."""
+    case = _claude_lead(tmp_path, monkeypatch)
+    binary = _worker_binary(case, monkeypatch)
+    original_binary = binary.read_bytes()
+    before = _state(case)
+    plan = _command(case, tmp_path, monkeypatch, **_CODEX_WORKER)
+    assert plan.data["permissions"]["allow"] == [
+        "assignment accept", "assignment complete", "message receipt", "assignment show"]
+    assert plan.data["permissions"]["deny"] == ["task admit", "task assign", "assignment deliver"]
+    assert "assignment accept, assignment complete" in "\n".join(plan.lines)
+    assert plan.data["lead"] == "lead" and plan.data["restart"] == ["web-app/lead"]
+    assert _state(case) == before
+
+    binary.write_bytes(original_binary + b"# different build\n")
+    with pytest.raises(CommandFailure) as error:
+        _command(case, tmp_path, monkeypatch, start=plan.data["review"], **_CODEX_WORKER)
+    assert error.value.data["reason"] == "runtime_held"
+    binary.write_bytes(original_binary)
+    assert _state(case) == before
+
+    # Change the retained rules only on readback. The operator's review cannot cover this render.
+    from claudlobby.config_plan import RenderedConfiguration
+    original = RenderedConfiguration.content
+
+    def widened(self, change):
+        data = original(self, change)
+        return data.replace(b'"forbidden"', b'"allow"') if change.target.endswith(".rules") else data
+
+    with monkeypatch.context() as patch:
+        patch.setattr(RenderedConfiguration, "content", widened)
+        with pytest.raises(CommandFailure) as error:
+            _command(case, tmp_path, monkeypatch, start=plan.data["review"], **_CODEX_WORKER)
+        assert error.value.data["reason"] == "permissions", str(error.value)
+        assert _state(case) == before
+
+    _command(case, tmp_path, monkeypatch, start=plan.data["review"], **_CODEX_WORKER)
+    assert case.run_job()["phase"] == "done"
+    fleet = yaml.safe_load(_config(case)["fleets"]["web-app"]["fleet"])["fleet"]
+    assert fleet["bots"]["lead"]["manages"] == ["designer"]
+    assert fleet["bots"]["designer"]["reports_to"] == "lead"
+    bots = case.root / "local/web-app/runtime/bots"
+    assert (bots / "lead/CLAUDE.md").is_file()
+    assert (bots / "designer/AGENTS.md").is_file()
+    assert not (bots / "designer/.claude/settings.local.json").exists()
+    assert not (bots / "designer/CLAUDE.md").exists()
+    assert not (bots / "lead/AGENTS.md").exists()
+    assert (bots / "designer/.agents/skills/fleet-ops/command-reference.md").is_file()
+    assert (bots / "designer/.codex/config.toml").is_file()
+    assert "CLAUDLOBBY_AGENT_CLI=codex" in (bots / "designer/bot.conf").read_text()

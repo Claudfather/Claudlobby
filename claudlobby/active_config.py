@@ -11,6 +11,7 @@ from dataclasses import dataclass
 import hashlib
 import os
 from .activation_state import ActivationError
+from .agent_cli import for_bot
 from pathlib import Path
 import re
 import tempfile
@@ -137,7 +138,12 @@ def _validate_snapshot(snapshot: dict, installation: Installation, revision: str
                        ("planning/active", "planning/completed", "decisions", "knowledge", "runbooks")}
         for bot_id, bot in context.fleet.bots.items():
             bot_dirs[context.paths.bot_runtime(bot_id)] = (context.fleet, bot_id)
-            if bot.telegram is not None and bot.telegram.handle:
+            hook = for_bot(bot).private_hook_file(context.paths, bot_id)
+            if hook is not None:
+                # Only the managed hook belongs to the installation. Trust,
+                # credentials and session history remain native private state.
+                access_files.add(hook)
+            elif bot.telegram is not None and bot.telegram.handle:
                 from .config import telegram_channel_rel
                 access_files.add(Path.home() / telegram_channel_rel(bot.telegram.handle) / "access.json")
     for output in outputs:
@@ -202,6 +208,16 @@ def _owned_output(target: Path, kind: str, files: set[Path], timers: set[Path], 
         if directory in bot_dirs:
             fleet, bot_id = bot_dirs[directory]
             relative = target.relative_to(directory)
+            layout = for_bot(fleet.bots[bot_id])
+            if not layout.claude_compat:
+                if any(relative == Path(path).parent for path in layout.project_policy):
+                    return kind == "directory"
+                if str(relative) in {layout.instructions, *layout.project_policy}:
+                    return kind == "file"
+                if relative.is_relative_to(layout.skills):
+                    return kind in {"file", "directory", "tree"}
+                if relative.parts and relative.parts[0] in {".claude", "CLAUDE.md", ".mcp.json"}:
+                    return False
             if kind == "directory" and str(relative) in {
                     ".", ".claude", ".cli", ".cli/bin", "memory", "projects", "data", "data/events", "logs", "mounts"}:
                 return True  # Ensure these directories; never own their children.

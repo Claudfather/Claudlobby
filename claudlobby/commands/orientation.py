@@ -177,6 +177,9 @@ def _permissions(context, bot, settings_path):
                 "deny": [_rule(value) for value in bot.tool_permissions.deny]}
     result = {"declared_overrides": declared, "composed": {"state": "absent"},
               "enforcement": "unknown", "arguments": "withheld; exact rules identified by SHA-256"}
+    if settings_path is None:
+        result["composed"]["state"] = "unsupported"
+        return result
     try:
         if not settings_path.is_file():
             result["composed"]["state"] = "unreadable" if settings_path.exists() else "absent"
@@ -258,8 +261,11 @@ def _bot(context, bot_id, *, capabilities=False):
     # placeholder as evidence that no plugins are configured or installed.
     equipment = {key: value for key, value in projection["equipment"].items() if key != "plugins"}
     directory = paths.bot_runtime(bot_id)
+    # Previous runtime files can survive a pending change of provider.
+    claude = bot.agent_cli == "claude"
+    files = ("CLAUDE.md", "bot.conf", ".mcp.json", ".claude/settings.local.json") if claude else ()
     result = {"bot_id": bot_id, "name": bot.name, "display_name": bot.display_name, "made_from": bot.made_from,
-              "alias": projection["alias"],
+              "alias": projection["alias"], "agent_cli": bot.agent_cli,
               "role": "manager" if bot_id == context.fleet.manager else "worker",
               "manager": context.fleet.manager,
               "declared": {"role": bot.role, "mission": bot.mission, "reports_to": bot.reports_to,
@@ -270,15 +276,15 @@ def _bot(context, bot_id, *, capabilities=False):
                            "fleet_plugins": list(context.fleet.plugins.required),
                            "channel_plugins": _channel_plugins(bot.channels)},
               "effective_configuration": {"equipment": equipment,
-                                          "precompact": _precompact(bot, directory),
+                                          "precompact": _precompact(bot, directory) if claude else None,
                                           "source": "config loader and compositor resolvers"},
               "composed": {"directory": str(directory), "files": {
-                  name: _file(directory / name) for name in (
-                      "CLAUDE.md", "bot.conf", ".mcp.json", ".claude/settings.local.json")}},
+                  name: _file(directory / name) for name in files}},
               "runtime_observed": {"session": "not_probed", "release": "unknown",
                                    "permission_enforcement": "unknown"}}
     if capabilities:
-        result["permissions"] = _permissions(context, bot, directory / ".claude/settings.local.json")
+        settings = directory / ".claude/settings.local.json" if claude else None
+        result["permissions"] = _permissions(context, bot, settings)
     return result
 
 
@@ -361,7 +367,8 @@ def dispatch(args) -> CommandOutput:
         # Authored inputs are useful even before the first publication.
         items = [_bot(context, name) for name in sorted(fleet.bots)]
         lines = [f"Fleet {fleet.name}"]
-        lines.extend(f"{item['bot_id']}  {item['role']}  session not probed" for item in items)
+        lines.extend(f"{item['bot_id']}  {item['role']}  agent_cli={item['agent_cli']}  session not probed"
+                     for item in items)
         return CommandOutput({"fleet": fleet.name, "items": items, "next_cursor": None}, lines=tuple(lines))
     data = {"context": _base(context)}
     lines = [f"Fleet {fleet.name}; manager {fleet.manager}; data {context.paths.root}."]
@@ -386,11 +393,16 @@ def dispatch(args) -> CommandOutput:
         data["bot"] = _bot(context, context.bot_id, capabilities=command == "bot.capabilities")
         if data["bot"]["display_name"]:
             lines.append(f"Shown as: {data['bot']['display_name']}")
-        lines.append(f"{context.bot_id}: {data['bot']['role']}; runtime permission enforcement unknown.")
+        lines.append(f"{context.bot_id}  {data['bot']['role']}  agent_cli={data['bot']['agent_cli']}  "
+                     "runtime permission enforcement unknown.")
         lines.extend(_own_words(fleet.bots[context.bot_id], fleet))
         equipment = data["bot"]["effective_configuration"]["equipment"]
         lines.extend(f"Effective {kind}: {', '.join(equipment[kind]) or 'none'}"
                      for kind in ("expertise", "skills", "tools", "mcp"))
+        precompact = data["bot"]["effective_configuration"]["precompact"]
+        if precompact is None:
+            lines.append("This release cannot inspect composed settings or instructions for this CLI.")
+            return CommandOutput(data, data["context"]["release"]["executing_release_id"], tuple(lines))
         if command == "bot.capabilities":
             composed = data["bot"]["permissions"]["composed"]
             lines.append(f"Composed permission settings: {composed['state']}; "
@@ -400,7 +412,6 @@ def dispatch(args) -> CommandOutput:
                 if composed.get(key):
                     lines.append(f"Composed {key} tools: "
                                  + ", ".join(sorted({rule["tool"] for rule in composed[key]})))
-        precompact = data["bot"]["effective_configuration"]["precompact"]
         hooks = precompact["composed"]
         line = (f"PreCompact: Claudron session loop {'on' if precompact['claudron_session_loop'] else 'off'}; "
                 f"clauDNA prompt {'armed' if precompact['claudna_precompact_reflect'] else 'off'}; "

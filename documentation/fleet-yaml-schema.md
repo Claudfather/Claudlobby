@@ -254,7 +254,22 @@ Omit the field entirely for the common case — everything defaults to `true`. U
 
 `protocols: false` is also how a fleet opts out of the leaf-manager check-in default (see `fleet.teams`, below) — and opting out of the protocol drops the `checkin` skill its `requires:` block links too, unless the bot declares that skill directly. It drops every default protocol for every bot — `shared-documentation` / `shared-documentation-vault` included — and there is no per-bot opt-out.
 
-`skills: false` switches off the default skills: today, the `status` skill the configured `fleet.manager` gets, with the grants its frontmatter declares. **One bot can opt out on its own** with `bots.<name>.system_defaults: {skills: false}`. That is the only per-bot key, and any other key there is refused rather than ignored. Both switches turn off the DEFAULT only: a bot that lists `status` in its own `skills:` keeps it.
+`skills: false` switches off the default skills, including the manager's `status` skill and its grants. Use `bots.<name>.system_defaults: {skills: false}` for one bot. A bot that lists `status` in its own `skills` keeps it.
+
+When the fleet leaves system defaults enabled but sets `fleet.system_defaults.hooks: false`, a Claude Code bot can request the packaged hooks with `system_defaults: {hooks: true}` in its own entry. This gives that bot the standard guards and Plane receipt hook without passing Claude commands to other runtimes. The usual merge order still applies. Omit the key to inherit the team's choice. A bot cannot turn off inherited hooks, override the fleet-wide kill switch or request the Claude pack for Codex.
+
+For example, a Claude worker's `bot add` file can select the packaged hooks without supplying executable commands.
+
+```yaml
+name: analyst
+agent_cli: claude
+model: sonnet
+permission_mode: acceptEdits
+channels: []
+expertise: [job-lookout]
+system_defaults:
+  hooks: true
+```
 
 ### `fleet.defaults`
 

@@ -63,6 +63,12 @@ def _absolute(path: Path) -> Path:
     return Path(os.path.abspath(path))
 
 
+def channel_access_paths(effects):
+    """Only channel access is merged from a prior output. A native hook is output only."""
+    return {path for paths in effects["bot_paths"].values() for path in paths[1:]
+            if Path(path).name == "access.json"}
+
+
 def check_launch_overrides(values):
     """A restore has one approved account, command and plugin selection."""
     for key in ("CLAUDE_CONFIG_DIR", "CLAUDE_FLAGS", "FLEET_MISSION_FILE",

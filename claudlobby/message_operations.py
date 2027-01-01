@@ -414,6 +414,11 @@ def send_committed_native_attempt(route: MessageRoute, package: PackageResources
     parties = {route.caller.alias: route.caller.uid, route.peer.alias: route.peer.uid}
     if intent.operation.startswith("assignment."):
         transport = partial(transport, repeatable=True)
+        # The manager may still be finishing the turn that assigned this work.
+        # Wait only on the first linked report attempt, never on a self-report.
+        if (intent.operation != "assignment.deliver" and route.peer_destination.agent_cli == "codex"
+                and route.caller.uid != route.peer.uid and not receipt.message_attempts and not retry_uncertain):
+            transport = partial(transport, wait_for_turn=True)
     if idle_only and not _refused_while_compacting(receipt):
         transport = _idle_only(transport)
     if intent.operation == "task.feedback":

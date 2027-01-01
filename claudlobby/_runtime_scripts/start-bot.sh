@@ -29,6 +29,16 @@ install_error_trap "$BOT_DIR"
 _start_cause="$(start_cause_take "$BOT_DIR")"
 unset CLAUDLOBBY_START_CAUSE
 
+# Choose the provider only after the common installation and update fence.
+# The native session owner verifies the selection against committed inputs.
+case "${CLAUDLOBBY_AGENT_CLI-claude}" in
+    codex) _provider=codex ;;
+    claude) _provider=claude ;;
+    *) printf '%s\n' "start-bot: unsupported CLI" >&2; exit 3 ;;
+esac
+if [ "$_provider" = codex ]; then
+    cd "$BOT_DIR"
+else
 # Verify before consent writes, boot locks or tmux work. Keep the required
 # plugin list intact; this policy never installs or refreshes account plugins.
 _sb_plugin_startup_policy="${FLEET_PLUGIN_STARTUP_POLICY:-manage}"
@@ -183,6 +193,8 @@ if [ -z "${_sb_restore_account:-}" ]; then
 fi
 # --- end project copies --------------------------------------------------------
 
+fi
+
 # Tmux session name: use the bot directory slug (always lowercase) rather
 # than BOT_NAME (display name, potentially mixed-case from fleet.yaml).
 # Dispatch and monitoring scripts target sessions by this slug.
@@ -223,28 +235,40 @@ if [ "$_launch_rc" -ne 0 ]; then
         mkdir -p "$BOT_DIR/data" 2>/dev/null || true
         printf '%s\n' "$_launch_reason" > "$_launch_refused" 2>/dev/null || true
         _launch_bot="${BOT_ID:-${BOT_DIR##*/}}"
+        if [ "$_provider" = codex ]; then
+            _launch_help="Verify the original Codex home, session and transcript before retrying."
+        else
+            _launch_help="A person decides whether to start it on a new conversation from its saved handoff: claudlobby${FLEET_NAME:+ --fleet $FLEET_NAME} bot start $_launch_bot --fresh"
+        fi
         emit_failure_alert "$(dirname "$BOT_DIR")" "native_launch_refused" \
-            "$_launch_bot cannot start: $_launch_reason. It stays down while its service manager retries. A person decides whether to start it on a new conversation from its saved handoff: claudlobby${FLEET_NAME:+ --fleet $FLEET_NAME} bot start $_launch_bot --fresh" "$_launch_bot" || true
+            "$_launch_bot cannot start: $_launch_reason. It stays down while its service manager retries. $_launch_help" || true
     fi
     rm -f "$_launch_err"
     exit 3
 fi
 rm -f "$_launch_err" "$_launch_refused"
-IFS=$'\t' read -r _native_mode _native_session_id <<<"$_native_launch"
-case "$_native_mode" in fresh) _native_flag=--session-id ;; resume) _native_flag=--resume ;; *) exit 3 ;; esac
-case "$_native_session_id" in ''|*[!a-f0-9-]*) exit 3 ;; esac
-CLAUDE_FLAGS="${CLAUDE_FLAGS:-} $_native_flag $_native_session_id --system-prompt-snapshot off"
+IFS=$'\t' read -r _native_mode _native_detail <<<"$_native_launch"
+if [ "$_provider" = codex ]; then
+    case "$_native_mode" in fresh|resume) ;; *) exit 3 ;; esac
+    case "$_native_detail" in
+        "exec /usr/bin/env -i "*) _session_command="$_native_detail" ;;
+        *) exit 3 ;;
+    esac
+else
+    _native_session_id="$_native_detail"
+    case "$_native_mode" in fresh) _native_flag=--session-id ;; resume) _native_flag=--resume ;; *) exit 3 ;; esac
+    case "$_native_session_id" in ''|*[!a-f0-9-]*) exit 3 ;; esac
+    CLAUDE_FLAGS="${CLAUDE_FLAGS:-} $_native_flag $_native_session_id --system-prompt-snapshot off"
+fi
 
-# A fresh session's first input is this start's own: the resume command, then the startup
-# prompt, once Telegram is up. Until both are in, this file has the message door and
-# keepalive's /compact and its line after a compaction wait, for as long as the process it names is running
-# and for an hour at most (turn_marks.py, still_starting).
-# Every start that gets that far removes it. Found here, it is from a start that was cut off.
+# Keep the shared start marker through the first Claude input or Codex readiness, including resume.
 _starting="$CLAUDLOBBY_ROOT/state/pane-send/$TMUX_SOCKET--$TMUX_SESSION.starting"
 _cut_off=""
 if [ -e "$_starting" ]; then _cut_off=1; fi
-[ "$_native_mode" = resume ] ||
-    { mkdir -p "${_starting%/*}" && printf '%s\n' "$$" >"$_starting"; } 2>/dev/null || true
+if [ "$_provider" = codex ] || [ "$_native_mode" != resume ]; then
+    { mkdir -p "${_starting%/*}" && printf '%s\n' "$$" >"$_starting"; } 2>/dev/null ||
+        [ "$_provider" = claude ] || exit 3
+fi
 
 # Kill any prior session — expected to fail on first boot or after clean shutdown
 bot_tmux "$TMUX_SOCKET" kill-session -t "$TMUX_SESSION" 2>/dev/null || true
@@ -299,6 +323,7 @@ fi
 rm -f "$BOT_DIR/data/.turn-tasks" 2>/dev/null || true
 rm -f "$BOT_DIR/data/.turn-open" 2>/dev/null || true
 
+if [ "$_provider" = claude ]; then
 SESSION_NAME="$BOT_LABEL-$(date '+%Y%m%d-%H%M')"
 
 # Build claude command. CLAUDE_FLAGS comes from bot.conf (composed by
@@ -499,13 +524,16 @@ fi
 # The last look at Claude's own files, minutes after the first at times.
 seed_claude_profile "$BOT_DIR" 2>>"$BOT_DIR/logs/startup.log" || seed_claude_profile "$BOT_DIR" || true
 
+_session_command="$CLAUDE_CMD"
+fi
+
 # Startup may have waited on the boot lock and plugins since admission.
 if [ -n "${_sb_restore_account:-}" ]; then
-    plugin_verify_required "$_NATIVE_ADMISSION_PYTHON" "$_sb_restore_plugins" "$BOT_DIR" || exit 3
+    [ "$_provider" != claude ] || plugin_verify_required "$_NATIVE_ADMISSION_PYTHON" "$_sb_restore_plugins" "$BOT_DIR" || exit 3
     native_admission start-bot recheck
     [ "$_NATIVE_ADMISSION_MODE" = restore ] || { echo "start-bot: restore approval unavailable" >&2; exit 7; }
 fi
-bot_session_spawn "$TMUX_SOCKET" "$TMUX_SESSION" "$CLAUDE_CMD"
+bot_session_spawn "$TMUX_SOCKET" "$TMUX_SESSION" "$_session_command"
 
 # Spawn marker — its mtime is this bot's last session (re)start. fleet-pulse
 # reads it to grace the Telegram bridge poller while it spins up, so a (re)start
@@ -548,6 +576,30 @@ _rc_timeout_s="${RC_READY_TIMEOUT_S:-90}"
 # looping the bot. Fail safe to 90s.
 case "$_rc_timeout_s" in ""|*[!0-9]*) _rc_timeout_s=90 ;; esac
 _poll_start=$(date +%s)
+if [ "$_provider" = codex ]; then
+    # A long assignment can push the Codex status line out of an 80x24 pane.
+    # Give the detached prompt room, then restore automatic sizing on attach.
+    bot_tmux "$TMUX_SOCKET" resize-window -t "=$TMUX_SESSION:0" -x 156 -y 45 \; \
+        set-window-option -u -t "=$TMUX_SESSION:0" window-size || \
+        printf '%s Codex window sizing failed, retaining native delivery checks\n' "$(ts_iso)" >> "$LOG"
+    while :; do
+        if "$CLAUDLOBBY_CLI" --root "$CLAUDLOBBY_ROOT" _native-session confirm "$BOT_DIR" "$TMUX_SOCKET" "$TMUX_TMPDIR"; then
+            printf '%s READY — non-channel bot, no poller to await\n' "$(ts_iso)" >> "$LOG"
+            rm -f "$_starting" 2>/dev/null || true
+            [ -x "$LIB_DIR/fleet-state-update.sh" ] && "$LIB_DIR/fleet-state-update.sh" "$BOT_NAME" "idle" || true
+            printf '%s started\n' "$BOT_LABEL"
+            exit 0
+        else
+            _confirm_rc=$?
+        fi
+        [ "$_confirm_rc" = 75 ] || exit 3
+        if [ "$(( $(date +%s) - _poll_start ))" -ge "$_rc_timeout_s" ]; then
+            printf '%s TIMEOUT — no verified Codex terminal\n' "$(ts_iso)" >> "$LOG"
+            exit 3
+        fi
+        sleep 0.5
+    done
+fi
 echo "$(ts_iso) POLL_START — waiting for Telegram poller readiness (bridge_state, ceiling ${_rc_timeout_s}s)" >> "$LOG"
 # Resolve the token ONCE here, not inside every bridge_state poll below: the token
 # is static .env config, so re-sourcing the .env chain each 0.5s iteration (up to

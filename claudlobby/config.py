@@ -137,17 +137,14 @@ class SystemDefaultsConfig:
 
 @dataclass
 class BotSystemDefaultsConfig:
-    """Per-bot opt-outs from the system defaults (``bots.<name>.system_defaults``).
+    """One bot can omit default skills or request the packaged Claude hooks.
 
-    Narrower than the fleet's :class:`SystemDefaultsConfig` on purpose: only a
-    default the composer resolves per bot can be switched off per bot, and
-    ``skills`` is the one this switch covers (the manager role's ``status``,
-    #2010). Any other key is refused rather than dropped, because a dropped
-    key reads exactly like a working opt-out (#1168 Phase 3 finding 2). It
-    switches off the DEFAULT only: a skill the bot lists itself stays.
+    Omitting hooks here preserves the team's policy. A bot cannot turn off
+    inherited hooks or enable injection when system defaults are disabled.
     """
 
     skills: bool = True
+    hooks: bool = False
 
 
 @dataclass
@@ -1120,7 +1117,7 @@ class BotConfig:
     claudosseum_tenant_id: str | None = None
     autonomous_runner: AutonomousRunnerConfig | None = None
     briefing: BriefingConfig | None = None  # equippable briefing feature (#627)
-    # Per-bot opt-outs from the system defaults (#2010); see the class.
+    # Per-bot choices from the system defaults. See the class.
     system_defaults: BotSystemDefaultsConfig = field(
         default_factory=BotSystemDefaultsConfig
     )
@@ -2886,8 +2883,7 @@ def _coerce_system_defaults(raw: Any) -> SystemDefaultsConfig:
     return SystemDefaultsConfig()
 
 
-#: The system defaults one bot can switch off for itself (BotSystemDefaultsConfig).
-_BOT_SYSTEM_DEFAULT_KEYS = ("skills",)
+_BOT_SYSTEM_DEFAULT_KEYS = ("skills", "hooks")
 
 
 def _coerce_bot_system_defaults(raw: Any, bot_name: str) -> BotSystemDefaultsConfig:
@@ -2906,12 +2902,14 @@ def _coerce_bot_system_defaults(raw: Any, bot_name: str) -> BotSystemDefaultsCon
     unknown = sorted(shown_key(k) for k in set(raw) - set(_BOT_SYSTEM_DEFAULT_KEYS))
     if unknown:
         raise ValueError(
-            f"{where}: only {', '.join(_BOT_SYSTEM_DEFAULT_KEYS)} can be switched "
-            f"off per bot, got {', '.join(unknown)}; switch the others off "
-            "fleet-wide under fleet.system_defaults"
+            f"{where} accepts only {', '.join(_BOT_SYSTEM_DEFAULT_KEYS)}, got {', '.join(unknown)}"
         )
+    if "hooks" in raw and raw["hooks"] is not True:
+        raise ValueError(f"{where}.hooks accepts only true to add package hooks. "
+                         "Omit it to inherit the team's settings.")
     return BotSystemDefaultsConfig(
         skills=_strict_bool(f"{where}.skills", raw.get("skills", True)),
+        hooks="hooks" in raw,
     )
 
 
@@ -3496,6 +3494,15 @@ def _fleet_document(fleet_yaml: Path, doc, projects_reader, doubled=()) -> tuple
         for bot_name, bot_def in (fleet.get("bots", {}) or {}).items()
     }
     for bot_name, bot in bots.items():
+        if bot.system_defaults.hooks:
+            where = f"bot '{bot_name}': system_defaults.hooks"
+            if bot.agent_cli != "claude":
+                raise ValueError(f"{where} requests Claude Code hooks for {bot.agent_cli}. "
+                                 "Omit this setting for the bot's native hooks.")
+            if not system_defaults_cfg.enabled or not system_section.get("hooks"):
+                raise ValueError(f"{where} requires enabled system defaults and the package hook definitions.")
+            if not system_defaults_cfg.hooks:
+                bot.hooks = _merge_hooks_dedup(system_section["hooks"], bot.hooks)
         bot.expertise = _defaults.with_lead_expertise(bot.expertise, manager=bot_name == fleet.get("manager"))
 
     # projects.yaml is the OVERRIDE, not the prerequisite: a fleet that never

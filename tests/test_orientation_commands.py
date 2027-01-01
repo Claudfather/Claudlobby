@@ -100,6 +100,7 @@ def test_composed_manager_worker_project_orientation_never_claims_running_permis
     assert "items" not in shown["registry"]
 
     listed = _call(capsys, case.root, "config", "bots")
+    assert {row["agent_cli"] for row in listed["items"]} == {"claude"}
     assert [(item["bot_id"], item["role"]) for item in listed["items"]] == [
         ("primary-manager", "manager"), ("primary-worker", "worker")]
     detail = _call(capsys, case.root, "bot", "show", "primary-worker")["bot"]
@@ -797,3 +798,41 @@ def test_overview_reads_say_that_the_configuration_cannot_be_read(staging_case, 
     assert main(["--root", str(case.root), "fleet", "show"]) == 4
     captured = capsys.readouterr()
     assert (captured.out, captured.err) == ("", said + "\n")
+
+
+def test_authored_runtime_selection_does_not_attribute_old_claude_files(staging_case, monkeypatch, capsys):
+    case = staging_case
+    monkeypatch.setattr(context, "get_resources", lambda: case.package)
+    manifest = case.paths.fleet_yaml
+    doc = yaml.safe_load(manifest.read_text())
+    fleet = doc["fleet"]
+    fleet["defaults"]["agent_cli"] = "codex"
+    fleet["bots"]["primary-manager"]["agent_cli"] = "claude"
+    manifest.write_text(yaml.safe_dump(doc))
+    directory = case.paths.bot_runtime("primary-worker")
+    _write(directory / "CLAUDE.md", "old instructions")
+    _write(directory / ".claude/settings.local.json", '{"permissions":{"allow":["Write"]}}')
+    before = _tree(case.root)
+    roster = _call(capsys, case.root, "config", "bots")["items"]
+    assert [(row["bot_id"], row["agent_cli"]) for row in roster] == [
+        ("primary-manager", "claude"), ("primary-worker", "codex")]
+    assert "CLAUDE.md" in roster[0]["composed"]["files"]
+    assert main(["--root", str(case.root), "config", "bots"]) == 0
+    assert "primary-worker  worker  agent_cli=codex  session not probed" in capsys.readouterr().out
+    for action in ("show", "capabilities"):
+        args = ["bot", action, "primary-worker"]
+        worker = _call(capsys, case.root, *args)["bot"]
+        assert worker["agent_cli"] == "codex"
+        assert worker["composed"]["files"] == {}
+        assert worker["effective_configuration"]["precompact"] is None
+        assert "claude_md_size" not in worker
+        if action == "capabilities":
+            permissions = worker["permissions"]
+            assert permissions["composed"] == {"state": "unsupported"}
+            assert permissions["declared_overrides"]["deny"][0]["tool"] == "Write"
+            assert permissions["enforcement"] == "unknown"
+        assert main(["--root", str(case.root), *args]) == 0
+        text = capsys.readouterr().out
+        assert "agent_cli=codex" in text and "cannot inspect" in text
+        assert "CLAUDE.md" not in text and "allow rules" not in text
+    assert _tree(case.root) == before

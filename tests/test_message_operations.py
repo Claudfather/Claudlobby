@@ -409,11 +409,13 @@ def test_unknown_result_needs_explicit_retry_and_preserves_first_attempt(estate)
     assert saved.message_attempts[1].observation.status == "submitted"
 
 
-def test_a_typed_but_unsubmitted_send_keeps_its_wire_proof_and_replays_purely(estate):
+@pytest.mark.parametrize("cli", ["claude", "codex"])
+def test_a_typed_but_unsubmitted_send_keeps_its_wire_proof_and_replays_purely(estate, cli):
     """#3001: native rc 3 (typed into the box, not submitted) stays `unknown`,
     and the transport's wire proof rides that row, so a receipt recorded once
     the text is submitted later can be judged against it."""
     route, package, conn = estate
+    route = replace(route, peer_destination=replace(route.peer_destination, agent_cli=cli))
     request_id = str(uuid4())
     proof, calls = "sha256:" + "c" * 64, []
     def transport(*args, **kwargs):
@@ -745,8 +747,10 @@ def test_unlinked_report_o1_replays_missing_batch_without_second_send(estate, mo
     assert conn.execute("SELECT count(*) FROM events WHERE event='report_status'").fetchone()[0] == 1
 
 
-def test_linked_report_notifies_after_exact_commit_with_operation_attempt_two(estate, monkeypatch):
+@pytest.mark.parametrize("manager_cli", ["claude", "codex"])
+def test_linked_report_notifies_after_exact_commit_with_operation_attempt_two(estate, monkeypatch, manager_cli):
     route, package, conn = estate
+    route = replace(route, manager_destination=replace(route.manager_destination, agent_cli=manager_cli))
     actors = {"caller": route.caller, "worker": route.peer, "manager": route.manager}
     manager_ctx = TaskOperationContext(route.selected, route.host_uid,
                                        route.selected_fleet_uid, route.manager, actors)
@@ -762,6 +766,7 @@ def test_linked_report_notifies_after_exact_commit_with_operation_attempt_two(es
     assert reported.recording == "committed" and reported.notification == "pending"
     calls = []
     def transport(*args, **kwargs):
+        assert kwargs.get("wait_for_turn", False) is (manager_cli == "codex")
         calls.append(kwargs["body"])
         return TransportOutcome("submitted", "sha256:" + "a" * 64, 99, 0)
     envelope = messages.RenderedNativeEnvelope(reported.message_id, "Private report prompt")
