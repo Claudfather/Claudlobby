@@ -16,6 +16,8 @@ import sys
 import time
 
 if __name__ == "__main__":
+    # Isolated workers ignore PYTHONDONTWRITEBYTECODE. Keep the managed checkout clean.
+    sys.dont_write_bytecode = True
     # -I -S excludes the working directory, site packages and this script's directory.
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     __package__ = "standalone"

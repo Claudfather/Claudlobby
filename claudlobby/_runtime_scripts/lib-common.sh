@@ -4081,7 +4081,7 @@ _SESSION_RESUME_COMMAND_DEFAULT='/claudna:session resume --auto'
 # Share one capability check with explicit bot handoff. Only a missing
 # command or a positively absent provider suppresses a send (#1163).
 _session_command_resolve() {
-    _SESSION_COMMAND_STATUS="$(printf '%s' "${1-}" | CLAUDE_FLAGS="${CLAUDE_FLAGS:-}" \
+    _SESSION_COMMAND_STATUS="$(trap - ERR; printf '%s' "${1-}" | CLAUDE_FLAGS="${CLAUDE_FLAGS:-}" \
         CLAUDE_CODE_PLUGIN_DIRS="${CLAUDE_CODE_PLUGIN_DIRS:-}" python3 -I -S \
         "$_LIB_COMMON_DIR/../standalone/session_command.py" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "${2-}")" \
         || _SESSION_COMMAND_STATUS=unverifiable
@@ -4100,7 +4100,7 @@ session_command_status() {
 # this bot's loaded configuration and the shared Python command resolver.
 fresh_handoff_verdict() {
     local decision
-    decision="$(printf '%s' "${SESSION_RESUME_COMMAND-$_SESSION_RESUME_COMMAND_DEFAULT}" | \
+    decision="$(trap - ERR; printf '%s' "${SESSION_RESUME_COMMAND-$_SESSION_RESUME_COMMAND_DEFAULT}" | \
         CLAUDE_FLAGS="${CLAUDE_FLAGS:-}" CLAUDE_CODE_PLUGIN_DIRS="${CLAUDE_CODE_PLUGIN_DIRS:-}" python3 -I -S \
         "$_LIB_COMMON_DIR/../standalone/session_command.py" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" \
         "$2" "$1" "${RESUME_MAX_AGE_S:-}")" || return 1

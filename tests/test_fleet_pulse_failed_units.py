@@ -255,12 +255,12 @@ def test_pulse_completion_requires_managed_members_and_readers(host, refused):
         # Model an observable live session, except for declared stops or a refused query.
         if refused not in ("all_stopped", "unknown_stop", "peer"):
             common.write(f"check_tmux_session() {{ return {1 if refused == 'session' else 0}; }}\n")
-            common.write(f"bot_tmux() {{ return {1 if refused == 'pane' else 0}; }}\n")
+            common.write(f"pane_capture() {{ return {1 if refused == 'pane' else 0}; }}\n")
             if refused == "blank":
                 # A bare name also selects a different session with that prefix.
-                common.write('bot_tmux() { [ "$4" = "=b1:" ] || [ "$4" = "=b2:" ]; }\n')
+                common.write('pane_capture() { [ "$2" = "=b1:" ] || [ "$2" = "=b2:" ]; }\n')
         elif refused == "unknown_stop":
-            common.write('check_tmux_session() { [ "$1" = b2 ]; }\nbot_tmux() { return 0; }\n')
+            common.write('check_tmux_session() { [ "$1" = b2 ]; }\npane_capture() { return 0; }\n')
     if refused == "peer":
         # Both exact b1 sessions answer. Only the published socket can prove work.
         sockets = ("com.t.b1", "peer.b1")
