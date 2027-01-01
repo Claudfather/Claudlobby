@@ -218,9 +218,9 @@ def _follow_switches(rows, current, candidate, adapter, directory, staged, paire
 
     "off" goes by what the file says now, and takes in a job somebody paused. So it does for the sweep or a briefing slot
     that the candidate no longer has. "on" goes by the change from off to on, so a job removed by hand stays removed; it
-    becomes a row of the kind that a new job has. "paused" and "held" are a change to on that this computer holds back: by
-    a pause, or because the job is there and its schedule is off. A job is a service and its timer on Linux: they are
-    decided together.
+    becomes a row of the kind that a new job has, after one look at its units (``_new_look``). "paused" and "held" are a
+    change to on that this computer holds back: by a pause, or because the job is there and its schedule is off. A job is
+    a service and its timer on Linux: they are decided together.
     """
     before, now = ({unit["source"]: unit["enroll"] for unit in snapshot["units"] if unit["platform"] == manager}
                    for snapshot in (current, candidate))
@@ -242,6 +242,8 @@ def _follow_switches(rows, current, candidate, adapter, directory, staged, paire
             for index in paused:
                 rows[index]["switch"] = "paused"
         else:
+            look = _new_look([directory / Path(source).name for index, source in zip(units, sources)
+                              if not rows[index]["installed"]], manager, adapter)
             for index, source in zip(units, sources):
                 row, installed = rows[index], directory / Path(source).name
                 if row["installed"]:
@@ -250,7 +252,7 @@ def _follow_switches(rows, current, candidate, adapter, directory, staged, paire
                         row["switch"] = "held"
                 else:
                     _assert_no_earlier_link(installed)
-                    rows[index] = {**_freeze_added(candidate, adapter, directory, *staged[source], paired),
+                    rows[index] = {**_freeze_added(candidate, look, directory, *staged[source], paired),
                                    "switch": "on"}
 
 
@@ -486,15 +488,17 @@ def freeze_service_intent(current_snapshot, adapter, install_directory, *, candi
         old_sources = {row["declaration"]["source"] for row in rows}
         staged = staged_git_declarations(candidate_snapshot, rendered, manager)
         paired = {item["service"] for _, item, _ in staged if item["service"]}
-        for declaration, item, content in staged:
-            if str(declaration.source) not in old_sources:
-                # The sweep or a briefing slot that a team already here turned on.
-                turned_on = (item["enroll"] and item["scope"] == "fleet" and own_setting(declaration.source)
-                             and item["fleet"] in (current_snapshot or {}).get("fleets", {}))
-                if turned_on:
-                    _assert_no_earlier_link(install_directory / declaration.source.name)
-                rows.append({**_freeze_added(candidate_snapshot, adapter, install_directory, declaration, item, content, paired),
-                             **({"switch": "on"} if turned_on else {})})
+        new = [entry for entry in staged if str(entry[0].source) not in old_sources]
+        # One look for all of them. Each is then frozen in its turn and refuses as it did when it was asked for alone.
+        look = _new_look([install_directory / declaration.source.name for declaration, _, _ in new], manager, adapter)
+        for declaration, item, content in new:
+            # The sweep or a briefing slot that a team already here turned on.
+            turned_on = (item["enroll"] and item["scope"] == "fleet" and own_setting(declaration.source)
+                         and item["fleet"] in (current_snapshot or {}).get("fleets", {}))
+            if turned_on:
+                _assert_no_earlier_link(install_directory / declaration.source.name)
+            rows.append({**_freeze_added(candidate_snapshot, look, install_directory, declaration, item, content, paired),
+                         **({"switch": "on"} if turned_on else {})})
         if current_snapshot is not None:
             _follow_switches(rows, current_snapshot, candidate_snapshot, adapter, install_directory,
                              {str(entry[0].source): entry for entry in staged}, paired, manager)
@@ -729,7 +733,8 @@ def _look_each(adapter, asks):
 
 
 class _OneLook:
-    """One pass over frozen units. Consume each native witness once, falling back to an individual read."""
+    """One pass over units: frozen ones, or new ones while they are frozen. Consume each native witness once, falling
+    back to an individual read."""
 
     def __init__(self, adapter, asks):
         self._adapter, self._list, self.seen = adapter, None, _look_each(adapter, asks)
@@ -774,6 +779,13 @@ def quiet_look(rows, adapter):
             for row in rows if row.get("manager") == "Linux" and not is_unit_template(row["target"])
             and (row.get("kind") == "added" or row["installed"] and not row.get("preserved_mask"))]
     return _OneLook(adapter, asks) if len(asks) > 1 else adapter
+
+
+def _new_look(files, manager, adapter):
+    """``quiet_look`` for new units that have no row yet, each by the file it is going to have. The preparation freezes
+    them after this one look (``_freeze_added``), and every later step looks at their rows in the same way."""
+    return quiet_look([{"kind": "added", "manager": manager, "target": file.name, "destination": str(file)}
+                       for file in files], adapter)
 
 
 def _darwin(adapter, row):
