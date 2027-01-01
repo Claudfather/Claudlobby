@@ -179,7 +179,16 @@ def remove_consumed(root: Path, consumed: dict) -> None:
     _sync(directory)
 
 
-def deliver_held(root: Path, package, consumed=None, *, resolve=None, send=None) -> dict[str, dict[str, list[str]]]:
+def _confirmed_retry(receipt, attempt):
+    """Only an observed submission immediately after the held absence confirms delivery."""
+    return any(
+        prior.transmission_event_id == attempt and prior.transport is not None
+        and prior.transport.status == "failed" and prior.transport.reason == SESSION_ABSENT
+        and retry.transport is not None and retry.transport.status == "submitted"
+        for prior, retry in zip(receipt.transmissions, receipt.transmissions[1:]))
+
+
+def deliver_held(root: Path, package, consumed=None, checkpoint=None, *, resolve=None, send=None) -> dict[str, dict[str, list[str]]]:
     """Send every held message once, in the order held.
 
     Each goes through the ordinary send path under its original request UUID as an
@@ -202,6 +211,9 @@ def deliver_held(root: Path, package, consumed=None, *, resolve=None, send=None)
         fleet = item.get("selected_fleet") or "unknown"
         outcome = report.setdefault(fleet, {"delivered": [], "undelivered": []})
         recipient = bot_of(str(item.get("recipient", ""))) or "a teammate"
+        if consumed is not None and path.name in consumed:
+            outcome[consumed[path.name]].append(recipient)
+            continue
         delivered = False
         try:
             receipt = read_request(Path(root), item["fleet_uid"], item["request_id"])
@@ -213,13 +225,7 @@ def deliver_held(root: Path, package, consumed=None, *, resolve=None, send=None)
             if not isinstance(attempt, str) or not attempt:
                 raise ValueError("held message has no original attempt")
             if receipt.transmissions[-1].transmission_event_id != attempt:
-                # Interrupted before saving the counts. Only the attempt immediately
-                # after this held absence can confirm delivery. Never send it again.
-                delivered = any(
-                    prior.transmission_event_id == attempt and prior.transport is not None
-                    and prior.transport.status == "failed" and prior.transport.reason == SESSION_ABSENT
-                    and retry.transport is not None and retry.transport.status == "submitted"
-                    for prior, retry in zip(receipt.transmissions, receipt.transmissions[1:]))
+                delivered = _confirmed_retry(receipt, attempt)
             else:
                 route = resolve(receipt.route, root=Path(root), package=package,
                                 selected_fleet=item["selected_fleet"], sender_fleet=item.get("sender_fleet"),
@@ -231,6 +237,11 @@ def deliver_held(root: Path, package, consumed=None, *, resolve=None, send=None)
                               retry_uncertain=True, require_durable_request=True, _held_attempt=attempt,
                               trusted_tiers=tiers)
                 delivered = result.delivery == "submitted"
+                if delivered and not result.request_persisted:
+                    # A submission without a retained observation is unconfirmed,
+                    # whether or not this updater is interrupted before its next save.
+                    receipt = read_request(Path(root), item["fleet_uid"], item["request_id"])
+                    delivered = _confirmed_retry(receipt, attempt)
         except Exception as exc:  # One held message never stops the others.
             print(f"held-messages: one held message was not delivered ({type(exc).__name__})",
                   file=sys.stderr, flush=True)
@@ -240,6 +251,10 @@ def deliver_held(root: Path, package, consumed=None, *, resolve=None, send=None)
             path.unlink(missing_ok=True)
         else:
             consumed[path.name] = status
+            if checkpoint is not None:
+                # A failed reservation can leave no new receipt. Save its outcome
+                # before the next item, or continuation could send out of order.
+                checkpoint()
     return report
 
 

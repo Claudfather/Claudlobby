@@ -419,13 +419,17 @@ def check_conversion_before_retirement(store, adapter):
         raise UpdateError("sealed conversion native intent changed since preview; original selector retained")
 
 
+def _fleet_names(record, *, restarting=False):
+    """The notification roster is fixed even when a context is temporarily unavailable."""
+    return {(item["intent"].get("declaration") or {}).get("fleet") for item in record["consumers"].values()
+            if (_is_restarting(item["intent"]) if restarting else item["intent"]["bot_binding"])} - {None}
+
+
 def _fleets(root, record, package):
     """Each fleet with a bot in this update, as the active configuration reads it."""
     from .active_config import resolve_active_context
-    fleets = {(item["intent"].get("declaration") or {}).get("fleet") for item in record["consumers"].values()
-              if item["intent"]["bot_binding"]}
     managers = {}
-    for fleet in fleets - {None}:
+    for fleet in _fleet_names(record):
         try:
             managers[fleet] = resolve_active_context(root=root, fleet=fleet, package=package)
         except Exception:  # An unreadable fleet keeps the plain order; nothing else changes.
@@ -469,19 +473,19 @@ def _resume_restarted(store, record, package):
         for bot_dir in _restarting(record):
             with suppress(OSError):
                 clear_marker(bot_dir)
-        consumed = {}
-        report = deliver_held(store.root, package, consumed)
-        # Freeze every fleet's counts before removing even one entry. Until
-        # then the queue and the original request receipts can replay the count.
+        consumed = record.setdefault("restart_drain", {})
+        report = deliver_held(store.root, package, consumed, lambda: store.save(record))
+        # Freeze every fleet's counts before removing even one entry.
         record["restart_notices"] = {}
-        for fleet in contexts:
+        for fleet in set(contexts) | _fleet_names(record, restarting=True):
             outcome = report.get(fleet, {"delivered": [], "undelivered": []})
             message = lead_notice(len(outcome["delivered"]), len(outcome["undelivered"]),
                                   reason=restart_reason(record))
             record["restart_notices"][fleet] = {"message": message, "status": "pending"}
         if consumed:
-            record["restart_drain"] = consumed
             store.save(record)
+        else:
+            del record["restart_drain"]
     if "restart_drain" in record:
         remove_consumed(store.root, record["restart_drain"])
         del record["restart_drain"]
@@ -799,8 +803,6 @@ def restore_operation(store, adapter):
         raise UpdateError("restore requires the exact committed configuration")
     if record["phase"] == "done" and not record.get("health_errors"):
         return record
-    deferred = record["phase"] == "done" or any(item.get("restore") == "done" and _is_restarting(item["intent"])
-                                                for item in record["consumers"].values())
     def order(key):
         row = record["consumers"][key]["intent"]
         return (4 if _schedule(row) else 3 if row["bot_binding"] else 0 if _recorder(row)
@@ -826,8 +828,8 @@ def restore_operation(store, adapter):
             latest["consumers"][key].pop("restore_error", None)
             store.save(latest)
     record = store.load()
-    if deferred and not record.get("restarted_notified"):
-        # A bot restored on an earlier pass may have lost its session since.
+    if not record.get("restarted_notified"):
+        # A restored bot can exit while the rest of the group is still starting.
         # Only observe the group here. The original start stays with restore_consumer.
         for item in record["consumers"].values():
             if _is_restarting(item["intent"]) and "restore_error" not in item:

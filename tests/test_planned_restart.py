@@ -173,7 +173,8 @@ def test_interrupted_drain_never_spends_a_second_attempt(estate, monkeypatch, ou
     assert not planned_restart.held(root)
 
 
-@pytest.mark.parametrize("cut", ["after-send", "save", "unlink", "after-unlink"])
+@pytest.mark.parametrize("cut", ["after-send", "save", "unlink", "after-unlink",
+                                 "reservation", "observation", "observation-cut"])
 def test_continue_preserves_the_drain_counts_before_notifying(estate, monkeypatch, cut):
     from claudlobby import update_operation
     from tests.test_update_operation import SessionAdapter, Store, _two_bots
@@ -209,7 +210,7 @@ def test_continue_preserves_the_drain_counts_before_notifying(estate, monkeypatc
     def send(*args, **kwargs):
         result = messages.send_message(*args, **kwargs, transport=transport,
                                        notify=lambda *a, **k: None, clear=lambda *a, **k: None)
-        if cut == "after-send" and len(calls) == 1:
+        if cut in ("after-send", "reservation", "observation-cut") and len(calls) == 1:
             raise Cut()
         return result
 
@@ -232,17 +233,31 @@ def test_continue_preserves_the_drain_counts_before_notifying(estate, monkeypatc
             raise Cut()
 
     with monkeypatch.context() as patch:
+        if cut in ("reservation", "observation", "observation-cut"):
+            from claudlobby.request_receipts import RequestStore
+            method = "begin_native_attempt" if cut == "reservation" else "observe_message_transport"
+            original = getattr(RequestStore, method)
+
+            def fail_once(*args, **kwargs):
+                patch.setattr(RequestStore, method, original)
+                raise OSError("first receipt write interrupted")
+
+            patch.setattr(RequestStore, method, fail_once)
         if cut == "save":
             patch.setattr(store, "save", save)
         patch.setattr(type(first), "unlink", remove)
-        with pytest.raises((Cut, OSError)):
+        if cut == "observation":
             update_operation.restore_operation(store, adapter)
-    assert not notices and not store.load().get("restarted_notified")
-    assert second.exists() and first.exists() == (cut != "after-unlink")
+        else:
+            with pytest.raises((Cut, OSError)):
+                update_operation.restore_operation(store, adapter)
+            assert not notices and not store.load().get("restarted_notified")
+            assert second.exists() and first.exists() == (cut != "after-unlink")
     done = update_operation.restore_operation(store, adapter)
     assert done["restarted_notified"] and not planned_restart.held(root)
-    assert calls == [result.message_id for result in sent]
-    assert notices == [(update, planned_restart.lead_notice(2, 0, reason="projects change"))]
+    unconfirmed = int(cut in ("reservation", "observation", "observation-cut"))
+    assert calls == [result.message_id for result in (sent[1:] if cut == "reservation" else sent)]
+    assert notices == [(update, planned_restart.lead_notice(2 - unconfirmed, unconfirmed, reason="projects change"))]
 
 
 def test_a_gone_session_with_no_running_update_stays_an_ordinary_failure(estate):

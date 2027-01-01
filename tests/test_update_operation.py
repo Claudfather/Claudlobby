@@ -663,6 +663,7 @@ def test_the_owner_service_starts_first_after_the_recorder(monkeypatch):
     data.update(phase="restore", config_committed=True)
     store, events = Store(data), []
     monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: data["candidate_config"])
+    monkeypatch.setattr(operation, "bot_session_ready", lambda *_: True)
     monkeypatch.setattr(operation, "_resume_restarted", lambda *_args: None)
     def restore(store, key, *_):
         events.append(key)
@@ -2413,7 +2414,7 @@ def test_quiesce_tells_every_running_bot_first_and_stops_the_lead_before_its_tea
     assert (marker["by"], marker["reason"], marker["request_id"]) == ("update", "projects change", "original")
 
 
-@pytest.mark.parametrize("failed_bot", [None, "a-worker", "bot"])
+@pytest.mark.parametrize("failed_bot", [None, "a-worker", "bot", "lost-during-restore"])
 def test_restore_clears_markers_delivers_held_and_tells_the_lead_once(tmp_path, monkeypatch, failed_bot):
     from claudlobby import planned_restart
     data = _two_bots(tmp_path)
@@ -2422,7 +2423,8 @@ def test_restore_clears_markers_delivers_held_and_tells_the_lead_once(tmp_path, 
         planned_restart.write_marker(tmp_path / bot, request_id="original", reason="projects change")
     store = Store(data)
     monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: data["candidate_config"])
-    blocked = {failed_bot, "timer"} if failed_bot else set()
+    lost = failed_bot == "lost-during-restore"
+    blocked = {failed_bot, "timer"} if failed_bot and not lost else set()
     def restore(store, key, *_):
         if key in blocked:
             raise UpdateError("restore pending")
@@ -2433,7 +2435,7 @@ def test_restore_clears_markers_delivers_held_and_tells_the_lead_once(tmp_path, 
     monkeypatch.setattr(operation, "_fleets", lambda *_args: {
         "example": SimpleNamespace(fleet=SimpleNamespace(name="example", manager="lead"))})
     seen, notices = [], []
-    def deliver(root, package, consumed=None):
+    def deliver(root, package, consumed=None, checkpoint=None):
         seen.append([planned_restart.marker_path(tmp_path / bot).exists() for bot in ("lead", "worker")])
         return {"example": {"delivered": ["worker", "worker"], "undelivered": []}}
     monkeypatch.setattr(planned_restart, "deliver_held", deliver)
@@ -2448,8 +2450,15 @@ def test_restore_clears_markers_delivers_held_and_tells_the_lead_once(tmp_path, 
             return super().call(function, *args, timeout=timeout)
 
     sessions = Sessions()
+    if lost:
+        sessions.absent = "a-worker"
     result = operation.restore_operation(store, sessions)
-    if failed_bot:
+    if lost:
+        assert set(result["health_errors"]) == {"a-worker"}
+        assert not seen and not notices and not result.get("restarted_notified")
+        sessions.absent = None
+        result = operation.restore_operation(store, sessions)
+    elif failed_bot:
         assert result["phase"] == "done" and set(result["health_errors"]) == blocked
         assert not result.get("restarted_notified") and not seen and not notices
         assert all(planned_restart.marker_path(tmp_path / bot).exists() for bot in ("lead", "worker"))
@@ -2477,15 +2486,20 @@ def test_restore_clears_markers_delivers_held_and_tells_the_lead_once(tmp_path, 
     assert len(seen) == 1 and len(notices) == 1
 
 
-def test_interrupted_notice_keeps_original_counts_and_reserves_only_its_fleet(tmp_path, monkeypatch):
+@pytest.mark.parametrize("missing", [False, True])
+def test_interrupted_notice_keeps_original_counts_and_reserves_only_its_fleet(tmp_path, monkeypatch, missing):
     from claudlobby import planned_restart
     data = _two_bots(tmp_path)
     data.update(phase="done", config_committed=True, health_errors={"bot": "not ready"})
+    data["consumers"]["a-worker"]["intent"]["declaration"]["fleet"] = "first"
+    data["consumers"]["bot"]["intent"]["declaration"]["fleet"] = "second"
+    data["scope"] = _scope(data["consumers"])
     for key, item in data["consumers"].items():
         item["restore"] = "pending" if key == "bot" else "done"
     store = Store(data)
     monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: data["candidate_config"])
-    monkeypatch.setattr(operation, "_fleets", lambda *_: {"first": "first", "second": "second"})
+    resolved = {"first": "first"} if missing else {"first": "first", "second": "second"}
+    monkeypatch.setattr(operation, "_fleets", lambda *_: resolved)
     drains, notices = [], []
 
     def restore(store, key, *_):
@@ -2514,6 +2528,7 @@ def test_interrupted_notice_keeps_original_counts_and_reserves_only_its_fleet(tm
         operation.restore_operation(store, SessionAdapter())
     interrupted = store.load()
     assert interrupted["phase"] != "done" or interrupted["health_errors"]
+    resolved["second"] = "second"
     done = operation.restore_operation(store, SessionAdapter())
     body = planned_restart.lead_notice(1, 0, reason="projects change")
     assert notices == [("first", body, "original"), ("second", body, "original")]
