@@ -1135,11 +1135,23 @@ def quiesce_together(store, keys, adapter):
     """Stop these timers, or the services that they start, in one go on Linux, and answer with those that keep their own
     turn (``quiesce_consumer``): all of them when one is not as it was frozen, and otherwise each that is not seen down."""
     store._assert_locked()
-    consumers = store.load()["consumers"]
+    record = store.load()
+    consumers = record["consumers"]
     new = [key for key in keys if consumers[key]["intent"].get("kind") == "added"]
     look = quiet_look([consumers[key]["intent"] for key in new], adapter)
-    for key in new:
-        quiesce_consumer(store, key, look)
+    # A new unit has nothing to stop. Under the same lock, check each frozen
+    # placement and save the read-only results together, before any stops.
+    # On refusal keep exactly the units already proved absent.
+    checked = False
+    try:
+        for key in new:
+            progress, row = _frozen(record, key)
+            observe_added_absence(row, look)
+            progress["stop"] = "done"
+            checked = True
+    finally:
+        if checked:
+            store.save(record)
     plain = [key for key in keys if key not in new and _in_one_go(consumers[key]["intent"])
              and consumers[key].get("stop") is None and consumers[key].get("park") is None]
     if len(plain) > 1:
