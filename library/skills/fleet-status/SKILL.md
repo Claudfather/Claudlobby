@@ -1,6 +1,6 @@
 ---
 name: fleet-status
-description: "Use when asked how your fleet is doing, or before you dispatch work and need to know which bots are free. Quick health check across your own fleet's bots — session and service observations, reported context-degraded state, who's idle/working/down/unknown."
+description: "Use when asked how your fleet is doing, or before you dispatch work and need to know which bots are free. Quick health check across your own fleet's bots — session and service observations, reported context-degraded state, who's idle/working/stopped/signed out/down/unknown."
 argument-hint: "[bot-name]"
 ---
 
@@ -48,14 +48,11 @@ No bot can measure a context percentage, so do not ask for one and do not
 report one (`context-management`). What IS available is the worker's own
 `context-degraded` report:
 
-Choose a 24-hour cutoff from the current time in RFC3339 form with an offset,
-then read the report pages directly:
+Read the report pages of the last 24 hours directly:
 
 ```bash
-claudlobby --json fleet reports list --since CUTOFF
+claudlobby --json fleet reports list --since 24h
 ```
-
-Replace `CUTOFF` with the literal timestamp.
 
 Inspect `ok` and each item's captured summary for `context-degraded`; continue
 with `--cursor NEXT_CURSOR` until `data.next_cursor` is null. A withheld summary
@@ -80,6 +77,11 @@ Bots (from claudlobby fleet status):
   <bot-a>: running (idle)
   <bot-b>: running (working — current task)
   <bot-c>: down (declared, no private session observed)
+  <bot-e>: signed out of Claude since <time> (send it no work; a person must sign in to Claude again)
+  <bot-f>: stopped on purpose since <time> by <who>
+  <bot-g>: restarting for an update since <time>, back on its own
+  <bot-h>: running (its turn needs a look: no tool call for <duration>)
+  <bot-i>: running (a menu or a question on its screen waits for an answer, seen for <duration>)
   <bot-d>: unknown (which source could not answer)
 ```
 

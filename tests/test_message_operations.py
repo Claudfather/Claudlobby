@@ -116,7 +116,7 @@ def refused_native(estate, tmp_path):
         "  shift\n"
         "  case \"$1\" in\n"
         "    has-session) [ \"${REFUSE_NO_SESSION:-}\" != 1 ] ;;\n"
-        "    capture-pane) printf '> PREEXISTING Esc to cancel\n' ;;\n"
+        "    capture-pane) [ \"${REFUSE_NO_PANE:-}\" != 1 ] && printf '> PREEXISTING Esc to cancel\n' ;;\n"
         f"    send-keys) printf 'unexpected input\n' >> {shlex.quote(str(writes))} ;;\n"
         "  esac\n"
         "}\n")
@@ -126,13 +126,16 @@ def refused_native(estate, tmp_path):
 
 
 @pytest.mark.parametrize("durable", [False, True])
-@pytest.mark.parametrize("refusal", ["held", "no-session"])
-def test_native_prewrite_refusal_records_failed_and_replay_is_pure(estate, refused_native, durable, refusal):
+@pytest.mark.parametrize("refusal, stand_in, reason", [
+    ("held", "", "recipient input already held text; nothing was sent"),
+    ("no-session", "REFUSE_NO_SESSION=1", "native session precheck dropped the send"),
+    ("unreadable", "REFUSE_NO_PANE=1", "recipient pane could not be read; nothing was sent")])
+def test_native_prewrite_refusal_records_failed_and_replay_is_pure(estate, refused_native, durable, refusal, stand_in,
+                                                                   reason):
     _, _, conn = estate
     route, package, launches, writes = refused_native
-    if refusal == "no-session":
-        helper = package.native / "lib-common.sh"
-        helper.write_text("REFUSE_NO_SESSION=1\n" + helper.read_text())
+    helper = package.native / "lib-common.sh"
+    helper.write_text(f"{stand_in}\n" + helper.read_text())
     alerts = []
     def notify(*args, **kwargs):
         alerts.append(kwargs)
@@ -148,7 +151,7 @@ def test_native_prewrite_refusal_records_failed_and_replay_is_pure(estate, refus
     assert first.request_persisted and first.alert is None and alerts == []
     saved = _receipt(route, request_id)
     observation = saved.message_attempts[0].observation
-    assert observation.status == "failed"
+    assert (observation.status, observation.reason) == ("failed", reason)
     assert observation.native_returncode is observation.wire_sha256 is observation.wire_bytes is None
     assert saved.message_attempts[0].recording_status == "committed"
     assert _counts(conn) == (1, 1)
@@ -196,6 +199,19 @@ def test_recorder_outage_continues_one_disclosed_native_send(estate, monkeypatch
     assert result.delivery == "submitted" and result.recording == "unrecorded"
     assert result.alert == "alerted" and len(calls) == 1
     assert "Recording degraded" in calls[0]
+
+
+@pytest.mark.parametrize("outage", [False, True], ids=["recorded", "outage"])
+def test_a_compaction_may_refuse_a_send_only_while_its_request_is_on_record(estate, monkeypatch, outage):
+    """#3041. A refused send waits for its sender to run it again, which needs the record of it."""
+    route, package, _conn = estate
+    if outage:
+        monkeypatch.setattr(messages, "emit_batch", lambda *a, **k: (_ for _ in ()).throw(
+            sqlite3.OperationalError("private outage")))
+    asked = []
+    result = _call(route, package, str(uuid4()), repeatable=True, transport=lambda *a, **k: (
+        asked.append(k.get("repeatable", False)) or TransportOutcome("submitted", native_returncode=0)))
+    assert asked == [not outage] and result.exit_code == (11 if outage else 0)
 
 
 @pytest.mark.parametrize("durable", [False, True])
@@ -327,7 +343,8 @@ def test_durable_admission_refuses_persistence_failure_before_any_native_effect(
 
 
 def test_existing_submitted_send_reconciles_prepared_recording_without_resend(estate, monkeypatch):
-    route, package, _ = estate
+    route, package, conn = estate
+    route = replace(route, session_uid="sess_" + "a" * 32)
     request_id = str(uuid4())
     import claudlobby.request_receipts as receipts
     original = receipts.RequestStore.outcome
@@ -344,8 +361,11 @@ def test_existing_submitted_send_reconciles_prepared_recording_without_resend(es
     first = _call(route, package, request_id, transport=transport)
     assert first.recording == "committed" and not first.request_persisted
     assert _receipt(route, request_id).stages[0].status == "unknown"
-    replay = _call(route, package, request_id, transport=transport)
+    second = replace(route, session_uid="sess_" + "b" * 32)
+    replay = _call(second, package, request_id, transport=transport)
     assert replay.recording == "committed" and replay.request_persisted
+    assert replay.message_id == first.message_id
+    assert [r[0] for r in conn.execute("SELECT sender_session_uid FROM communications")] == [route.session_uid]
     assert _receipt(route, request_id).stages[0].status == "committed"
     assert len(calls) == 1
 
@@ -596,10 +616,11 @@ def test_same_uuid_refuses_changed_route_and_semantics_before_native_effect(esta
     with pytest.raises(ReceiptConflict):
         _call(route, package, request_id, body="Changed private body", transport=forbidden,
               require_durable_request=durable)
-    for changed in (replace(route, manager=route.peer),
-                    replace(route, peer_destination=replace(route.peer_destination, socket="other-socket"))):
-        with pytest.raises(ReceiptConflict):
-            _call(changed, package, request_id, transport=forbidden, require_durable_request=durable)
+    with pytest.raises(ReceiptConflict):
+        _call(replace(route, peer_destination=replace(route.peer_destination, socket="other-socket")), package, request_id,
+              transport=forbidden, require_durable_request=durable)
+    assert _call(replace(route, manager=route.peer), package, request_id, transport=forbidden,
+                 require_durable_request=durable).replayed, "another lead: the same message, and it isn't typed again"
     with pytest.raises(messages.MessageConflict):
         _call(replace(route, peer_destination=replace(route.peer_destination, fleet="other")),
               package, request_id, transport=forbidden, require_durable_request=durable)
@@ -691,6 +712,7 @@ def test_unlinked_report_records_atomic_marker_without_task_effect(estate):
 def test_unlinked_report_o1_replays_missing_batch_without_second_send(estate, monkeypatch):
     route, package, conn = estate
     route = replace(route, peer=route.manager, peer_destination=route.manager_destination)
+    route = replace(route, session_uid="sess_" + "a" * 32)
     report = ReportPayload("blocked", reason="Private blocker")
     request_id = str(uuid4())
     original = messages.emit_batch
@@ -712,12 +734,14 @@ def test_unlinked_report_o1_replays_missing_batch_without_second_send(estate, mo
     assert conn.execute("SELECT count(*) FROM communications").fetchone()[0] == 0
     assert conn.execute("SELECT count(*) FROM events WHERE event='report_status'").fetchone()[0] == 0
     monkeypatch.setattr(messages, "emit_batch", original)
+    route = replace(route, session_uid="sess_" + "b" * 32)
     replay = messages.send_unlinked_report(route, package, report, request_id=request_id,
                                            trusted_tiers={}, transport=transport,
                                            notify=lambda *a, **k: "alerted",
                                            clear=lambda *a, **k: None)
     assert replay.replayed and replay.recording == "committed" and len(calls) == 1
-    assert conn.execute("SELECT count(*) FROM communications").fetchone()[0] == 1
+    assert replay.message_id == first.message_id
+    assert [r[0] for r in conn.execute("SELECT sender_session_uid FROM communications")] == [route.session_uid]
     assert conn.execute("SELECT count(*) FROM events WHERE event='report_status'").fetchone()[0] == 1
 
 
@@ -821,6 +845,54 @@ def test_assignment_delivery_records_intent_then_sends_once_even_after_task_clos
     assert b"Private assignment body" not in path.read_bytes()
 
 
+def _interrupted_recording(monkeypatch, failure, call):
+    """Interrupt one call's recording; ``lost_ack`` commits the batch first."""
+    emit = messages.emit_batch
+
+    def interrupt(*args, **kwargs):
+        if failure == "lost_ack":
+            emit(*args, **kwargs)
+        raise RuntimeError("interrupted recording")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(messages, "emit_batch", interrupt)
+        with pytest.raises(RuntimeError, match="interrupted recording"):
+            call()
+
+
+@pytest.mark.parametrize("failure", ["before_commit", "lost_ack", "legacy"])
+def test_assignment_delivery_preserves_first_committer_on_resume(estate, monkeypatch, failure):
+    ctx, route, package, conn, _, assignment = _manager_delivery(estate)
+    request_id = str(uuid4())
+    calls = []
+
+    def transport(*args, **kwargs):
+        calls.append(kwargs["body"])
+        return TransportOutcome("submitted", "sha256:" + "a" * 64, 99, 0)
+
+    def send(session):
+        return deliveries.deliver(
+            replace(ctx, session_uid=session), replace(route, session_uid=session),
+            package, request_id, assignment.assignment_id, MessageBody("Delivery"),
+            transport=transport)
+
+    first, second = "sess_" + "a" * 32, "sess_" + "b" * 32
+    if failure == "legacy":
+        send(None)
+        expected = None
+    else:
+        _interrupted_recording(monkeypatch, failure, lambda: send(first))
+        assert not calls
+        expected = second if failure == "before_commit" else first
+
+    intent = _receipt(route, request_id).intent
+    resumed = send(second)
+    assert resumed.message_id == intent.message_id and resumed.delivery == "submitted"
+    assert _receipt(route, request_id).intent == intent
+    assert len(calls) == 1 and _counts(conn) == (1, 1)
+    assert [row[0] for row in conn.execute("SELECT sender_session_uid FROM communications")] == [expected]
+
+
 def test_assignment_delivery_retry_across_release_keeps_receipt_and_native_target(estate):
     ctx, route, package, conn, task, assignment = _manager_delivery(estate)
     request_id = str(uuid4())
@@ -906,3 +978,83 @@ def test_lost_delivery_observation_preserves_proof_and_refuses_received_retry(
     with pytest.raises(ReceiptConflict, match="recorded submission"):
         deliveries.deliver(ctx, route, package, request_id, assignment.assignment_id, body,
             retry_uncertain=True, transport=lambda *a, **k: pytest.fail("receiver already proved delivery"))
+
+
+@pytest.mark.parametrize("door", ["message", "report"])
+@pytest.mark.parametrize("crash", [False, True])
+@pytest.mark.parametrize("old_rule", [False, True])
+def test_message_doors_record_the_committing_session_and_replay_across_clear(estate, monkeypatch, door, crash, old_rule):
+    from claudlobby import message_transport, request_facts
+    route, package, conn = estate
+    reads = []
+
+    def read_box(package, destination, *, busy):
+        assert destination == route.manager_destination
+        reads.append(busy)
+        return "empty"
+
+    monkeypatch.setattr(message_transport, "read_box", read_box)
+    if door == "report":
+        route = replace(route, peer=route.manager, peer_destination=route.manager_destination)
+    session_a, session_b = "sess_" + "a" * 32, "sess_" + "b" * 32
+    route_a = replace(route, session_uid=None if old_rule else session_a)
+    request_id, calls = str(uuid4()), []
+    idle_retry = door == "report" and crash
+
+    def transport(*a, **k):
+        calls.append(k.get("idle_only", False))
+        return TransportOutcome("submitted", "sha256:" + "a" * 64, 99, 0)
+    def call(selected):
+        if door == "report":
+            return messages.send_unlinked_report(selected, package,
+                ReportPayload("progress", summary="Session evidence"), request_id=request_id,
+                retry_uncertain=crash, trusted_tiers={}, transport=transport,
+                notify=lambda *a, **k: "alerted", clear=lambda *a, **k: None)
+        return _call(selected, package, request_id, transport=transport, retry_uncertain=crash,
+                     require_durable_request=True)
+    with monkeypatch.context() as patch:
+        if old_rule:
+            patch.setattr(request_facts, "_SESSION_COLUMNS", ())
+        if crash:
+            def fail(*a, **k):
+                raise RuntimeError("crash before native attempt")
+            patch.setattr(RequestStore, "begin_native_attempt", fail)
+            with pytest.raises(RuntimeError, match="crash before native"):
+                call(route_a)
+        else:
+            call(route_a)
+    frozen = _receipt(route, request_id).intent
+    result = call(replace(route, session_uid=session_b))
+    assert result.replayed is (not crash)
+    assert reads == ([True] if idle_retry else [])
+    assert calls == [idle_retry]
+    assert result.message_id == frozen.message_id
+    assert _receipt(route, request_id).intent == frozen
+    committed = session_b if crash else route_a.session_uid
+    assert [r[0] for r in conn.execute("SELECT sender_session_uid FROM communications")] == [committed]
+
+
+@pytest.mark.parametrize("failure", [None, "before_commit", "lost_ack"])
+def test_human_reply_records_the_committing_session_and_replays(estate, monkeypatch, failure):
+    from claudlobby.message_context import HumanReplyRoute
+    route, package, conn = estate
+    human_uid = resolve_party(conn, "human:operator", now="2026-09-28T00:00:00Z")
+    human = TaskActor(human_uid, "human:operator")
+    reply = HumanReplyRoute(route.origin, route.selected, route.activation_id, route.plan_id,
+        route.release_id, route.host_uid, route.caller_fleet_uid, route.selected_fleet_uid,
+        route.caller, human, session_uid="sess_" + "a" * 32)
+    request_id, parent = str(uuid4()), mint_msg_id()
+    def call(selected):
+        return messages.record_reply_to_human(selected, package, MessageBody("Session answer"),
+            request_id=request_id, parent_message_id=parent)
+    if failure:
+        _interrupted_recording(monkeypatch, failure, lambda: call(reply))
+    else:
+        call(reply)
+    original = _receipt(route, request_id).intent
+    second = replace(reply, session_uid="sess_" + "b" * 32)
+    result = call(second)
+    assert result.recording == "committed" and result.message_id == original.message_id
+    assert _receipt(route, request_id).intent == original
+    committed = second.session_uid if failure == "before_commit" else reply.session_uid
+    assert [r[0] for r in conn.execute("SELECT sender_session_uid FROM communications")] == [committed]

@@ -103,9 +103,10 @@ EXPECTED = {
         ],
     ),
 }
-# reload-fleet declares `slot: true`: each fleet's copy of its calendar runs one minute after the
-# previous fleet's, at the declared second, with the default accuracy.
+# reload-fleet and connector-copies declare `slot: true`: each fleet's copy of its calendar runs one
+# minute after the previous fleet's, at the declared second, with the default accuracy.
 RELOAD = ["*-*-* 03:30:00", "*-*-* 03:31:00", "*-*-* 03:32:00", "*-*-* 03:33:00"]
+COPIES = ["*-*-* 03:45:00", "*-*-* 03:46:00", "*-*-* 03:47:00", "*-*-* 03:48:00"]
 HOST_PROBE = "claudlobby-plane-host-probe"
 ANCHORED = "# Anchored to the clock at this unit's own second on the host."
 
@@ -284,7 +285,9 @@ def test_no_two_interval_units_on_the_host_start_in_the_same_second(host):
         for directory in timers.values()
         for unit, lines in _interval_units(directory)
     ]
-    assert len(units) == 4 * len(EXPECTED) + 1, [unit for unit, _ in units]
+    host_jobs = [unit for unit, _ in _interval_units(timers["host"])]
+    assert host_jobs == ["claudlobby-disk-monitor", "claudlobby-host-health-check", HOST_PROBE]
+    assert len(units) == 4 * len(EXPECTED) + len(host_jobs), [unit for unit, _ in units]
     for unit, lines in units:
         for second in _seconds_of_minute(_value(lines, "OnCalendar")):
             owners.setdefault(second, []).append(unit)
@@ -325,11 +328,12 @@ def test_calendar_jobs_without_a_slot_are_left_as_declared(host):
         )
 
 
-def test_each_fleet_s_reload_runs_a_minute_after_the_previous_fleet_s(host):
+@pytest.mark.parametrize(("job", "calendar"), [("reload-fleet", RELOAD), ("connector-copies", COPIES)])
+def test_each_fleet_s_daily_job_runs_a_minute_after_the_previous_fleet_s(host, job, calendar):
     """Each copy is due in its own minute, so the default 60 s accuracy keeps every start apart."""
     _, timers = host
-    sections = [_timer(timers[name], f"com.{name}.reload-fleet") for name in FLEETS]
-    assert [_value(lines, "OnCalendar") for lines in sections] == RELOAD
+    sections = [_timer(timers[name], f"com.{name}.{job}") for name in FLEETS]
+    assert [_value(lines, "OnCalendar") for lines in sections] == calendar
     for lines in sections:
         assert _value(lines, "AccuracySec") == "60", lines
         assert not any(
@@ -400,6 +404,31 @@ def test_launchd_keeps_its_interval_and_has_no_slot(host):
         plist = (timers[name] / f"com.{name}.keepalive.plist").read_text()
         assert "<key>StartInterval</key>\n  <integer>60</integer>" in plist
         assert "RunAtLoad" not in plist and "StartCalendarInterval" not in plist
+
+
+@pytest.mark.parametrize(
+    "job,seconds,timer",
+    [
+        # The host's 12 s band begins at :48. Its four jobs share it, the probe first.
+        ("host-health-check", 3600, ["OnCalendar=*-*-* *:19:57 UTC"]),
+        # Early in the hour, so that what it measures once a day after 05:00 begins before the jobs of 05:15 on.
+        ("disk-monitor", 3600, ["OnCalendar=*-*-* *:05:54 UTC"]),
+        # Two computers share the vault's remote, and a slot tells only one computer's units apart.
+        ("vault-sync", 900, ["OnCalendar=*-*-* *:04/15:51 UTC", "RandomizedDelaySec=120"]),
+    ],
+)
+def test_the_host_jobs_that_repeat_within_a_day_do_so_on_both_systems(
+    tmp_path, monkeypatch, job, seconds, timer
+):
+    """launchd takes one time of day from a `schedule`, so with one these would run there once a day."""
+    policy = tmp_path / "system.yaml"
+    policy.write_text("host: {jobs: {vault-sync: {enroll: true}}}\n")
+    monkeypatch.setenv("CLAUDLOBBY_HOST_SYSTEM_YAML", str(policy))
+    timers = _compose_host(_host_root(tmp_path), tmp_path / "out")
+    lines = [line for line in _timer(timers, f"claudlobby-{job}") if line[0] != "#"]
+    assert lines == [timer[0], f"AccuracySec={ACCURACY_S}", *timer[1:]]
+    plist = plistlib.loads((timers / f"claudlobby-{job}.plist").read_bytes())
+    assert plist["StartInterval"] == seconds and "StartCalendarInterval" not in plist
 
 
 def test_a_fleet_composes_the_same_units_alone_and_again(host, tmp_path):

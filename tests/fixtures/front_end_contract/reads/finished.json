@@ -1,0 +1,445 @@
+{
+  "door": "GET /api/owner/connected/read/finished?since=TIME&state=STATE&fleet=NAME&cursor=CURSOR",
+  "about": "The tasks that ended at or after a moment, the newest end first, 50 at a time: those of one team, or with no `fleet` those of every team on the computer. `since` is needed, with its time zone. `state` is `completed` (as when left out), `failed` or `cancelled`. Each row has the result's own words, cut at 280 characters, its links and the last review. For the next page ask the same with `cursor`. `unread` names the teams that could not be read in full.",
+  "command_line": "`claudlobby task list --state completed --since TIME`, for one team at a time.",
+  "guesses": {
+    "answer.data.finished": "All that ended since then only when the last page's `more` is false and `unread` is empty on every page."
+  },
+  "cases": {
+    "no-team-yet": {
+      "about": "A new computer: nothing has been set up or recorded yet.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/finished?since=2027-01-15T00:00:00%2B01:00",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": null,
+          "last_ingest_at": null
+        },
+        "data": {
+          "finished": [],
+          "since": "2027-01-15T00:00:00+01:00",
+          "state": "completed",
+          "more": false,
+          "next_cursor": null,
+          "unread": [],
+          "limit": 50
+        }
+      }
+    },
+    "nothing-finished-yet": {
+      "about": "The web-app team, where no task has ended since midnight.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/finished?since=2027-01-15T00:00:00%2B01:00",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 409,
+          "last_ingest_at": "2027-01-15T08:00:00.123456+00:00"
+        },
+        "data": {
+          "finished": [],
+          "since": "2027-01-15T00:00:00+01:00",
+          "state": "completed",
+          "more": false,
+          "next_cursor": null,
+          "unread": [],
+          "limit": 50
+        }
+      }
+    },
+    "the-first-of-two-pages": {
+      "about": "The same team after it finished 51 tasks: the newest 50, and a cursor.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/finished?since=2027-01-15T00:00:00%2B01:00",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 562,
+          "last_ingest_at": "2027-01-15T07:50:00.123456+00:00"
+        },
+        "data": {
+          "finished": [
+            {
+              "task_id": "wi_00000000000000000000000000000052",
+              "task_title": "Task 51",
+              "fleet": "web-app",
+              "fleet_uid": "fleet_00000000000000000000000000000001",
+              "project_key": "first-project",
+              "state": "completed",
+              "finished_at": "2027-01-15T07:50:00.123456+00:00",
+              "finished_by_uid": "actor_00000000000000000000000000000053",
+              "finished_by_alias": "bot:web-app/engineer",
+              "summary": "Task 51 is done.",
+              "summary_state": "captured",
+              "links": {
+                "pr_url": null,
+                "pr_role": null,
+                "artifacts": [],
+                "issues": []
+              },
+              "review": null
+            },
+            {
+              "task_id": "wi_00000000000000000000000000000004",
+              "task_title": "Task 2",
+              "fleet": "web-app",
+              "fleet_uid": "fleet_00000000000000000000000000000001",
+              "project_key": "first-project",
+              "state": "completed",
+              "finished_at": "2027-01-15T07:01:00.123456+00:00",
+              "finished_by_uid": "actor_00000000000000000000000000000053",
+              "finished_by_alias": "bot:web-app/engineer",
+              "summary": "Task 2 is done.",
+              "summary_state": "captured",
+              "links": {
+                "pr_url": null,
+                "pr_role": null,
+                "artifacts": [],
+                "issues": []
+              },
+              "review": null
+            }
+          ],
+          "since": "2027-01-15T00:00:00+01:00",
+          "state": "completed",
+          "more": true,
+          "next_cursor": "the-next-cursor-of-the-page-before",
+          "unread": [],
+          "limit": 50
+        }
+      },
+      "cut": "The 48 tasks between these two are left out of data.finished."
+    },
+    "the-second-page": {
+      "about": "The same question with that cursor: the one task left, and no cursor.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/finished?since=2027-01-15T00:00:00%2B01:00&cursor=the-next-cursor-of-the-page-before",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 562,
+          "last_ingest_at": "2027-01-15T07:50:00.123456+00:00"
+        },
+        "data": {
+          "finished": [
+            {
+              "task_id": "wi_00000000000000000000000000000005",
+              "task_title": "Task 1",
+              "fleet": "web-app",
+              "fleet_uid": "fleet_00000000000000000000000000000001",
+              "project_key": "first-project",
+              "state": "completed",
+              "finished_at": "2027-01-15T07:00:00.123456+00:00",
+              "finished_by_uid": "actor_00000000000000000000000000000053",
+              "finished_by_alias": "bot:web-app/engineer",
+              "summary": "Task 1 is done.",
+              "summary_state": "captured",
+              "links": {
+                "pr_url": null,
+                "pr_role": null,
+                "artifacts": [],
+                "issues": []
+              },
+              "review": null
+            }
+          ],
+          "since": "2027-01-15T00:00:00+01:00",
+          "state": "completed",
+          "more": false,
+          "next_cursor": null,
+          "unread": [],
+          "limit": 50
+        }
+      }
+    },
+    "since-midnight": {
+      "about": "Two teams, web-app and shop, since midnight where the person is. One long result cut at 280 characters, one from a team that keeps its words on its computer (`withheld`), and one with a pull request, an artifact, an issue and an approving review.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/finished?since=2027-01-15T00:00:00%2B01:00",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 29,
+          "last_ingest_at": "2027-01-15T06:01:00.123456+00:00"
+        },
+        "data": {
+          "finished": [
+            {
+              "task_id": "wi_00000000000000000000000000000054",
+              "task_title": "Compare three ways to take orders",
+              "fleet": "web-app",
+              "fleet_uid": "fleet_00000000000000000000000000000055",
+              "project_key": "first-project",
+              "state": "completed",
+              "finished_at": "2027-01-15T05:01:00.123456+00:00",
+              "finished_by_uid": "actor_00000000000000000000000000000056",
+              "finished_by_alias": "bot:web-app/engineer",
+              "summary": "I compared three ways to take orders. I compared three ways to take orders. I compared three ways to take orders. I compared three ways to take orders. I compared three ways to take orders. I compared three ways to take orders. I compared three ways to take orders. I compared th…",
+              "summary_state": "captured",
+              "links": {
+                "pr_url": null,
+                "pr_role": null,
+                "artifacts": [],
+                "issues": []
+              },
+              "review": null
+            },
+            {
+              "task_id": "wi_00000000000000000000000000000057",
+              "task_title": "Count the stock",
+              "fleet": "shop",
+              "fleet_uid": "fleet_00000000000000000000000000000058",
+              "project_key": "first-project",
+              "state": "completed",
+              "finished_at": "2027-01-15T04:01:00.123456+00:00",
+              "finished_by_uid": "actor_00000000000000000000000000000059",
+              "finished_by_alias": "bot:shop/engineer",
+              "summary": null,
+              "summary_state": "withheld",
+              "links": {
+                "pr_url": null,
+                "pr_role": null,
+                "artifacts": null,
+                "issues": null
+              },
+              "review": null
+            },
+            {
+              "task_id": "wi_00000000000000000000000000000060",
+              "task_title": "Add the prices page",
+              "fleet": "web-app",
+              "fleet_uid": "fleet_00000000000000000000000000000055",
+              "project_key": "first-project",
+              "state": "completed",
+              "finished_at": "2027-01-15T03:00:00.123456+00:00",
+              "finished_by_uid": "actor_00000000000000000000000000000056",
+              "finished_by_alias": "bot:web-app/engineer",
+              "summary": "The prices page is in, with all twelve prices.",
+              "summary_state": "captured",
+              "links": {
+                "pr_url": "https://github.com/example/first-project/pull/7",
+                "pr_role": "authored",
+                "artifacts": [
+                  "https://shop.example.test/prices"
+                ],
+                "issues": [
+                  "https://github.com/example/first-project/issues/3"
+                ]
+              },
+              "review": {
+                "by_alias": "bot:web-app/reviewer",
+                "verdict": "approve",
+                "at": "2027-01-15T02:01:00.123456+00:00",
+                "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+              }
+            }
+          ],
+          "since": "2027-01-15T00:00:00+01:00",
+          "state": "completed",
+          "more": false,
+          "next_cursor": null,
+          "unread": [],
+          "limit": 50
+        }
+      }
+    },
+    "one-team": {
+      "about": "The same moment, for the shop team only.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/finished?since=2027-01-15T00:00:00%2B01:00&fleet=shop",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 29,
+          "last_ingest_at": "2027-01-15T06:01:00.123456+00:00"
+        },
+        "data": {
+          "finished": [
+            {
+              "task_id": "wi_00000000000000000000000000000057",
+              "task_title": "Count the stock",
+              "fleet": "shop",
+              "fleet_uid": "fleet_00000000000000000000000000000058",
+              "project_key": "first-project",
+              "state": "completed",
+              "finished_at": "2027-01-15T04:01:00.123456+00:00",
+              "finished_by_uid": "actor_00000000000000000000000000000059",
+              "finished_by_alias": "bot:shop/engineer",
+              "summary": null,
+              "summary_state": "withheld",
+              "links": {
+                "pr_url": null,
+                "pr_role": null,
+                "artifacts": null,
+                "issues": null
+              },
+              "review": null
+            }
+          ],
+          "since": "2027-01-15T00:00:00+01:00",
+          "state": "completed",
+          "more": false,
+          "next_cursor": null,
+          "unread": [],
+          "limit": 50
+        }
+      }
+    },
+    "what-failed": {
+      "about": "The same moment, for the tasks that failed.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/finished?since=2027-01-15T00:00:00%2B01:00&state=failed",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 29,
+          "last_ingest_at": "2027-01-15T06:01:00.123456+00:00"
+        },
+        "data": {
+          "finished": [
+            {
+              "task_id": "wi_00000000000000000000000000000061",
+              "task_title": "Publish the site to the test address",
+              "fleet": "web-app",
+              "fleet_uid": "fleet_00000000000000000000000000000055",
+              "project_key": "first-project",
+              "state": "failed",
+              "finished_at": "2027-01-15T06:01:00.123456+00:00",
+              "finished_by_uid": "actor_00000000000000000000000000000056",
+              "finished_by_alias": "bot:web-app/engineer",
+              "summary": "The test address refused the upload: no permission.",
+              "summary_state": "captured",
+              "links": {
+                "pr_url": null,
+                "pr_role": null,
+                "artifacts": [],
+                "issues": []
+              },
+              "review": null
+            }
+          ],
+          "since": "2027-01-15T00:00:00+01:00",
+          "state": "failed",
+          "more": false,
+          "next_cursor": null,
+          "unread": [],
+          "limit": 50
+        }
+      }
+    },
+    "a-time-without-a-zone": {
+      "about": "A `since` with no time zone. It is refused, because it could mean another midnight.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/finished?since=2027-01-15T00:00:00",
+      "status": 200,
+      "answer": {
+        "state": "invalid",
+        "provenance": {
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 29,
+          "last_ingest_at": "2027-01-15T06:01:00.123456+00:00"
+        },
+        "remediation": "since needs a time with its zone, such as 2026-12-23T00:00:00+01:00"
+      }
+    },
+    "a-team-it-cannot-read-in-full": {
+      "about": "The same two teams when a record of shop can't be read. The rows of web-app are listed, and `unread` names shop.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/finished?since=2027-01-15T00:00:00%2B01:00",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 30,
+          "last_ingest_at": "2027-01-15T08:00:00.123456+00:00"
+        },
+        "data": {
+          "finished": [
+            {
+              "task_id": "wi_00000000000000000000000000000054",
+              "task_title": "Compare three ways to take orders",
+              "fleet": "web-app",
+              "fleet_uid": "fleet_00000000000000000000000000000055",
+              "project_key": "first-project",
+              "state": "completed",
+              "finished_at": "2027-01-15T05:01:00.123456+00:00",
+              "finished_by_uid": "actor_00000000000000000000000000000056",
+              "finished_by_alias": "bot:web-app/engineer",
+              "summary": "I compared three ways to take orders. I compared three ways to take orders. I compared three ways to take orders. I compared three ways to take orders. I compared three ways to take orders. I compared three ways to take orders. I compared three ways to take orders. I compared th…",
+              "summary_state": "captured",
+              "links": {
+                "pr_url": null,
+                "pr_role": null,
+                "artifacts": [],
+                "issues": []
+              },
+              "review": null
+            },
+            {
+              "task_id": "wi_00000000000000000000000000000060",
+              "task_title": "Add the prices page",
+              "fleet": "web-app",
+              "fleet_uid": "fleet_00000000000000000000000000000055",
+              "project_key": "first-project",
+              "state": "completed",
+              "finished_at": "2027-01-15T03:00:00.123456+00:00",
+              "finished_by_uid": "actor_00000000000000000000000000000056",
+              "finished_by_alias": "bot:web-app/engineer",
+              "summary": "The prices page is in, with all twelve prices.",
+              "summary_state": "captured",
+              "links": {
+                "pr_url": "https://github.com/example/first-project/pull/7",
+                "pr_role": "authored",
+                "artifacts": [
+                  "https://shop.example.test/prices"
+                ],
+                "issues": [
+                  "https://github.com/example/first-project/issues/3"
+                ]
+              },
+              "review": {
+                "by_alias": "bot:web-app/reviewer",
+                "verdict": "approve",
+                "at": "2027-01-15T02:01:00.123456+00:00",
+                "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+              }
+            }
+          ],
+          "since": "2027-01-15T00:00:00+01:00",
+          "state": "completed",
+          "more": false,
+          "next_cursor": null,
+          "unread": [
+            "shop"
+          ],
+          "limit": 50
+        }
+      }
+    }
+  }
+}

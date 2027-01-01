@@ -170,6 +170,41 @@ def test_interrupted_tree_resume_uses_frozen_bytes_and_preserves_mutable_childre
     assert not list(external.parent.glob(".claudlobby-config-*"))
 
 
+# macOS gives a volume its device number when it mounts it, so a restart of the computer can change it.
+@pytest.mark.parametrize("saved, refusal", [
+    (lambda row: row.get("work", {}).get("identity"), "replacement workspace changed"),
+    (lambda row: row.get("identity"), "foreign configuration change")], ids=["workspace", "new-folder"])
+@pytest.mark.parametrize("part", [0, 1], ids=["device", "inode"])
+def test_a_switch_that_was_cut_off_goes_on_although_its_device_number_changed(
+        proposal, monkeypatch, saved, refusal, part):
+    plan, runtime, _, _, _, installation = proposal
+    folder, original_replace = runtime / "bot/data", install._replace
+    def cut_off(source, target):
+        original_replace(source, target)
+        if target == folder:
+            raise InterruptedError("after the new folder took its place")
+    with _publication_store(plan, installation) as store:
+        install.prepare_publication(plan, store)
+        with monkeypatch.context() as patch:
+            patch.setattr(install, "_replace", cut_off)
+            with pytest.raises(InterruptedError, match="took its place"):
+                install.apply_publication(plan, store)
+        record = store.load()
+        identities = [identity for identity in map(saved, record["publication"]["rows"]) if identity]
+        assert identities
+        for identity in identities:
+            identity[part] += 1
+        store.save(record)
+    with _publication_store(plan, installation) as store:
+        if part:
+            with pytest.raises(install.ConfigInstallError, match=refusal):
+                install.apply_publication(plan, store)
+        else:
+            assert install.apply_publication(plan, store) == "applied"
+            assert install.apply_publication(plan, store) == "applied"
+            assert folder.is_dir() and not list(runtime.rglob(".claudlobby-config-*"))
+
+
 def test_changed_foreign_target_and_backup_tamper_refuse_before_writes(proposal):
     plan, runtime, external, _, settings, installation = proposal
     with _publication_store(plan, installation) as store:
@@ -448,3 +483,59 @@ def test_mission_publication_resumes_after_displacing_the_reviewed_source(missio
     assert manifest.read_bytes() == b"new authored mission\n"
     assert manifest.stat().st_mode & 0o777 == 0o600
     assert instructions.read_bytes() == b"new instructions\n"
+
+
+@pytest.mark.parametrize("cut", ["new", "before", "after", "linked"])
+def test_shared_publication_never_overwrites_a_competing_access_save(tmp_path, monkeypatch, cut):
+    from tests.test_update_operation import Store
+
+    root = tmp_path.resolve()
+    access = root / "channel/access.json"
+    access.parent.mkdir()
+    if cut != "new":
+        _file(access, b"old", 0o600)
+    builder = ConfigPlanBuilder(root, effects={
+        "update_intent": "settings", "fleet_sources": {}, "bot_paths": {"team/bot": ["bot", str(access)]}})
+    builder.input(access)
+    builder.file(access, b"approved", mode=0o600)
+    plan = builder.freeze("b" * 40)
+    store = Store({"phase": "publish", "maintenance": True, "update_intent": "settings",
+                   "config_fingerprint": plan.fingerprint, "target": plan.revision})
+    store.root, store.work = root, plan.directory.parent
+    install.prepare_publication(plan, store)
+    move, link = install._replace, install.os.link
+
+    def competing_move(source, target):
+        if source == access and cut == "before":
+            access.write_bytes(b"competing")
+        move(source, target)
+        if source == access and cut == "after":
+            access.write_bytes(b"competing")
+
+    def competing_link(source, target, **kwargs):
+        if cut == "new":
+            access.write_bytes(b"competing")
+        link(source, target, **kwargs)
+        if cut == "linked":
+            raise InterruptedError("after exclusive install")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(install, "_replace", competing_move)
+        patch.setattr(install.os, "link", competing_link)
+        if cut == "linked":
+            with pytest.raises(InterruptedError):
+                install.apply_publication(plan, store)
+        else:
+            with pytest.raises(install.ConfigInstallError, match="channel access changed"):
+                install.apply_publication(plan, store)
+            assert access.read_bytes() == b"competing"
+            assert store.load()["publication"]["status"] == "applying"
+            return
+    assert access.read_bytes() == b"approved"
+    interrupted = store.load()
+    store.record["publication"]["rows"][0]["work"]["desired"] = {"kind": "absent"}
+    with pytest.raises(install.ConfigInstallError, match="replacement differs"):
+        install.apply_publication(plan, store)
+    store.save(interrupted)
+    assert install.apply_publication(plan, store) == "applied"
+    install.verify_publication(plan, store, applied=True)

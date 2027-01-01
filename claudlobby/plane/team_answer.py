@@ -2,28 +2,29 @@
 
 The computer run's answer intent (``host_owner_setup._answer_run``) answers one request per run. Its
 card is built here, only from this computer's own records: the permission, its task, the declared
-project and its git repository, and the reviewer's own report naming that exact commit. Nothing on
+project and its git repository, and a checker's own report naming that exact commit. Nothing on
 the card comes from the website; only the permission id and the decision do.
 
 - ``waiting`` lists what waits for an answer (the ``setup-requests`` read) and ``waiting_count`` is
-  ``setup-state``'s ``team.requests_waiting``.
+  ``setup-state``'s ``team.requests_waiting``. Both come from one reading of every team
+  (``_waiting_rows``), so the count is a number exactly when the list has no ``unread`` team.
 - ``plan_answer`` makes the card for a yes, or the plan of a "Not yet", which has no card. It refuses in
   the run's order before any card.
-- ``AnswerCard.stands`` runs when the yes arrives and again inside the recording's read: it rebuilds
-  the whole card from the records and compares it with the one that was shown.
+- ``AnswerCard.stands`` runs when the answer arrives and again inside the recording's read: for a yes it
+  rebuilds the whole card from the records and compares it with the one that was shown.
+- ``AnswerCard.no`` is the "Not yet" to a card that is open.
 - ``answer`` records the decision under the name the team was started with, and the lead is told.
 
 No standing grant is read or written: the decision is recorded for this one request.
 """
 from contextlib import closing, contextmanager
-import json
 import os
 import re
 from types import SimpleNamespace
 from uuid import uuid4
 
 from ..git_projects import (ProjectGitError, _shared, branch_tip, merge_scope, parse_merge_target)
-from ..task_state import TASK_EMITTER
+from .mission_read import with_names
 from .owner_access import AccessDenied
 
 #: The reason the decision records, for every answer given here.
@@ -32,10 +33,11 @@ REASON = "Answered from the workspace."
 LIST_LIMIT = 20
 #: ``team.requests_waiting`` stops counting here.
 COUNT_CAP = 99
+#: Rows ``task permission list`` prints.
+CLI_LIMIT = 50
 #: The most of the reviewer's report a card carries.
 REVIEW_TEXT = 400
 _PERMISSION_ID = re.compile(r"perm_[0-9a-f]{32}")
-_REVIEWER = "reviewer"
 _NO_REVIEW = {"state": "none", "by": None, "verdict": None, "text": None, "at": None}
 
 
@@ -87,23 +89,32 @@ def _snapshot(root, host_uid):
 
 
 def _aliases(access, installation):
-    """The committed teams that were started from the workspace and finished, with the name each was
-    started under (the start's recorded ``messages`` alias, state ``allowed``). Newest start wins."""
+    """The committed teams that this computer's owner started from the workspace and that finished, with
+    the name each was started under (the start's recorded ``messages`` alias, state ``allowed``), and every
+    committed team: none where no configuration was committed yet, None where it cannot be read. Newest
+    start wins. The name is the person's: it stays when they pair or link this computer again."""
+    from ..active_config import config_absent
     from .provider_signin import _names
     from .team_start import _committed, _starts
+    fleets = _committed(access.root, installation, unread=None)
+    if fleets is None:
+        return {}, set() if config_absent(access.root) else None
     if not os.path.lexists(access.path):
-        return {}, set()
-    fleets = _committed(access.root, installation)
+        return {}, fleets
     with access._connection() as conn:
+        own = access._own_revisions(conn)
         starts = _starts(conn) if "team_starts" in _names(conn) else []
     aliases = {}
     for start in starts:
+        revision = start["payload"].get("owner_revision")
+        if type(revision) is not int or revision not in own:
+            continue
         messages = start["payload"].get("messages")
         fleet = start["payload"].get("fleet")
         if (fleet in fleets and fleet not in aliases and isinstance(messages, dict)
                 and messages.get("state") == "allowed" and isinstance(messages.get("alias"), str)):
             aliases[fleet] = messages["alias"]
-    return aliases, set(fleets)
+    return aliases, fleets
 
 
 def _bindings(root, package, fleet):
@@ -145,42 +156,19 @@ def _merge_parts(ctx, permission):
     return None if project is None else (project, parsed[1], parsed[2])
 
 
-def _review(ctx, task, commit):
-    """The reviewer's own report that names ``commit``, else none.
+def _review(ctx, task, commit, asker):
+    """A checker's own report that names ``commit``, else none.
 
-    Only the assignee that is the team's bot ``reviewer`` counts, on this task; a report counts only
-    when its text holds the request's full commit id, and the newest such report wins. The verdict is
-    the first line's ``APPROVE <commit>`` or ``CHANGES <commit>``, else ``unclear``.
+    Only a bot that checks the team's work (``checkers``) and was given this task counts, and never the one
+    that asks for the merge (``review_of``).
     """
-    reviewer = ctx.bots.get(_REVIEWER)
-    if reviewer is None:
+    from ..review_queries import checkers, review_of
+    who = checkers({bot: config.role for bot, config in ctx.context.fleet.bots.items()}) - {asker}
+    found = review_of(task, {bot: ctx.bots[bot].uid for bot in who if bot in ctx.bots}, commit)
+    if found is None:
         return dict(_NO_REVIEW)
-    owned = {a.assignment_id for a in task.assignments if a.assignee_uid == reviewer.uid}
-    events = {event.event_id: event for event in task.history}
-    for assignment in task.assignments:
-        events.update({event.event_id: event for event in assignment.history})
-    newest = None
-    for event in events.values():
-        if event.event != "progress" or event.assignment_id not in owned:
-            continue
-        # Only the task owner's own report counts, and it always names its sender. An event with no actor
-        # comes from generic ingest, which a bot may call with any fields, so it is never a review.
-        if event.emitter != TASK_EMITTER or event.actor_uid != reviewer.uid:
-            continue
-        try:
-            summary = json.loads(event.detail or "")["summary"]
-        except (ValueError, KeyError, TypeError):
-            continue
-        if isinstance(summary, str) and commit in summary and (newest is None or event.ingest_seq > newest[0].ingest_seq):
-            newest = (event, summary)
-    if newest is None:
-        return dict(_NO_REVIEW)
-    event, summary = newest
-    first = summary.strip().splitlines()[0] if summary.strip() else ""
-    found = re.match(r"(APPROVE|CHANGES) " + re.escape(commit) + r"(?![0-9a-f])", first)
-    return {"state": "found", "by": _REVIEWER,
-            "verdict": found[1].lower() if found else "unclear", "text": summary[:REVIEW_TEXT],
-            "at": event.occurred_at}
+    bot, event, summary, verdict = found
+    return {"state": "found", "by": bot, "verdict": verdict, "text": summary[:REVIEW_TEXT], "at": event.occurred_at}
 
 
 class _Situation:
@@ -302,31 +290,28 @@ def _card(situation, expires_at):
             "task": {"id": task.task_id, "title": task.title}}
     if permission.scope.action == "merge":
         card.update(project=situation.project.name, branch=situation.branch, commit=situation.commit,
-                    review=_review(situation.ctx, task, situation.commit), copy=project_copy(situation.project))
+                    review=_review(situation.ctx, task, situation.commit, card["asked_by"]), copy=project_copy(situation.project))
     else:
         card["target"] = permission.scope.target
-    return card
+    shown = {card["asked_by"], (card.get("review") or {}).get("by")} - {None}
+    return with_names(card, situation.ctx.root, situation.ctx.context.paths.package.installation,
+                      [(situation.fleet, bot) for bot in shown])
 
 
 def _owner(access):
     """The owner's revision and the workspace binding's snapshot a card is made under."""
-    from .owner_connected import OwnerConnected
     with access._connection() as conn:
-        owner = access._grant(conn)
-        if owner is None or not owner.active:
-            raise AccessDenied("setup_denied")
-        workspace = access.workspace()
-        workspace._schema(conn)
-        binding = workspace._binding(conn)
-        if workspace._state(binding, owner) != "active":
-            raise AccessDenied("setup_denied")
-        return owner.revision, OwnerConnected._snapshot(binding)
+        return access.connected().standing(conn)
 
 
 class AnswerCard:
-    """One answer as the run asks it: the card (None for "Not yet"), the plan's expiry and what it stood on."""
+    """One answer as the run asks it: the card (None for "Not yet"), the plan's expiry and what it stood on.
 
-    def __init__(self, access, package, permission_id, decision, card, expires_at, binding, replay=False):
+    ``merges``: the shared repository and the commit of a merge, for the picture that may stand beside the card
+    (``page_picture.Beside``). It is no part of the card, and ``stands`` never looks at it."""
+
+    def __init__(self, access, package, permission_id, decision, card, expires_at, binding, replay=False, merges=None):
+        self.merges = merges
         self.replay = replay  # the answer was recorded by an earlier run: no card, only the notice is mended
         self.access, self.package = access, package
         self.permission_id, self.decision = permission_id, decision
@@ -335,6 +320,11 @@ class AnswerCard:
 
     def as_plan(self):
         return {"card": self.card, "expires_at": self.expires_at, "binding": self.binding}
+
+    def no(self):
+        """The "Not yet" to this open card: the same request, owner and name, still to be answered. What only the
+        card showed (the branch tip, the review) no longer has to hold."""
+        return AnswerCard(self.access, self.package, self.permission_id, "decline", None, self.expires_at, self.binding)
 
     def stands(self):
         """``preview_lapsed`` unless everything the card stood on still holds, checked in order: the owner
@@ -357,17 +347,17 @@ class AnswerCard:
             raise AccessDenied("preview_lapsed") from None
 
 
-def plan_answer(access, package, permission_id, decision):
-    """The answer's plan: the operator gate, then the refusals, then the card of a yes (``card`` is None
-    for a "Not yet"). Reads only; nothing is written."""
-    from ..commands import operator_context
+def plan_answer(access, package, permission_id, decision, *, checked=None):
+    """The answer's plan: the operator gate (unless ``checked`` is this run's own ``OperatorCheck``), then the
+    refusals, then the card of a yes (``card`` is None for a "Not yet"). Reads only; nothing is written."""
+    from ..commands.operator_check import operator_checked
     from ..active_config import runtime_read_stamp
     from .owner_setup import PLAN_SECONDS
     if (not isinstance(permission_id, str) or _PERMISSION_ID.fullmatch(permission_id) is None
             or decision not in ("approve", "decline")):
         raise AccessDenied("request_unreadable")
     root = access.root
-    operator_context.require_operator_context(root)
+    operator_checked(root, checked)
     revision, snapshot = _owner(access)
     situation = _situation(access, package, permission_id, decision)
     expires_at = access._now() + PLAN_SECONDS
@@ -375,7 +365,8 @@ def plan_answer(access, package, permission_id, decision):
                "fleet": situation.fleet, "scope_sha256": situation.permission.scope.digest,
                "stamp": runtime_read_stamp(root, package=package)}
     card = _card(situation, expires_at) if decision == "approve" and not situation.replay else None
-    return AnswerCard(access, package, permission_id, decision, card, expires_at, binding, situation.replay)
+    merges = (_shared(situation.project), situation.commit) if card is not None and situation.commit is not None else None
+    return AnswerCard(access, package, permission_id, decision, card, expires_at, binding, situation.replay, merges)
 
 
 def answer(access, package, plan):
@@ -417,16 +408,48 @@ def answer(access, package, plan):
     return {"decision": decision, "notified": notice == "received"}
 
 
-def _waiting_rows(access, package, limit):
-    """Every fleet's waiting requests as (asked_at, row, scanned_more), newest first."""
+def _unanswered(conn, root, host_uid, fleet_uid):
+    """One team's requests nobody has answered as (permission, asked_at, task), newest first; whether it has
+    others; and whether one may be missing because it, or its task, could not be read."""
+    from ..task_permissions import WAITING_SCAN, list_waiting_permissions
+    from ..task_queries import TaskQueryError
+    from ..task_state import TaskStateError, read_tasks
+    items, more, missed = list_waiting_permissions(conn, root=root, host_uid=host_uid, fleet_uid=fleet_uid,
+                                                   limit=WAITING_SCAN)
+    try:
+        tasks = read_tasks(conn, fleet_uid=fleet_uid, task_ids={permission.task_id for permission, _ in items})
+    except (TaskQueryError, TaskStateError):
+        return [], more, True
+    found = [(permission, asked_at, tasks.get(permission.task_id)) for permission, asked_at in items]
+    # A task has no state while it is unfinished and its history does not add up.
+    known = [item for item in found if item[2] is not None and item[2].state is not None]
+    return known, more, missed or len(known) < len(found)
+
+
+def _waiting_rows(access, package):
+    """Every team's waiting requests as (asked_at, row), newest first, from each team up to one more than
+    the count shows; whether a team has others; and the names of the teams not read in full, None when the
+    computer cannot say even which teams it has. A request whose work has ended or moved on is not waiting:
+    nobody can approve it (``asks_for_open_work``), and ``task permission list`` is where it can still be
+    declined. Reads only, and never raises: what it cannot read, it names.
+
+    A committed team always has its identities and its database: the updater makes both before it lists
+    the team. So neither missing is "nothing yet"; that is a computer with no team, or a team whose
+    records hold no request.
+    """
     from ..task_operations import TaskConflictError
-    from ..task_permissions import _current, list_waiting_permissions
-    from ..task_queries import TaskQueryError, show_task
-    from ..task_state import TaskStateError
+    from ..task_permissions import _current, asks_for_open_work
+    from ..task_queries import TaskQueryError
     root = access.root
-    aliases, fleets = _aliases(access, package.installation)
-    rows, more = [], False
+    try:
+        aliases, fleets = _aliases(access, package.installation)
+    except Exception:
+        fleets = None
+    if fleets is None:
+        return [], False, None
+    rows, more, unread = [], False, []
     for fleet in sorted(fleets):
+        missed = False
         try:
             host_uid, fleet_uid = _bindings(root, package, fleet)
             try:
@@ -434,14 +457,10 @@ def _waiting_rows(access, package, limit):
             except AccessDenied:
                 ctx = None
             with _snapshot(root, host_uid) as conn:
-                items, cut = list_waiting_permissions(conn, root=root, host_uid=host_uid,
-                                                      fleet_uid=fleet_uid, limit=limit)
-                more = more or cut
-                for permission, asked_at in items:
-                    try:
-                        task = show_task(conn, permission.task_id, fleet_uid=fleet_uid).require_resolved()
-                    except (TaskQueryError, TaskStateError):
-                        continue
+                items, cut, missed = _unanswered(conn, root, host_uid, fleet_uid)
+                waiting = [item for item in items if asks_for_open_work(item[2], item[0])]
+                more = more or cut or len(waiting) > COUNT_CAP + 1
+                for permission, asked_at, task in waiting[:COUNT_CAP + 1]:
                     answerable = ctx is not None
                     if answerable:
                         try:
@@ -458,48 +477,46 @@ def _waiting_rows(access, package, limit):
                         "task_title": task.title, "asked_at": asked_at, "answerable": answerable,
                         "project": project}))
         except Exception:
-            continue  # a team that cannot be read lists nothing
+            missed = True
+        if missed:
+            unread.append(fleet)
     rows.sort(key=lambda item: item[0], reverse=True)
-    return rows, more
+    return rows, more, unread
 
 
 def cli_rows(conn, root, fleet, bindings):
-    """``task permission list``: the selected fleet's waiting requests, from the same query the workspace's
-    request list uses, as (rows, more). A row carries the request, its task, the target and when it was asked,
-    and a merge also its project and branch. Reads only."""
-    from ..task_permissions import list_waiting_permissions
-    from ..task_queries import TaskQueryError, show_task
-    from ..task_state import TaskStateError
-    items, more = list_waiting_permissions(conn, root=root, host_uid=bindings["host_uid"],
-                                           fleet_uid=bindings["fleet_uid"], limit=50)
+    """``task permission list``: the selected fleet's requests nobody has answered, from the same query the
+    workspace's request list uses, as (rows, more, unread): ``unread`` says that one which waits may be missing
+    because it could not be read. A row carries the request, its task, the target and when it was asked, and a
+    merge also its project and branch. ``open`` is false once the request's work has ended or moved on: it can
+    only be declined then, so those come after all the others. Reads only."""
+    from ..task_permissions import asks_for_open_work
+    items, more, unread = _unanswered(conn, root, bindings["host_uid"], bindings["fleet_uid"])
     rows = []
-    for permission, asked_at in sorted(items, key=lambda item: item[1], reverse=True):
-        try:
-            task = show_task(conn, permission.task_id, fleet_uid=bindings["fleet_uid"]).require_resolved()
-        except (TaskQueryError, TaskStateError):
-            continue
+    for permission, asked_at, task in sorted(items, key=lambda item: item[1], reverse=True):
         row = {"permission_id": permission.permission_id, "kind": permission.scope.action,
                "asked_by": _short(permission.requester), "task_id": task.task_id, "task_title": task.title,
-               "target": permission.scope.target, "asked_at": asked_at}
+               "target": permission.scope.target, "asked_at": asked_at, "open": asks_for_open_work(task, permission)}
         if permission.scope.action == "merge":
             parts = _merge_parts(SimpleNamespace(context=SimpleNamespace(fleet=fleet)), permission)
             row.update(project=None if parts is None else parts[0].name, branch=None if parts is None else parts[1])
         rows.append(row)
-    return rows, more
+    rows.sort(key=lambda row: not row["open"])
+    return rows[:CLI_LIMIT], more or len(rows) > CLI_LIMIT, unread
 
 
 def waiting(access, package):
     """The ``setup-requests`` answer: at most 20 waiting requests, newest first, with no scope, reason or
-    review text (the card is the only place those appear)."""
-    rows, more = _waiting_rows(access, package, LIST_LIMIT + 1)
+    review text: the card shows those, and of them ``/api/waiting`` shows the target. ``unread`` names the teams that could not be
+    read in full, so more may wait than is listed; None when the computer cannot say even which teams it
+    has."""
+    rows, more, unread = _waiting_rows(access, package)
     return {"version": 1, "requests": [row for _, row in rows[:LIST_LIMIT]],
-            "more": more or len(rows) > LIST_LIMIT}
+            "more": more or len(rows) > LIST_LIMIT, "unread": unread}
 
 
 def waiting_count(access, package):
-    """``team.requests_waiting``: how many requests wait, up to 99; 0 when they cannot be read."""
-    try:
-        rows, _ = _waiting_rows(access, package, COUNT_CAP + 1)
-    except Exception:
-        return 0
-    return min(len(rows), COUNT_CAP)
+    """``team.requests_waiting``: how many requests wait, up to 99; None, "can't tell", unless every team
+    was read in full."""
+    rows, _, unread = _waiting_rows(access, package)
+    return min(len(rows), COUNT_CAP) if unread == [] else None

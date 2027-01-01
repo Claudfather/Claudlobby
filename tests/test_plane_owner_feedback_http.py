@@ -1,18 +1,15 @@
 """Isolated feedback HTTP composition and canonical feedback recording; synthetic receiver."""
 from dataclasses import replace
-import json
 import sqlite3
 from uuid import uuid4
 
 import pytest
-from fastapi.testclient import TestClient
 
 from claudlobby import task_operations
 from claudlobby.plane.owner_task_action_protocol import runtime_fields, same_runtime
 from claudlobby.message_payload import MessageBody
 from claudlobby.plane import owner_feedback_actions
 from claudlobby.plane.db import db_file
-from claudlobby.plane.owner_browser import COOKIE_NAME, create_owner_browser_app
 from claudlobby.plane.owner_access import AccessDenied
 from claudlobby.plane.owner_feedback import OwnerFeedback
 from claudlobby.request_queries import read_request
@@ -20,24 +17,14 @@ from claudlobby.request_receipts import RequestStore
 from tests.test_plane_owner_feedback import gateway, receiver  # noqa: F401
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401
 from tests.test_task_read_cli import active  # noqa: F401
-from tests.test_plane_owner_browser import ORIGIN, _post
-from tests.test_plane_two_fleets import _Sampler
+from tests.connected_session import ACTIONS, owner_service, post_action as post, raw_action, renew
 
 
 @pytest.fixture
 def feedback_http(gateway):
     adapter, reader, ctx, options, selection = gateway
-    async def verify(_scope):
-        return reader.principal
-    app = create_owner_browser_app(adapter.root, verify_principal=verify,
-        expected_origin=ORIGIN, sampler=_Sampler([]), package=adapter.package)
-    client = TestClient(app, base_url=ORIGIN)
-    client.cookies.set(COOKIE_NAME, reader.token, domain="plane.example.test", path="/")
+    app, client, _ = owner_service(adapter.root, adapter.package, reader)
     return app, client, adapter, reader, ctx, options, selection
-
-
-def post(client, action, payload, **kwargs):
-    return _post(client, 'actions/' + action, body=json.dumps(payload).encode(), **kwargs)
 
 
 def context(client):
@@ -81,12 +68,12 @@ def test_prepare_is_nonmutating_and_pins_canonical_queued_null(feedback_http):
     assert 'status' not in response.json() and 'body' not in response.json()
     assert counts(adapter) == before
     assert sorted(str(p) for p in (adapter.root/'state/requests').rglob('*.json')) == paths
-    assert app._action_workers == len(app._inflight) == 0
+    assert len(app.connected_actions._workers) == 0
 
 
 def test_context_grants_are_independent_and_message_v1_is_unchanged(feedback_http):
     _, client, adapter, _, ctx, options, _ = feedback_http
-    access, grant = adapter.access, options['expected_grant']
+    access, grant = adapter.access.access, options['expected_grant']
     feedback = context(client)
     assert feedback['version'] == 2 and feedback['actions'] == ['feedback']
     assert feedback['recipients'] == [{'id': ctx.bots['manager'].uid, 'label': 'manager', 'lead': True}]
@@ -204,11 +191,11 @@ def test_original_receipt_uses_retained_assignment_and_release(feedback_http, mo
     row = prepared(feedback_http)
     assert post(client, 'send', {**row, 'body':'Comment on selected work'}).json()['status'] == 'delivered'
     assigned = task_operations.assign(ctx, str(uuid4()), options['task_id'], bot_id='worker')
-    original = app.actions.feedback._context
+    original = app.connected_actions.actions.feedback._context
     def projected_current_runtime(*args):
         capability, grant = original(*args)
         return {**capability, 'source_revision':'1'*40}, grant
-    monkeypatch.setattr(app.actions.feedback, '_context', projected_current_runtime)
+    monkeypatch.setattr(app.connected_actions.actions.feedback, '_context', projected_current_runtime)
     # Current capability projection moves; original receipt fields never rebind.
     assert post(client, 'receipt', row).json() == {**row, 'status':'delivered'}
     for target in ({**row['target'], 'assignment_id':assigned.assignment_id},
@@ -250,12 +237,12 @@ def test_revocation_at_response_boundary_hides_metadata(feedback_http, monkeypat
     payload = ({'room':'example','kind':'feedback'} if action=='context' else
         {**{k:v for k,v in row.items() if k!='semantic_sha256'},'body':'Comment on selected work'} if action=='prepare' else
         {**row,'body':'Comment on selected work'} if action=='send' else row)
-    original = app.actions.admit_response
+    original = app.connected_actions.actions.admit_response
     def revoked(which, reader, result):
-        adapter.access.revoke_feedback(expected_owner=options['expected_grant'].owner,
+        adapter.access.access.revoke_feedback(expected_owner=options['expected_grant'].owner,
                                     fleet_uid=ctx.fleet_uid)
         return original(which, reader, result)
-    monkeypatch.setattr(app.actions, 'admit_response', revoked)
+    monkeypatch.setattr(app.connected_actions.actions, 'admit_response', revoked)
     response = post(client, action, payload)
     assert response.status_code == 403 and response.json() == {'state':'denied'}
     assert row['request_id'] not in response.text
@@ -281,14 +268,13 @@ def test_prepare_source_admission_and_task_read_share_transaction(feedback_http,
 
 @pytest.mark.parametrize('method',['GET','HEAD','PUT'])
 def test_prepare_method_refusal_preserves_allow(feedback_http, method):
-    response = feedback_http[1].request(method, '/api/owner/actions/prepare')
-    assert response.status_code == 405 and response.headers['Allow'] == 'POST'
+    response = feedback_http[1].request(method, ACTIONS + 'prepare')
+    assert response.status_code == 405 and response.headers['Allow'] == 'POST, OPTIONS'
 
 
 def test_prepare_and_message_context_share_worker_ceiling(feedback_http, monkeypatch):
     import asyncio
     import threading
-    from tests.test_plane_owner_browser import _raw_http
     app, _, _, reader, *_ = feedback_http
     release = threading.Event()
     entered = []
@@ -296,28 +282,26 @@ def test_prepare_and_message_context_share_worker_ceiling(feedback_http, monkeyp
         entered.append(1)
         assert release.wait(5)
         return {'version':2}
-    monkeypatch.setattr(app.actions, 'prepare', held)
-    monkeypatch.setattr(app.actions, 'context', held)
-    monkeypatch.setattr(app.actions, 'admit_response', lambda *args: None)
+    monkeypatch.setattr(app.connected_actions.actions, 'prepare', held)
+    monkeypatch.setattr(app.connected_actions.actions, 'context', held)
+    monkeypatch.setattr(app.connected_actions.actions, 'admit_response', lambda *args: None)
     async def request(action):
-        return await _raw_http(app, '/api/owner/actions/'+action,
-            headers=[(b'cookie', f'{COOKIE_NAME}={reader.token}'.encode())],
-            chunks=[{'type':'http.request','body':b'{}','more_body':False}])
+        return await raw_action(app, action, reader.token, b'{}')
     async def exercise():
         requests = [asyncio.create_task(request('prepare'))] + [asyncio.create_task(request('context')) for _ in range(7)]
         try:
             while len(entered) != 8: await asyncio.sleep(.01)
-            assert app._action_workers == 8
+            assert len(app.connected_actions._workers) == 8
             assert (await request('prepare'))[0]['status'] == 503
             requests[0].cancel()
             with pytest.raises(asyncio.CancelledError): await requests[0]
-            assert app._action_workers == 8
+            assert len(app.connected_actions._workers) == 8
             assert (await request('context'))[0]['status'] == 503
         finally:
             release.set()
             await asyncio.gather(*requests, return_exceptions=True)
-            while app._inflight: await asyncio.sleep(.01)
-        assert app._action_workers == 0
+            while app.connected_actions._workers: await asyncio.sleep(.01)
+        assert len(app.connected_actions._workers) == 0
         assert (await request('prepare'))[0]['status'] == 200
     asyncio.run(asyncio.wait_for(exercise(), 7))
 
@@ -345,8 +329,8 @@ def test_reallowed_feedback_generation_refuses_old_row_only(feedback_http, monke
     calls, _ = receiver(monkeypatch)
     row = prepared(feedback_http)
     grant = options['expected_grant']
-    adapter.access.revoke_feedback(expected_owner=grant.owner,fleet_uid=ctx.fleet_uid,expected_grant=grant)
-    adapter.access.allow_feedback(expected_owner=grant.owner,fleet_uid=ctx.fleet_uid,
+    adapter.access.access.revoke_feedback(expected_owner=grant.owner,fleet_uid=ctx.fleet_uid,expected_grant=grant)
+    adapter.access.access.allow_feedback(expected_owner=grant.owner,fleet_uid=ctx.fleet_uid,
                               actor_uid=ctx.caller.uid,actor_alias=ctx.caller.alias)
     assert post(client,'send',{**row,'body':'Comment on selected work'}).json() == {'state':'denied','effect':'not_started'}
     assert post(client,'receipt',row).json() == {'state':'denied'}
@@ -456,21 +440,21 @@ def test_assignment_change_cannot_record_or_notify(feedback_http, monkeypatch, b
     assert calls == repairs == []
 
 
-@pytest.mark.parametrize('problem', ['host', 'origin', 'intent', 'cookie', 'principal', 'session', 'source'])
+@pytest.mark.parametrize('problem', ['host', 'origin', 'intent', 'no_session', 'principal', 'session', 'source'])
 def test_feedback_obeys_existing_http_authority_gates(feedback_http, monkeypatch, problem):
     from claudlobby.plane.owner_access import PrincipalRef
-    app, client, adapter, reader, *_ = feedback_http
+    app, client, adapter, reader, _, options, _ = feedback_http
     row = prepared(feedback_http)
     calls, repairs = receiver(monkeypatch)
     kwargs = {}
     if problem == 'host': kwargs['headers'] = {'Host':'foreign.example.test'}
     elif problem == 'origin': kwargs['headers'] = {'Origin':'https://foreign.example.test'}
-    elif problem == 'intent': kwargs['drop'] = ['X-Claudlobby-Owner']
-    elif problem == 'cookie': client.cookies.clear()
-    elif problem == 'session': adapter.access.renew_session(reader.token, reader.principal)
+    elif problem == 'intent': del client.headers['X-Claudlobby-Owner']
+    elif problem == 'no_session': del client.headers['Authorization']
+    elif problem == 'session': renew(adapter.access.access, reader, options['expected_grant'].owner)
     elif problem == 'principal':
         async def foreign(_scope): return PrincipalRef('synthetic-verifier','other')
-        monkeypatch.setattr(app, 'verify_principal', foreign)
+        monkeypatch.setattr(app.connected_actions, 'verify_principal', foreign)
     else:
         with sqlite3.connect(db_file(adapter.root)) as conn:
             conn.execute("UPDATE work_items SET host_uid='foreign-host'")
@@ -483,32 +467,32 @@ def test_feedback_obeys_existing_http_authority_gates(feedback_http, monkeypatch
 @pytest.mark.parametrize('body', [b'{"kind":"feedback","kind":"feedback","room":"example"}',
     b'{"kind":"feedback","room":NaN}', b' ' * 32769])
 def test_feedback_strict_bounded_json(feedback_http, body):
-    assert _post(feedback_http[1], 'actions/context', body=body).status_code == 403
+    assert post(feedback_http[1], 'context', body).status_code == 403
 
 
 @pytest.mark.parametrize('change', ['session', 'source', 'manager', 'release', 'assignment'])
 def test_prepare_closing_boundary_hides_changed_selection(feedback_http, monkeypatch, change):
     app, client, adapter, reader, ctx, options, _ = feedback_http
     row = selection(feedback_http)
-    original = app.actions.admit_response
+    original = app.connected_actions.actions.admit_response
     def changed(action, current_reader, result):
-        if change == 'session': adapter.access.renew_session(reader.token, reader.principal)
+        if change == 'session': renew(adapter.access.access, reader, options['expected_grant'].owner)
         elif change == 'source':
             with sqlite3.connect(db_file(adapter.root)) as conn:
                 conn.execute("UPDATE work_items SET host_uid='foreign-host'")
         elif change == 'assignment':
             task_operations.assign(ctx, str(uuid4()), options['task_id'], bot_id='worker')
         else:
-            current = app.actions.feedback._context
+            current = app.connected_actions.actions.feedback._context
             def new_context(*args):
                 context, grant = current(*args)
                 if change == 'manager':
                     context['recipients'] = [{'id':ctx.bots['worker'].uid,'label':'worker','lead':True}]
                 else: context['release_id'] = 'r-'+'f'*64
                 return context, grant
-            monkeypatch.setattr(app.actions.feedback, '_context', new_context)
+            monkeypatch.setattr(app.connected_actions.actions.feedback, '_context', new_context)
         return original(action, current_reader, result)
-    monkeypatch.setattr(app.actions, 'admit_response', changed)
+    monkeypatch.setattr(app.connected_actions.actions, 'admit_response', changed)
     response = post(client, 'prepare', {**row, 'body':'Private comment'})
     assert response.status_code == 403 and response.json() == {'state':'denied'}
 
@@ -569,7 +553,7 @@ def test_receipt_requires_exact_linked_chat_and_participant_proof(feedback_http,
     (True,False,False), (True,False,True), (True,True,False), (True,True,True)])
 def test_capabilities_are_independently_granted(feedback_http, messages, nudges, feedback):
     _, client, adapter, _, ctx, options, _ = feedback_http
-    access, grant = adapter.access, options['expected_grant']
+    access, grant = adapter.access.access, options['expected_grant']
     fields = dict(expected_owner=grant.owner, fleet_uid=ctx.fleet_uid,
                   actor_uid=ctx.caller.uid, actor_alias=ctx.caller.alias)
     if messages: access.allow_messages(**fields)
@@ -580,7 +564,7 @@ def test_capabilities_are_independently_granted(feedback_http, messages, nudges,
         result = post(client, 'context', payload)
         assert result.status_code == (200 if allowed else 403)
         if allowed: assert result.json()['actions'] == [kind]
-    assert client.get('/api/tasks').status_code == 200
+    assert client.get('/api/owner/connected/read/tasks').status_code == 200
 
 
 def test_feedback_regrant_keeps_original_message_and_nudge_receipts(feedback_http, monkeypatch):
@@ -590,8 +574,8 @@ def test_feedback_regrant_keeps_original_message_and_nudge_receipts(feedback_htt
     grant = options['expected_grant']
     fields = dict(expected_owner=grant.owner, fleet_uid=ctx.fleet_uid,
                   actor_uid=ctx.caller.uid, actor_alias=ctx.caller.alias)
-    adapter.access.allow_messages(**fields)
-    adapter.access.allow_nudges(**fields)
+    adapter.access.access.allow_messages(**fields)
+    adapter.access.access.allow_nudges(**fields)
     message_context = post(client, 'context', {'room':'example'}).json()
     message = {'request_id':str(uuid4()),'kind':'message','scope':message_context['scope'],
         'target':{'recipient':ctx.bots['manager'].uid,'task_id':None}, 'submitted_at':'2026-10-10T01:00:00Z'}
@@ -605,8 +589,8 @@ def test_feedback_regrant_keeps_original_message_and_nudge_receipts(feedback_htt
         nudge_calls, _ = nudge_receiver(native)
         assert post(client, 'send', {**prepared_nudge,'body':'Unrelated nudge'}).json()['status'] == 'delivered'
     for reallow in (False, True):
-        if reallow: adapter.access.allow_feedback(**fields)
-        else: adapter.access.revoke_feedback(expected_owner=grant.owner, fleet_uid=ctx.fleet_uid)
+        if reallow: adapter.access.access.allow_feedback(**fields)
+        else: adapter.access.access.revoke_feedback(expected_owner=grant.owner, fleet_uid=ctx.fleet_uid)
         assert post(client, 'receipt', message).json() == {'version':1,**message,'status':'delivered'}
         assert post(client, 'receipt', prepared_nudge).json() == {**prepared_nudge,'status':'delivered'}
     assert len(message_calls) == len(nudge_calls) == 1

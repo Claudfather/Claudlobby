@@ -113,11 +113,11 @@ class Installer:
         path.write_text(text if text is not None else self.unit(label, owner or self.bot))
         return path
 
-    def run(self) -> subprocess.CompletedProcess:
+    def run(self, status: int = 0) -> subprocess.CompletedProcess:
         result = subprocess.run(["/bin/bash", str(self.script), str(self.bot)],
                                 env=self.env, cwd=self.root, capture_output=True,
                                 text=True, timeout=15)
-        assert result.returncode == 0, result.stdout + result.stderr
+        assert result.returncode == status, result.stdout + result.stderr
         assert not self.unexpected.exists(), self.unexpected.read_text() if self.unexpected.exists() else ""
         assert not list((self.root / "state" / "plane").iterdir())
         return result
@@ -199,6 +199,20 @@ def test_current_unit_is_not_a_cleanup_candidate(installer):
     assert "stale" not in first.stdout + second.stdout
     assert "disable" not in installer.calls()
     assert installer.calls().count("bootstrap" if installer.flavor == "plist" else "enable") == 2
+
+
+def test_a_missing_service_file_names_what_brings_it_back(installer):
+    """`config apply` does, and this script never writes it itself (tests/test_missing_service_file.py)."""
+    installer.run()
+    composed, calls = installer.bot / f"{installer.label}.{installer.flavor}", installer.calls()
+    content = composed.read_bytes()
+    composed.unlink()
+    copy = installer.installed / composed.name
+    assert installer.run(status=1).stderr == (
+        f"{installer.script.name}: expected {composed} not found\n"
+        "  'claudlobby config apply' puts the published files back, this one or a changed bot.conf, and names them "
+        "before it asks\n")
+    assert copy.read_bytes() == content and installer.calls() == calls
 
 
 def test_ownership_paths_with_spaces(tmp_path):

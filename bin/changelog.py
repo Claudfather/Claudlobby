@@ -9,8 +9,8 @@ check runs in CI (.github/workflows/changelog.yml) at the root of a checkout tha
 holds the PR's history, and reads the pull_request event at $GITHUB_EVENT_PATH and,
 with --body, the description as read live (a re-run replays the original event). It
 reads the PR's changes from where its head meets the live tip of its base branch,
-origin/<base ref>, as the PR's Files changed does. It passes a PR that adds an entry
-to changelog.d/<head branch, each / as ->.md, or whose description has a line
+origin/<base ref>, or the tip just before that branch merged the head. It passes
+a PR that adds an entry to changelog.d/<head branch, each / as ->.md, or whose description has a line
 "Changelog: none — <why>". It also lets a PR carry the fragments of PRs merged into
 it with GitHub's merge commit, each named after its own head branch, when that merge
 commit added it. It refuses a fragment under any other name, an entry heading not of the form
@@ -202,6 +202,22 @@ def base_tip(repo: Path, base: dict) -> str:
     return base["sha"]
 
 
+def comparison_base(repo: Path, tip: str, head: str) -> str:
+    """A queued check can fetch the base after the PR lands. In that case the
+    ordinary merge base is the head itself, so the diff loses the whole PR.
+    Recover the previous base tip only for a direct merge of this exact head
+    on the base branch. Its merge base with head still excludes stacked work."""
+    since = git(repo, "merge-base", tip, head).strip()
+    if since == head:
+        merges = git(repo, "log", "--first-parent", "--merges", "--ancestry-path",
+                     "--format=%P", f"{head}..{tip}")
+        for parents in merges.splitlines():
+            base, *others = parents.split()
+            if others == [head]:
+                return git(repo, "merge-base", base, head).strip()
+    return since
+
+
 def merged_fragments(repo: Path, since: str, head: str, paths: list[str]) -> set[str]:
     """Those of the paths that a PR merged into since..head brought as its own fragment: a
     commit there with the subject GitHub's merge button gives, `Merge pull request #N from
@@ -258,7 +274,7 @@ def check(repo: Path, event: dict, body: str | None = None) -> tuple[list[str], 
     given, is the description as read live, in place of the event's copy."""
     pr = event["pull_request"]
     branch, head = pr["head"]["ref"], pr["head"]["sha"]
-    since = git(repo, "merge-base", base_tip(repo, pr["base"]), head).strip()
+    since = comparison_base(repo, base_tip(repo, pr["base"]), head)
     fields = git(repo, "diff", "--name-status", "--no-renames", "-z", since, head).split("\0")
     status = dict(zip(fields[1::2], fields[0::2]))
     own = fragment_path(branch)

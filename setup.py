@@ -31,7 +31,9 @@ RUNTIME_COMPATIBILITY = runpy.run_path(
 ASSET_DIRS = ("library", "templates")
 SEEDS = ("fleet.yaml.seed", "fleet.yaml.example", "projects.yaml.seed", ".env.seed.example",
          "missions/fleet.md.seed", "examples/teams/revenue-web-app/fleet.yaml", "examples/teams/local-project/fleet.yaml",
-         "examples/teams/project-team/fleet.yaml")
+         "examples/teams/project-team/fleet.yaml", "examples/teams/product-engineering/fleet.yaml",
+         "examples/teams/data-platform/fleet.yaml", "examples/teams/platform-upkeep/fleet.yaml",
+         "examples/teams/online-store/fleet.yaml", "examples/teams/chief-of-staff/fleet.yaml")
 # Private runtime scripts are authored inside the package and install at the
 # same package-relative path.
 NATIVE_DIR = "claudlobby/_runtime_scripts"
@@ -148,11 +150,10 @@ class ResourceBuild(build_py):
         paths = set(super().get_source_files())
         paths.update(str(source.relative_to(ROOT)) for source, _ in _assets())
         paths.add("claudlobby/system.yaml")
-        paths.add("claudlobby/key_checks.yaml")
         paths.update(str(path.relative_to(ROOT)) for path in
                      (ROOT / "claudlobby/plane/migrations").glob("*.sql"))
         paths.update(str(path.relative_to(ROOT)) for path in
-                     (ROOT / "claudlobby/plane/ui").glob("*") if path.is_file())
+                     (ROOT / "claudlobby/plane/key_window").glob("*") if path.is_file())
         paths.update(str(path.relative_to(ROOT)) for path in
                      (ROOT / "claudlobby/contracts").glob("*") if path.is_file())
         paths.update(str(path.relative_to(ROOT)) for path in

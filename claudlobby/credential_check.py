@@ -3,12 +3,14 @@
 ``key_checks`` asks each provider whether each key a bot needs works;
 ``key_problems`` keeps the answers in the Plane and sends the messages they
 call for. This module is the admitted entry both run under: the hourly
-``creds-check`` job (``_creds-check-tick``) and ``host credentials check``.
+``creds-check`` job (``_creds-check-tick``), ``host credentials check`` and
+``connector keys test``, which can ask about one key alone.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 import os
 from pathlib import Path
 import stat
@@ -66,16 +68,30 @@ def _forget_old_state(root: Path, fleet: str) -> None:
         pass  # another fleet's file is still there, or nothing was
 
 
-def check_credentials(*, root: Path, fleet: str | None, check=None, record=None) -> CredentialCheckResult:
-    """Check every key the selected fleet's bots need, record the answers and
-    send what they call for. A provider, the Plane or a carrier that fails is
-    reported in the result and never raises here."""
+def _check_one(name: str, paths, fleet):
+    """``check_fleet`` for the value ``name`` alone: its own test, and that of each key whose check reads it. A
+    Telegram bot's own token is one of them, though no bot declares it."""
+    from .connector_changes import bots_using
+    from .key_checks import plan_fleet
+
+    plan = plan_fleet(paths, fleet)
+    if name not in {target.key for target in plan.targets}:  # then a bot has to use it, or it is refused
+        bots_using(plan, name, "tested", {target.key for target in plan.targets if target.service == "telegram"})
+    return plan.only(name, fleet.bots).run()
+
+
+def check_credentials(*, root: Path, fleet: str | None, name: str | None = None,
+                      check=None, record=None) -> CredentialCheckResult:
+    """Check every key the selected fleet's bots need, or what tests the one
+    called ``name``, record the answers and send what they call for. A
+    provider, the Plane or a carrier that fails is reported in the result and
+    never raises here. A name that no bot uses is refused."""
     from .credentials import DeclarationsUnreadable
     from .env_tiers import ResolverUnavailable
     from .key_checks import check_fleet
     from .key_problems import report
 
-    check = check or check_fleet
+    check = check or (check_fleet if name is None else partial(_check_one, name))
     record = record or report
     with mutation_admission(root, expected_release=os.environ.get("CLAUDLOBBY_RELEASE_ID")) as release:
         destination, origin = resolve_operation_scope(root=root, fleet=fleet)

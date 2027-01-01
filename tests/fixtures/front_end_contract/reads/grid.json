@@ -1,0 +1,71 @@
+{
+  "door": "GET /api/owner/connected/read/grid?fleet=NAME",
+  "about": "DON'T BUILD ON THIS. It carries the raw text of bots' terminals, which can hold anything, and is meant to go. Use presence for \"is it up\".",
+  "command_line": "None. The nearest is `claudlobby bot session BOT`.",
+  "guesses": {
+    "answer.data.panes[].status": "One look at the terminal, a few seconds old."
+  },
+  "cases": {
+    "no-team-yet": {
+      "about": "Don't build on this. A new computer: nothing has been set up or recorded yet.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/grid",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "source": "tmux capture-pane",
+          "pid": 4242,
+          "checked_at": "2027-01-15T08:00:00.123456+00:00"
+        },
+        "data": {
+          "panes": [],
+          "sampler_running": true
+        }
+      }
+    },
+    "a-team-at-work": {
+      "about": "Don't build on this. Two terminals and one that is down.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/grid?fleet=web-app",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "source": "tmux capture-pane",
+          "pid": 4242,
+          "checked_at": "2027-01-15T08:00:00.123456+00:00"
+        },
+        "data": {
+          "panes": [
+            {
+              "fleet": "web-app",
+              "bot": "lead",
+              "status": "up",
+              "lines": "> ",
+              "captured_ago_s": 1.0,
+              "focused": false
+            },
+            {
+              "fleet": "web-app",
+              "bot": "engineer",
+              "status": "up",
+              "lines": "Editing contact.html",
+              "captured_ago_s": 1.0,
+              "focused": false
+            },
+            {
+              "fleet": "web-app",
+              "bot": "reviewer",
+              "status": "down",
+              "lines": "",
+              "captured_ago_s": 1.0,
+              "focused": false
+            }
+          ],
+          "sampler_running": true
+        }
+      }
+    }
+  }
+}

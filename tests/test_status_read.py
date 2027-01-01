@@ -132,7 +132,7 @@ def test_uptime_joins_only_the_current_fleet_monitors(active, monkeypatch, manag
 
     monkeypatch.setattr(uptime, "datetime", Clock)
     monkeypatch.setattr(git_update, "_point", lambda: dict(at=150, monotonic=60))
-    readers = SimpleNamespace(keepalive_entries=lambda *_: [], PlaneUnreachable=ValueError)
+    readers = SimpleNamespace(keepalive_entries=lambda *_: [], keepalive_restarts=lambda *_: {}, PlaneUnreachable=ValueError)
     plane = SimpleNamespace(pr=readers, conn=None, fleet="example", close=lambda: None)
     monkeypatch.setattr(brief, "plane_session", lambda *_: (plane, None))
     args = SimpleNamespace(root=root, fleet="example", seed=False, public_command="fleet.uptime",
@@ -172,7 +172,7 @@ def test_uptime_joins_only_the_current_fleet_monitors(active, monkeypatch, manag
 
 
 @pytest.mark.parametrize("manager", ["Linux", "Darwin"])
-@pytest.mark.parametrize("evidence", ["complete", "unknown", "wrong_placement"])
+@pytest.mark.parametrize("evidence", ["complete", "unknown", "wrong_placement", "unloaded"])
 def test_git_native_status_uses_exact_inventory_placement_and_preserves_unknown(tmp_path, monkeypatch, manager, evidence):
     from dataclasses import replace
     import os
@@ -191,7 +191,9 @@ def test_git_native_status_uses_exact_inventory_placement_and_preserves_unknown(
     monkeypatch.setattr(config_units, "current_git_declarations", lambda *args: (declaration,))
     unit = SimpleNamespace(declaration=declaration, installed=(SimpleNamespace(path=str(directory / source.name)),),
                            target=domain + "/bot" if domain else source.name,
-                           properties=(("ActiveState", "active"),))
+                           properties=(("LoadState", "loaded"), ("ActiveState", "active")))
+    if evidence == "unloaded":  # only launchd's reading has the word, and always beside inactive
+        unit.properties = (("LoadState", "unloaded"), ("ActiveState", "inactive"))
     if evidence == "wrong_placement":
         if manager == "Darwin":
             unit.target = f"gui/{os.getuid()}/bot"
@@ -205,7 +207,8 @@ def test_git_native_status_uses_exact_inventory_placement_and_preserves_unknown(
         return SimpleNamespace(require_complete=lambda: inventory)
     monkeypatch.setattr(supervision_inventory, "collect_enrollment", collect)
     observed = status._current_service_observations(SimpleNamespace(name="test"), paths, ["worker"])
-    assert observed["worker"] == ((True, "active", True) if evidence == "complete" else (False, status._SVC_UNDETERMINED, None))
+    assert observed["worker"] == {"complete": (True, "active", True), "unloaded": (False, "unloaded", True)}.get(
+        evidence, (False, status._SVC_UNDETERMINED, None))
 
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401 — private selected root
 from tests.test_releases import installed  # noqa: F401 — cold dependency
@@ -243,7 +246,8 @@ def test_git_status_and_doctor_use_committed_fleet_not_authored_or_historical_se
                         checked.append(set(fleet.bots)) or doctor.DoctorReport())
     monkeypatch.setattr("claudlobby.commands._helpers._load_env", lambda *args: None)
     diagnosed = host_doctor.dispatch(SimpleNamespace(root=root, fleet=None, seed=False,
-                                      markdown=False, switches=False, delivery=False))
+                                      markdown=False, switches=False, delivery=False,
+                                      live=False))
     assert checked == [{"manager", "worker"}]
     assert diagnosed.release_id is None and diagnosed.data["config_fingerprint"] == snapshot["fingerprint"]
     assert diagnosed.data["running_source_revision"] is None
@@ -256,10 +260,20 @@ def test_git_status_and_doctor_use_committed_fleet_not_authored_or_historical_se
     assert provenance["running_release"] == "unknown"
 
 
+def _doctor_stubs(root):
+    """An installed team of one bot, as far as the service check reads it."""
+    (root / "bot").mkdir()
+    (root / "bot" / "bot.conf").write_text("")
+    (root / "fleet.yaml").write_text("fleet:\n  name: example\n  manager: worker\n  service_prefix: com.test\n"
+                                     "  bots:\n    worker:\n      expertise: [eng]\n")
+    paths = SimpleNamespace(package=SimpleNamespace(installation=object()), root=root,
+                            bot_runtime=lambda bot: root / "bot", fleet_yaml=root / "fleet.yaml")
+    return paths, SimpleNamespace(name="example", service_prefix="com.test", bots={"worker": object()})
+
+
 def test_git_doctor_unknown_native_evidence_never_passes_services(tmp_path, monkeypatch):
     from claudlobby import doctor, status
-    paths = SimpleNamespace(package=SimpleNamespace(installation=object()))
-    fleet = SimpleNamespace(bots={"worker": object()})
+    paths, fleet = _doctor_stubs(tmp_path)
     monkeypatch.setattr(status, "_current_service_observations", lambda *args:
                         {"worker": (False, status._SVC_UNDETERMINED, None)})
     monkeypatch.setattr(status, "_check_tmux_sessions", lambda *args: {"worker"})
@@ -299,25 +313,67 @@ def test_git_status_stop_record_requires_observed_deenrollment_and_no_live_sessi
         assert (row.stopped_since, row.stopped_by, row.stop_reason) == (None, None, None)
 
 
-@pytest.mark.parametrize("manager, state, live, healthy", [
-    ("Linux", "active", True, True), ("Linux", "inactive", True, False),
-    ("Darwin", "active", True, True), ("Darwin", "inactive", True, True),
-    ("Darwin", "inactive", False, False),
+@pytest.mark.parametrize("manager, state, enrolled, live, runs", [
+    ("Linux", "active", True, True, True), ("Linux", "inactive", True, True, False),
+    ("Darwin", "active", True, True, True), ("Darwin", "inactive", True, True, True),
+    ("Darwin", "inactive", True, False, False), ("Darwin", "inactive", False, True, False),
+    ("Darwin", "activating", True, True, False), ("Darwin", "unloaded", True, True, False),
 ])
-def test_git_doctor_accepts_only_live_darwin_exited_launcher(monkeypatch, manager, state, live, healthy):
+def test_git_doctor_accepts_only_live_darwin_exited_launcher(tmp_path, monkeypatch, manager, state, enrolled,
+                                                             live, runs):
     import platform
     from claudlobby import doctor, status
-    paths = SimpleNamespace(package=SimpleNamespace(installation=object()))
-    fleet = SimpleNamespace(bots={"worker": object()})
+    paths, fleet = _doctor_stubs(tmp_path)
     monkeypatch.setattr(platform, "system", lambda: manager)
-    monkeypatch.setattr(status, "_current_service_observations", lambda *args:
-                        {"worker": (state == "active", state, True)})
+    observed = (state == "active", state, enrolled)
+    monkeypatch.setattr(status, "_current_service_observations", lambda *args: {"worker": observed})
     monkeypatch.setattr(status, "_check_tmux_sessions", lambda *args: {"worker"} if live else set())
+    assert status.service_running(observed, live) is runs  # the rule of both, which status shows as it is
     report = doctor.DoctorReport()
     doctor.check_services(fleet, paths, report)
-    assert bool(report.passed) is healthy
-    assert report.has_failures is not healthy
-    assert not report.warnings
+    assert bool(report.passed) is runs
+    assert report.has_failures is (enrolled and not runs)
+    assert bool(report.warnings) is not enrolled
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_git_status_shows_a_mac_service_whose_launcher_has_ended_as_its_session_is(active, monkeypatch, live):
+    import json
+    import platform
+    from claudlobby import active_config, brief, status
+    from tests.test_task_read_cli import _use_git_current
+    root, package, _ = _use_git_current(active, monkeypatch)
+    context = active_config.load_active_context(root, "example", package=package)
+    monkeypatch.setattr(platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(status, "_current_service_observations", lambda *args: {"worker": (False, "inactive", True)})
+    monkeypatch.setattr(status, "_check_tmux_sessions", lambda *args: {"worker"} if live else set())
+    monkeypatch.setattr(status, "_live_context", lambda *args: None)
+    monkeypatch.setattr(brief, "plane_session", lambda *args: (None, "not observed in this test"))
+    rows = status.collect_fleet_status(context.fleet, context.paths, only="worker")
+    data = json.loads(status.format_json(rows, "example"))["bots"][0]
+    assert (data["service_active"], data["service_sub"], data["service_undetermined"]) == (live, "inactive", False)
+    assert f"{int(live)}/1 up" in status.format_table(rows, "example")
+    shown = "up (its launcher has ended, the session goes on)" if live else "down (inactive)"
+    assert f"  Service:    {shown}\n" in status.format_bot_detail(rows[0])
+
+
+def test_a_mac_service_whose_launcher_has_ended_is_unknown_when_its_session_did_not_answer(active, monkeypatch):
+    """Whether such a service runs is its session's to say, and nobody got an answer from that."""
+    import platform
+    from claudlobby import active_config, brief, status
+    from tests.test_task_read_cli import _use_git_current
+    root, package, _ = _use_git_current(active, monkeypatch)
+    context = active_config.load_active_context(root, "example", package=package)
+    monkeypatch.setattr(platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(status, "_current_service_observations", lambda *args: {"worker": (False, "inactive", True)})
+    monkeypatch.setattr(status, "_check_tmux_sessions",
+                        lambda fleet, paths, bots, unanswered, pids: unanswered.add("worker") or set())
+    monkeypatch.setattr(status, "_live_context", lambda *args: None)
+    monkeypatch.setattr(brief, "plane_session", lambda *args: (None, "not observed in this test"))
+    rows = status.collect_fleet_status(context.fleet, context.paths, only="worker")
+    assert (rows[0].service_active, rows[0].service_undetermined) == (False, True)
+    assert "0/1 up, 1 undetermined" in status.format_table(rows, "example")
+    assert "down" not in status.format_bot_detail(rows[0])
 
 
 def test_git_status_refuses_current_config_change_during_native_read(active, monkeypatch):

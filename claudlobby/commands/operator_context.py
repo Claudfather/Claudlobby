@@ -9,36 +9,27 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import subprocess
 
 from ..command_result import CommandFailure
 
 
-#: Re-reads, after the first, of a read refused only because loaded jobs could not be observed.
-UNOBSERVABLE_REREADS = 3
-#: Seconds, counted from the first such refusal, within which each of those re-reads
-#: starts; the waits before them add up to no more.
-UNOBSERVABLE_REREAD_S = 5.0
-#: The first wait before such a re-read; each wait after it is twice the one before,
-#: and every wait is cut to the time left.
-_UNOBSERVABLE_FIRST_WAIT_S = 1.0
-
-
-def require_operator_context(root: str | Path | None = None, *, settle_s: float | None = None) -> None:
+def require_operator_context(root: str | Path | None = None, *, settle_s: float | None = None,
+                             puts_back: bool = False) -> None:
     """The operator gate: refuse a caller inside generated bot context or a managed unit.
 
     A read refused while the installed/loaded catalog changed under its inventory
     (``CatalogChanged``: services and timers a Launch or a services restart just started
     are still loading, perhaps with per-unit issues that are the same movement) proves
     nothing either way, so it is read again, whole, after a growing wait; the last
-    refusal, which names the units that appeared or went, then stands (``read_settled``).
+    refusal, which names the units that appeared or went, then stands (``read_settled``),
+    with a hint to run the command again. On a Mac any job that comes or goes counts,
+    and a new process or exit status of a declared one.
 
     A whole read refused only because loaded jobs could not be observed
     (``UnobservableLoadedJobs``, which a Mac can raise while Spotlight indexes) is also
-    read again, each time as a whole new ``read_settled``: at most
-    ``UNOBSERVABLE_REREADS`` times, after waits of 1 s that double, each cut to what is
-    left of ``UNOBSERVABLE_REREAD_S`` seconds counted from the first such refusal. A
-    refusal after the last re-read, or once that time is spent, stands; it keeps its
-    message and data, and its hint names the jobs and the number of reads.
+    read again, a few times within a few seconds (``read_observed``). A refusal that stands
+    keeps its message and data, and its hint names the jobs and the number of reads.
 
     Both kinds of re-read share one budget, ``settle_s`` seconds from the gate's start
     (``None``: ``supervision_inventory.SETTLE_S``, 120 s): no re-read starts once it is
@@ -49,6 +40,10 @@ def require_operator_context(root: str | Path | None = None, *, settle_s: float 
     ancestry, an unverifiable unit, any other inventory refusal (alone or beside an
     unobservable job) in a read whose catalog held still. Nothing is skipped or trusted
     from an earlier read.
+
+    ``puts_back`` is for `config apply`, which writes a missing published service file again.
+    Such a file then refuses nothing here, as long as the service manager's copy is the
+    published one, or the unit has none there and is not loaded.
     """
     from .. import supervision_inventory as inventory
 
@@ -57,43 +52,45 @@ def require_operator_context(root: str | Path | None = None, *, settle_s: float 
     def read():
         nonlocal reads
         reads += 1
-        return _read_operator_context(root)
-
-    deadline = inventory.clock() + (inventory.SETTLE_S if settle_s is None else settle_s)
-    window = None
-    wait = _UNOBSERVABLE_FIRST_WAIT_S
-    rereads = 0
-    while True:
         try:
-            inventory.read_settled(read, settle_s=max(0.0, deadline - inventory.clock()))
-            return
-        except CommandFailure as failure:
-            unobservable = failure.__cause__
-            if not isinstance(unobservable, inventory.UnobservableLoadedJobs):
-                raise
-            now = inventory.clock()
-            if window is None:
-                window = now + UNOBSERVABLE_REREAD_S
-            left = min(window, deadline) - now
-            if rereads >= UNOBSERVABLE_REREADS or left <= 0:
-                raise CommandFailure(
-                    "unavailable", failure.error.message, data=failure.data,
-                    hint=f"{reads} reads found only loaded jobs whose ownership could not be observed "
-                         f"({unobservable}); on a Mac this can last while Spotlight indexes: retry",
-                ) from unobservable
-        inventory.sleep(min(wait, left))
-        wait *= 2
-        rereads += 1
+            return _read_operator_context(root, puts_back=puts_back)
+        except subprocess.TimeoutExpired as exc:
+            raise CommandFailure(
+                "unavailable", "operator ancestry could not be verified: this computer's service manager "
+                               f"gave no answer within {exc.timeout:g} seconds",
+                hint="the computer may be very busy: run the command again") from exc
+
+    try:
+        inventory.read_observed(read, settle_s=inventory.SETTLE_S if settle_s is None else settle_s)
+    except CommandFailure as failure:
+        unobservable = inventory.unobservable_jobs(failure)
+        if unobservable is not None:
+            raise CommandFailure(
+                "unavailable", failure.error.message, data=failure.data,
+                hint=f"{reads} reads found only loaded jobs whose ownership could not be observed "
+                     f"({unobservable}); on a Mac this can last while Spotlight indexes: retry",
+            ) from unobservable
+        if inventory._moved(failure):
+            raise CommandFailure(
+                failure.error.code, failure.error.message, data=failure.data,
+                hint=f"services or apps kept starting or stopping during the check ({reads} "
+                     f"{'read' if reads == 1 else 'reads'}): run the command again") from failure.__cause__
+        raise
 
 
-def _read_operator_context(root, *, adapter=None):
-    """One whole read of the gate."""
+def _read_operator_context(root, *, adapter=None, puts_back=False):
+    """One whole read of the gate, with an adapter of its own unless the caller brings one.
+
+    Its own adapter reads a Mac's launchd jobs in groups, as the update forecast does
+    (``batch_launchd``): the same questions and parsers, a few processes, and one fresh job
+    list for the ancestry questions. Linux already answers in a few processes and keeps that way.
+    """
     if any(name in os.environ for name in ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE")):
         raise CommandFailure("conflict", "operation requires an operator shell outside generated bot context")
     if root is None:
         return  # Cold setup has no selected unit ancestry to inspect.
 
-    from ..config_units import current_git_declarations
+    from ..config_units import UnitDriftError, current_git_declarations
     from ..context import resolve_paths
     from ..supervision_inventory import Adapter, _catalog, collect_enrollment, is_unit_template
 
@@ -107,15 +104,19 @@ def _read_operator_context(root, *, adapter=None):
             return  # Cold authoring has no current consumers; execution still requires Git.
         from ..active_config import read_current_config
         snapshot = read_current_config(root_path, installation=installation, revision=package.source_revision)
-        if adapter is None:
+        own = adapter is None
+        if own:
             adapter = Adapter(package)
         catalog = adapter.read("svc_inventory_catalog")
         manager, _, _, _, _ = _catalog(catalog)
         one_pass = getattr(adapter, "one_pass", None)
         if one_pass is not None:
+            if own:
+                adapter.batch_launchd = manager == "Darwin"
             adapter = one_pass(catalog)  # the same reads, in a few processes
-        declarations = current_git_declarations(snapshot, manager)
-        inventory = collect_enrollment(root_path, declarations, adapter=adapter).require_complete()
+        absent = {} if puts_back else None
+        declarations = current_git_declarations(snapshot, manager, absent)
+        inventory = collect_enrollment(root_path, declarations, adapter=adapter, absent=absent).require_complete()
         # a template runs nothing, so it can host no caller
         units = [unit for unit in inventory.units if unit.installed and not is_unit_template(unit.target)]
         for status in _external_statuses(adapter, units, str(os.getpid())):
@@ -139,8 +140,9 @@ def _read_operator_context(root, *, adapter=None):
         # The displayed cause can lose whole issues at its length limit.
         if isinstance(exc, UnobservableLoadedJobs):
             data["loaded_ownership_unobservable"] = True
-        raise CommandFailure("unavailable", f"operator ancestry could not be verified: {cause}",
-                             data=data) from exc
+        if isinstance(exc, UnitDriftError):  # the files are all there is to say
+            raise CommandFailure("unavailable", cause, data=data, hint=exc.way_out) from exc
+        raise CommandFailure("unavailable", f"operator ancestry could not be verified: {cause}", data=data) from exc
 
 
 def _external_statuses(adapter, units, caller):

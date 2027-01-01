@@ -1,0 +1,3 @@
+### Changed — the mission doc keeps only durable statements
+
+`PROJECT_MISSION.md` now states the north star, what Claudlobby is, its principles, its approval gates, what success looks like and its boundaries in general terms. It links only to lasting records in this repository: the architecture overview, the website boundary and two decision records. Issue numbers, ratification dates, fork labels, current-status claims and the sprint-focus list are gone; that history stays in the decision records, the plans and the changelog. With no sprint-focus list, `claudlobby checkin selection focus-refs PROJECT_MISSION.md` reports no references. The roadmap became "What success looks like", and the link to the mission in `CLAUDE.md` says so.

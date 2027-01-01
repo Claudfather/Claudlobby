@@ -157,9 +157,8 @@ class _ChangedIssue(str):
 #: The longest ``read_settled`` reads again, and its waits between reads: 1, 2, 4, 8, then 15 s each.
 SETTLE_S = 120
 _SETTLE_FIRST_S, _SETTLE_MOST_S = 1.0, 15.0
-#: The one clock and sleep that time every settled re-read: ``read_settled`` and the operator gate
-#: (``require_operator_context``) look them up here at each call, so a test's fake clock
-#: (``tests/settle_clock.py``) patches this pair and moves both.
+#: The one clock and sleep that time every re-read: ``read_settled`` and ``read_observed`` look them up here
+#: at each call, so a test's fake clock (``tests/settle_clock.py``) patches this pair and moves both.
 clock, sleep = time.monotonic, time.sleep
 
 
@@ -202,6 +201,55 @@ def read_settled(read, *, settle_s: float = SETTLE_S, pace_from_start: bool = Fa
             else:
                 sleep(min(wait, left))
         wait = min(wait * 2, _SETTLE_MOST_S)
+
+
+#: Re-reads, after the first, of a read refused only because loaded jobs could not be observed.
+UNOBSERVABLE_REREADS = 3
+#: Seconds, counted from the first such refusal, within which each of those re-reads
+#: starts; the waits before them add up to no more.
+UNOBSERVABLE_REREAD_S = 5.0
+#: The first wait before such a re-read; each wait after it is twice the one before,
+#: and every wait is cut to the time left.
+_UNOBSERVABLE_FIRST_WAIT_S = 1.0
+
+
+def read_observed(read, *, settle_s: float = SETTLE_S):
+    """``read_settled(read)``, also read again while it refuses only because loaded jobs could not be observed.
+
+    A Mac raises that (``UnobservableLoadedJobs``) while Spotlight indexes: its short-lived helpers are listed,
+    and gone or not to be asked a moment later. Each re-read is a whole new ``read_settled``: at most
+    ``UNOBSERVABLE_REREADS`` of them, after waits of 1 s that double, each cut to what is left of
+    ``UNOBSERVABLE_REREAD_S`` seconds counted from the first such refusal. Both kinds of re-read share
+    ``settle_s`` seconds from the start: none starts once it is spent, so the answer comes within ``settle_s``
+    plus one whole read. The last refusal then stands. Only a later complete read passes: no job is taken for
+    ours or for harmless by its name.
+    """
+    from .command_result import CommandFailure
+
+    deadline = clock() + settle_s
+    window = None
+    wait = _UNOBSERVABLE_FIRST_WAIT_S
+    rereads = 0
+    while True:
+        try:
+            return read_settled(read, settle_s=max(0.0, deadline - clock()))
+        except (CommandFailure, InventoryError) as failure:
+            if unobservable_jobs(failure) is None:
+                raise
+            now = clock()
+            if window is None:
+                window = now + UNOBSERVABLE_REREAD_S
+            left = min(window, deadline) - now
+            if rereads >= UNOBSERVABLE_REREADS or left <= 0:
+                raise
+        sleep(min(wait, left))
+        wait *= 2
+        rereads += 1
+
+
+def unobservable_jobs(failure):
+    """The ``UnobservableLoadedJobs`` that ``failure`` is, or was raised from; None for any other refusal."""
+    return next((each for each in (failure, failure.__cause__) if isinstance(each, UnobservableLoadedJobs)), None)
 
 
 def _moved(failure):
@@ -251,15 +299,18 @@ class Adapter:
         "svc_inventory_failed", "svc_inventory_launchd_batch",
         "svc_activation_snapshot", "svc_activation_assert_external", "svc_activation_assert_external_each",
         "svc_activation_pause", "svc_activation_resume", "svc_activation_reload",
-        "svc_activation_clear_runtime_mask",
+        "svc_activation_look_each", "svc_activation_pause_each", "svc_activation_resume_each",
+        "svc_activation_clear_runtime_mask", "svc_activation_retire",
         "svc_activation_start", "svc_activation_quiet", "svc_activation_cgroup_members",
         "svc_activation_bot_fence",
         "svc_activation_bot_ready", "svc_activation_handoff", "svc_bot_native_session",
         "svc_activation_stop_private_server",
-        "svc_bot_enroll_exact", "svc_bot_disenroll_exact", "svc_bot_session_observe",
-        "svc_bot_control_exact",
+        "svc_bot_enroll_exact", "svc_bot_disenroll_exact", "svc_bot_session_observe", "svc_bot_first_use",
+        "svc_bot_control_exact", "svc_stop_look",
         "svc_host_job_run_exact", "svc_job_witness", "svc_job_stop_exact", "svc_job_reload",
         "svc_update_job_enroll_exact", "svc_update_job_run_exact", "svc_update_job_exec",
+        "svc_restart_notice_enable_exact", "svc_restart_notice_remove_exact",
+        "svc_bot_start_loop", "svc_bot_fresh_handoff",
     })
 
     def __init__(self, package: PackageResources | None = None, *, runner=None,
@@ -316,6 +367,13 @@ class Adapter:
 
     def plain_session(self, bot_dir: Path, label: str, tmpdir: str) -> str | None:
         """Observe an exact unbridged session. Missing sockets need the full observer."""
+        process = self.session_process(bot_dir, label, tmpdir)
+        # Stale sockets and failed or ambiguous reads need independent quiet proof.
+        return None if process is None else "ready" if process else "unknown"
+
+    def session_process(self, bot_dir: Path, label: str, tmpdir: str) -> int | None:
+        """The process in the only pane of the bot's exact session: 0 when tmux names no one live pane, and
+        None when there is no socket of this user's, or no tmux, to ask."""
         if not bot_dir.is_absolute() or not Path(tmpdir).is_absolute() or not re.fullmatch(r"[a-zA-Z0-9_.-]+", label):
             raise InventoryError("invalid private session binding")
         socket = private_socket_path(tmpdir, label)
@@ -342,10 +400,8 @@ class Adapter:
             result = self._invoke(argv, 30, tmux_tmpdir=tmpdir)
         except FileNotFoundError:
             return None
-        # Stale sockets and failed or ambiguous reads need independent quiet proof.
-        if result.returncode or not re.fullmatch(r"0:[1-9][0-9]*\n?", result.stdout):
-            return "unknown"
-        return "ready"
+        found = re.fullmatch(r"0:([1-9][0-9]*)\n?", result.stdout)
+        return int(found[1]) if found and not result.returncode else 0
 
     def _invoke(self, argv, timeout, *, tmux_tmpdir=None):
         # Inherited shell functions must not replace uname or the manager.
@@ -391,8 +447,10 @@ class OnePassAdapter:
       Each block whose ``Id`` is its unit answers that unit's next property read, once;
       any other unit, or a batch that fails or does not answer one block per unit, is
       read alone, as before.
-    - On the forecast path, ``prefetch_launchd`` supplies each macOS print
-      status and both streams once, under the same deadline as individual reads.
+    - With ``batch_launchd`` (on a Mac: the operator gate, an update's own read and its forecast),
+      ``prefetch_launchd`` supplies each macOS print status and both streams once, under the
+      same deadline as individual reads, and ``_launchd_callers`` asks the ancestry questions
+      over one fresh job list. Movement of any job then refuses the read (``CatalogChanged``).
     - ``svc_bot_unit_owned_by`` runs the selected release's own ``bot-unit-owner.py`` in
       this process: the same reader the shell function runs in a child, on the same
       paths, with the same 0/1/2/3 statuses.
@@ -473,7 +531,8 @@ class OnePassAdapter:
                     raise InventoryError("invalid launchd owner PID")
                 live.append(pid)
         if jobs.keys() != self._opening_jobs.keys():
-            raise CatalogChanged("loaded launchd jobs changed before caller check")
+            raise CatalogChanged("loaded launchd jobs changed before caller check: "
+                                 + _launchd_change(self._opening_jobs, jobs))
         # As in _svc_activation_external_check, a missing label still needs
         # positive proof that another loaded job owns the caller chain.
         pids = " ".join(live)
@@ -484,7 +543,7 @@ class OnePassAdapter:
                     or not str(file).startswith("/") or str(file).rsplit("/", 1)[1] != label + ".plist"):
                 raise InventoryError("unproved launchd caller binding")
             if jobs.get(label) != self._opening_jobs.get(label):
-                raise CatalogChanged("declared launchd caller PID or status changed")
+                raise CatalogChanged(f"declared launchd caller PID or status changed: {label}")
             pid = jobs[label][0] if label in jobs else "-"
             args.extend(("launchd", pid + ": " + pids))
         result = self._adapter._invoke(args, timeout)
@@ -631,6 +690,30 @@ def read_bounded_regular(path: Path, max_bytes: int) -> tuple[os.stat_result, by
 
 
 @dataclass(frozen=True)
+class AbsentSource:
+    """A published unit file that is gone from its place: the hash and mode that its publication
+    recorded and, where a render writes it again, the bytes that it gets."""
+    sha256: str
+    mode: int
+    content: bytes | None = None
+
+    def stand_in(self, source: Path, installed) -> FileSnapshot | None:
+        """What answers for the file while it is gone: the service manager's own copy, which has to be the
+        published one. A unit without a copy there is answered for by the render. None when that has none."""
+        if os.path.lexists(source):
+            raise InventoryError("its published file was missing and is there again: run the command again")
+        copies = [saved for saved in installed if saved.link != "/dev/null"]  # a mask is no copy
+        content = next((saved.content for saved in copies if saved.sha256 == self.sha256), None) if copies else self.content
+        if copies and content is None:
+            raise InventoryError(f"its published file is missing, and the copy at {copies[0].path} is another version: "
+                                 f"bring {source} back from a backup")
+        if content is None:
+            return None
+        return FileSnapshot(str(source), str(source.resolve()), self.mode, None, content,
+                            hashlib.sha256(content).hexdigest())
+
+
+@dataclass(frozen=True)
 class EnrolledUnit:
     declaration: UnitDeclaration
     target: str
@@ -702,7 +785,7 @@ class EnrollmentInventory:
         return tuple(unit for unit in self.units if unit.target not in targets and unit.installed)
 
     def check_files(self, *, only_names: frozenset[str] | None = None,
-                    max_unit_bytes: int | None = None) -> None:
+                    max_unit_bytes: int | None = None, absent=()) -> None:
         """Recheck immediately before parking; file bytes alone are not liveness."""
         _, _, directories, _, _ = _catalog(self.catalog)
         present = {str(path) for directory in directories for path in _directory_files(directory)
@@ -714,7 +797,10 @@ class EnrollmentInventory:
                 raise InventoryError(f"enrollment file changed: {saved.path}")
         for unit in self.units:
             for saved in (unit.generated, *unit.installed):
-                if FileSnapshot.read(Path(saved.path), max_bytes=max_unit_bytes) != saved:
+                if saved.path in absent:
+                    if os.path.lexists(saved.path):
+                        raise InventoryError(f"enrollment file changed: {saved.path}")
+                elif FileSnapshot.read(Path(saved.path), max_bytes=max_unit_bytes) != saved:
                     raise InventoryError(f"enrollment file changed: {saved.path}")
 
 
@@ -796,12 +882,15 @@ def _catalog(text, *, launchd_jobs=None, declared=None):
     """Optionally retain PID and exit status alongside the public activity view."""
     manager, domain, directories, names, loaded = "", "", [], set(), {}
     launchd_rows = False
-    for line in text.splitlines():
+    for line, ended in zip(text.splitlines(), text.splitlines(keepends=True)):
         fields = line.split("\t")
         if not launchd_rows and _launchd_header(line):
             launchd_rows = True
             continue
         if launchd_rows:
+            # As in supervisor.sh, only a newline ends a row and only a space or tab ends a field.
+            if re.search(r"[^\S \t\n]", ended):
+                raise InventoryError("unknown launchctl list row")
             row = _launchd_row(line)
             key, value = "loaded", row[2] + ".plist"
             if launchd_jobs is not None and (declared is None or value in declared):
@@ -847,6 +936,24 @@ def _consumer_rows(text):
     return [row for row in rows if row[0] not in _LISTED or _linux_consumer(row[-1])]
 
 
+def _some_names(names, pattern):
+    """``names`` for a refusal: sorted, at most ``_CHANGE_NAMES`` of them, and the rest counted."""
+    shown = [name for name in sorted(names) if pattern.fullmatch(name)][:_CHANGE_NAMES]
+    more = len(names) - len(shown)
+    return ", ".join(shown + ([f"{more} more"] if more else []))
+
+
+def _launchd_change(old, new):
+    """Which jobs differ between two launchctl lists, each a dict by label: those that appeared and
+    went, or else those whose process or exit status changed."""
+    moved = [(word, names) for word, names in (("appeared", new.keys() - old.keys()),
+                                               ("went", old.keys() - new.keys())) if names]
+    if not moved:
+        moved = [("changed", {name for name in new if new[name] != old[name]})]
+    return "; ".join(f"{word} " + _some_names({name.removesuffix(".plist") for name in names}, _NAME)
+                     for word, names in moved)
+
+
 def _catalog_change(old, new):
     """What differs between two reads of a Linux catalog (``_consumer_rows``), for a refusal: the
     unit names that appeared and went, by kind, at most ``_CHANGE_NAMES`` each and the rest counted,
@@ -854,11 +961,9 @@ def _catalog_change(old, new):
     parts = []
     for word, rows in (("appeared", set(new) - set(old)), ("went", set(old) - set(new))):
         for kind in _LISTED:
-            names = sorted(row[-1] for row in rows if row[0] == kind)
-            shown = [name for name in names if _SYSTEMD_NAME.fullmatch(name)][:_CHANGE_NAMES]
+            names = [row[-1] for row in rows if row[0] == kind]
             if names:
-                more = len(names) - len(shown)
-                parts.append(f"{word} {kind} " + ", ".join(shown + ([f"{more} more"] if more else [])))
+                parts.append(f"{word} {kind} " + _some_names(names, _SYSTEMD_NAME))
     if [row for row in old if row[0] not in _LISTED] != [row for row in new if row[0] not in _LISTED]:
         parts.append("search paths changed")
     return "; ".join(parts) or "the same units, listed in another order"
@@ -905,6 +1010,7 @@ def _properties(text, *, foreign=False, parked=False):
     required = set(_SHOWN_PROPERTIES)
     service_fields = set(_SHOWN_SERVICE_PROPERTIES)
     allowed = required | service_fields
+    remedy = ""
     if result.get("Id", "").endswith(".service"):
         # systemctl show omits an empty ExecStart list. An absent unit (not-found,
         # inactive, no fragment) has no definition and runs nothing, whether a
@@ -926,9 +1032,14 @@ def _properties(text, *, foreign=False, parked=False):
                 and (absent or parked_shape or masked_shape
                      or foreign and result.get("LoadState") in {"loaded", "not-found", "masked"})):
             result["ExecStart"] = ""
+        elif not (foreign or parked) and result.get("LoadState") == "not-found" and result.get("ActiveState") == "failed":
+            # systemd keeps a failed unit after its file is gone until this command
+            # clears it. The inventory only names it.
+            remedy = ("; it failed and its unit file is gone: "
+                      f"run systemctl --user reset-failed {result['Id']}")
         required |= service_fields
     if not required <= result.keys() or not result.keys() <= allowed:
-        raise InventoryError("missing/unknown native unit properties")
+        raise InventoryError(f"missing/unknown native unit properties{remedy}")
     return result
 
 
@@ -1314,13 +1425,18 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                        bootstrap_empty: bool = False, legacy_source: bool = False,
                        adapter=None, only_names: frozenset[str] | None = None,
                        historical_release=None, historical_parked=None,
-                       stop_recorded=None, max_unit_bytes: int | None = None) -> EnrollmentInventory:
+                       stop_recorded=None, max_unit_bytes: int | None = None,
+                       absent: dict[str, AbsentSource] | None = None) -> EnrollmentInventory:
     """Observe every installed/loaded candidate, preserving incomplete evidence.
 
     This accepts the current manifest, including intentionally uninstalled units;
-    a missing generated source is always torn evidence. Calling this twice around
+    a missing generated source is torn evidence. Calling this twice around
     the native reads detects ordinary source/list drift, not an atomic OS snapshot.
     Activation still must recheck under its host lock and prove quiescence.
+
+    ``absent`` names, by path, the generated sources that `config apply` found missing and puts
+    back: each has to be gone still, and its stand-in answers for it. A unit with no copy left
+    anywhere is not in the answer; when the service manager still has it, the read refuses.
 
     ``bootstrap_empty`` is a distinct no-prior-enrollment proof: declarations
     must be empty and the release selector absent. The same full catalog and
@@ -1428,8 +1544,10 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
         expected = {name: declaration for name, declaration in expected.items()
                     if name in only_names}
 
+    absent = absent or {}
+
     def owned(path, directory, saved=None):
-        if max_unit_bytes is not None and saved is not None:
+        if saved is not None and (max_unit_bytes is not None or str(path) in absent):
             # Directory reads already have bounded bytes. Run the same native
             # parser on those bytes without reopening a path in a new process.
             from importlib import import_module
@@ -1480,14 +1598,16 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                 kinds.setdefault(anchor, named[key])
             if key in ("CLAUDLOBBY_NATIVE_DIR", "CLAUDLOBBY_CLI"):
                 release_anchors.add(anchor)
-    # This deterministic name only routes validation. Exemption requires the
-    # independent job owner's exact files, placement and effective native argv.
-    independent_name = None
-    # Linux only inspects the updater among foreign names. An exact
-    # selection can contain declared names only, so it needs no updater.
+    # These two deterministic names only route validation. Exemption requires the
+    # independent job owner's exact files, placement and effective native argv,
+    # each name with its own word.
+    independent_words = {}
+    # Linux only inspects these jobs among foreign names. An exact
+    # selection can contain declared names only, so it needs neither.
     if installation is not None and (manager != "Linux" or only_names is None):
-        from .update_job import update_job_label
-        independent_name = update_job_label(installation) + (".service" if manager == "Linux" else ".plist")
+        from .update_job import RESTART_NOTICE, RUN, update_job_label
+        suffix = ".service" if manager == "Linux" else ".plist"
+        independent_words = {update_job_label(installation, word) + suffix: word for word in (RUN, RESTART_NOTICE)}
     independent_targets = {}
 
     def check_linux_catalog(updated):
@@ -1507,14 +1627,18 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
             return _catalog(updated)
         jobs = {}
         observed = _catalog(updated, launchd_jobs=jobs, declared=expected)
-        if observed[:3] != (manager, domain, directories) or observed[4].keys() != loaded.keys():
-            raise CatalogChanged("loaded launchd jobs changed during inventory")
+        if observed[:3] != (manager, domain, directories):
+            raise CatalogChanged("launchd domain or search paths changed during inventory")
+        if observed[4].keys() != loaded.keys():
+            raise CatalogChanged("loaded launchd jobs changed during inventory: "
+                                 + _launchd_change(loaded, observed[4]))
         if jobs != opening_jobs:
-            raise CatalogChanged("declared launchd PID or status changed during inventory")
+            raise CatalogChanged("declared launchd PID or status changed during inventory: "
+                                 + _launchd_change(opening_jobs, jobs))
         return observed
 
     def independent_updater(name, *, native_target=None, observed_properties=None):
-        if name != independent_name:
+        if name not in independent_words:
             return False
         # Import at use time: update_job consumes the inventory parsers, while
         # its own fixed independent job must never become a fleet consumer.
@@ -1524,7 +1648,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
             raise InventoryError("independent updater has no unique installed definition")
         native_target = native_target if native_target is not None else independent_targets.get(name)
         job = _definition(installation, adapter, Path(snapshots[0].path).parent, native_target=native_target,
-                          parse_catalog=forecast_catalog if forecast else _catalog)
+                          parse_catalog=forecast_catalog if forecast else _catalog, word=independent_words[name])
         if (job.manager != manager or str(job.installed) != snapshots[0].path
                 or native_target is not None and job.target != native_target):
             raise InventoryError("independent updater native placement differs")
@@ -1572,7 +1696,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                 return None
             if observed.returncode:
                 raise InventoryError(f"svc_inventory_properties failed ({observed.returncode}): {observed.stderr.strip()}")
-            if name == independent_name:
+            if name in independent_words:
                 props = _darwin_print(observed.stdout, target)
                 independent_updater(name, native_target=target, observed_properties=props)
                 return props
@@ -1596,9 +1720,9 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                 # activating in its print; every other disagreement refuses.
                 if name in expected and observed_props["ActiveState"] != loaded[name] and not (
                         observed_props["ActiveState"] == "activating" and loaded[name] == "inactive"):
-                    raise InventoryError("launchd list/print activity changed")
+                    raise CatalogChanged("launchd list/print activity changed")
             except CatalogChanged as exc:
-                issues.append(_ChangedIssue(exc))
+                issues.append(_ChangedIssue(f"{name}: cannot observe effective definition: {exc}"))
             except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
                 issues.append(f"{name}: cannot observe effective definition: {exc}")
 
@@ -1609,7 +1733,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                 or cwd is not None and (cwd in owners or cwd.is_relative_to(data_root)))
 
     for name in sorted(names - set(expected)):
-        if name == independent_name:
+        if name in independent_words:
             try:
                 independent_updater(name)
             except CatalogChanged as exc:
@@ -1716,7 +1840,9 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
         sources = tuple(installed.get(name, ()))
         props = properties.get(name, {})
         try:
-            generated = FileSnapshot.read(declaration.source, max_bytes=max_unit_bytes)
+            gone = absent.get(str(declaration.source))
+            generated = (FileSnapshot.read(declaration.source, max_bytes=max_unit_bytes) if gone is None
+                         else gone.stand_in(declaration.source, sources))
             retained = parked_by_name.get(name)
             if retained is not None:
                 before = retained["snapshot"]
@@ -1736,8 +1862,13 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                 sources = ()  # The mask is observed_files evidence, never an installed definition.
             if len(sources) > 1:
                 raise InventoryError("multiple installed definitions shadow one another")
+            if generated is None and sources:
+                raise InventoryError("installed definition is no copy of its missing published file")
             binding = expected[declaration.service] if declaration.service else declaration
-            if not owned(binding.source, binding.working_directory, None if declaration.service else generated):
+            proof = None if declaration.service else generated
+            # A missing file without any copy has nothing to own, and a timer's missing service has its own turn here.
+            if ((proof is not None or str(binding.source) not in absent)
+                    and not owned(binding.source, binding.working_directory, proof)):
                 raise InventoryError("generated ownership is foreign or unknown")
             for saved in sources:
                 if saved.content != generated.content and (not legacy_source or manager == "Linux"):
@@ -1809,6 +1940,9 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                         if processes:
                             raise _StillExiting(processes) from exc
                         raise InventoryError("loaded consumer lacks installed source bytes") from exc
+            elif generated is None:
+                if name in loaded:
+                    raise InventoryError("loaded consumer lacks installed source bytes")
             else:
                 reviewed_content = sources[0].content if legacy_source and sources else generated.content
                 props = _darwin_binding(name, reviewed_content, sources[0].path if sources else None,
@@ -1824,7 +1958,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
     result = EnrollmentInventory(data_root, manager, catalog, tuple(units), observed_files,
                                  tuple(sorted(foreign)), tuple(issues), bootstrap_empty, legacy_source)
     try:
-        result.check_files(only_names=only_names, max_unit_bytes=max_unit_bytes)
+        result.check_files(only_names=only_names, max_unit_bytes=max_unit_bytes, absent=absent)
         updated = adapter.read("svc_inventory_catalog")
         if manager == "Darwin":
             next_manager, next_domain, next_directories, next_names, next_loaded = (
@@ -1838,13 +1972,13 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                     issues.append(_UnobservableJob(f"{name}: loaded ownership remained unobservable"))
             for name in expected:
                 if (name in next_loaded) != (name in loaded) or (name in loaded and next_loaded[name] != loaded[name]):
-                    issues.append(f"{name}: declared launchd activity changed during inventory")
+                    issues.append(_ChangedIssue(f"{name}: declared launchd activity changed during inventory"))
             for name in sorted(set(next_loaded) - set(loaded)):
                 try:
                     if observe_darwin(name) is None:
                         fresh_loaded = _catalog(adapter.read("svc_inventory_catalog"))[4]
                         if name in fresh_loaded:
-                            raise InventoryError("new loaded ownership is unobservable")
+                            issues.append(_UnobservableJob(f"{name}: new loaded ownership is unobservable"))
                 except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
                     issues.append(f"{name}: new loaded ownership is unknown: {exc}")
         elif only_names is None:

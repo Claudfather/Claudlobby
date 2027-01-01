@@ -11,7 +11,9 @@ import binascii
 from dataclasses import asdict, dataclass
 import json
 
-from .task_queries import list_task_escalations, list_tasks
+from .task_queries import list_tasks
+from .task_questions import answer_fields, waiting_questions
+from .task_state import TaskSnapshot, read_tasks
 
 
 class InboxCursorError(ValueError):
@@ -27,6 +29,7 @@ class InboxPage:
     prior_seq: int | None
     prior_ack_seq: int | None
     next_cursor: str | None
+    snapshot: TaskSnapshot  # the fleet's tasks as this page read them
 
 
 def _decode(token: str | None, scope: dict, prior_seq: int | None,
@@ -76,7 +79,7 @@ def _encode(scope: dict, prior_seq: int | None, prior_ack_seq: int | None, *,
     return token
 
 
-def project_inbox(conn, readers, *, fleet: str, fleet_uid: str,
+def project_inbox(conn, readers, *, root, fleet: str, fleet_uid: str,
                   viewer_uids: list[str], scope: dict, limit: int,
                   cursor: str | None) -> InboxPage:
     """Page open fleet work and one viewer's unacked reports under one snapshot.
@@ -92,8 +95,11 @@ def project_inbox(conn, readers, *, fleet: str, fleet_uid: str,
 
     # Even after its lane is exhausted, ask the canonical reducer for issues:
     # a report-only continuation must not silently certify clean work state.
+    # One read of the fleet's tasks serves this page, the questions below and,
+    # in the command, the workstreams.
+    snapshot = read_tasks(conn, fleet_uid=fleet_uid)
     work_page = list_tasks(conn, fleet_uid=fleet_uid, state="open", limit=limit,
-                           cursor=None if work_done else work_cursor)
+                           cursor=None if work_done else work_cursor, snapshot=snapshot)
     work = () if work_done else work_page.items
     if not work_done:
         work_cursor = work_page.next_cursor
@@ -110,12 +116,13 @@ def project_inbox(conn, readers, *, fleet: str, fleet_uid: str,
         reports_done = len(rows) <= limit
         report_after = None if reports_done else (reports[-1]["_seq"], reports[-1]["plane_msg_id"])
 
-    recorded = tuple(asdict(row) for row in list_task_escalations(
-        conn, fleet_uid=fleet_uid).items)
+    asked, unread = waiting_questions(conn, snapshot, root=root)
+    answering = answer_fields(conn, [row.event_id for row in asked], unread, root=root)
+    recorded = tuple({**asdict(row), **answering[row.event_id]} for row in asked)
     next_cursor = None
     if not work_done or not reports_done:
         next_cursor = _encode(scope, prior_seq, prior_ack_seq, work_done=work_done,
                               work_cursor=work_cursor, reports_done=reports_done,
                               report_after=report_after)
     return InboxPage(work, work_page.issues, reports, recorded,
-                     prior_seq, prior_ack_seq, next_cursor)
+                     prior_seq, prior_ack_seq, next_cursor, snapshot)

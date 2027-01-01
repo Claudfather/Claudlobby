@@ -23,6 +23,7 @@ from .request_receipts import (ReceiptError, RequestIntent, StagePlan, locked_re
 #: ``workstream open`` mints ``ws-<slug>`` and refuses this form for ``--id``,
 #: and the active cap does not count it: it is one per task, not one per plan.
 TASK_WORKSTREAM_ID = re.compile(r"ws_[0-9a-f]{32}")
+_ID_TAKEN = "workstream ID is already taken; choose another --id"
 
 
 def task_workstream_id(task_id: str) -> str:
@@ -75,6 +76,8 @@ class WorkstreamResult:
     withdrawn_task_ids: tuple[str, ...] = ()
     #: The tasks a backfill filed in its own batch, in task-ID order.
     filed_tasks: tuple[FiledTask, ...] = ()
+    #: The tasks an open admitted in its own batch, in their plan's order.
+    admitted_task_ids: tuple[str, ...] = ()
 
 
 def _configuration(ctx):
@@ -123,12 +126,12 @@ def _slug(title):
 
 
 def _ids_from_facts(ctx, facts):
-    """The committed workstream IDs, the tasks a close withdrew and the tasks
-    a backfill filed, of a replayed request."""
+    """The committed workstream IDs, the tasks a close withdrew, the tasks a
+    backfill filed and those an open admitted, of a replayed request."""
     from .plane.ingest import CONSTRUCT_TABLES
     from .task_state import TASK_MOVED
 
-    ids, withdrawn, filed = [], [], []
+    ids, withdrawn, filed, admitted = [], [], [], []
     with closing(connect_ro(db_file(ctx.root))) as conn:
         require_current_schema(conn)
         for fact in facts:
@@ -145,13 +148,14 @@ def _ids_from_facts(ctx, facts):
                                            data["to_workstream_id"]))
                 continue
             column, found = (("work_item_id", withdrawn) if fact.family == "task"
+                             else ("work_item_id", admitted) if fact.family == "work_item"
                              else ("workstream_id", ids))
             row = conn.execute(f"SELECT {column} FROM {table} WHERE event_id=? AND fleet_uid=?",
                                (fact.event_id, ctx.fleet_uid)).fetchone()
             if row is None:
                 raise WorkstreamError("unavailable", "committed workstream identity is unavailable")
             found.append(row[0])
-    return tuple(ids), tuple(withdrawn), tuple(filed)
+    return tuple(ids), tuple(withdrawn), tuple(filed), tuple(admitted)
 
 
 def open_tasks(conn, *, fleet_uid, workstream_id):
@@ -286,26 +290,55 @@ def _event(ctx, request_id, ordinal, family, payload, now, *, emitter="workstrea
             "payload": payload}
 
 
+def _new_tasks(ctx, args, wid, request_id, now):
+    """The goal's first tasks, for an open that brings them (``workstream open --plan``): for each the row that
+    ``task admit --workstream`` records, in the goal's own batch, so that all of them land or none. Each ID derives
+    from the request, so the same request can't admit a task twice."""
+    from .task_operations import _scope_links
+    from .task_queries import TaskQueryError
+    from .task_state import TASK_EMITTER
+
+    tasks, project, repo = args.get("tasks", ()), args.get("project"), args.get("repo")
+    try:
+        if tasks:
+            _scope_links(ctx, None, project, None, repo)
+    except TaskQueryError as exc:
+        raise WorkstreamError("invalid_argument", str(exc)) from exc
+    material = f"workstream-task:v1:{ctx.host_uid}:{ctx.fleet_uid}:{request_id}"
+    return [_event(ctx, request_id, ordinal, "work_item", dict(
+                work_item_id=derive_uid("wi", f"{material}:{ordinal}"), title=task["title"], body=task["body"],
+                created_by=ctx.caller.alias, repo=repo, project_key=project, workstream_id=wid),
+                now, emitter=TASK_EMITTER)
+            for ordinal, task in enumerate(tasks, 1)]
+
+
 def _plan(ctx, verb, args, registry, request_id, now, maximum, days, open_tasks=()):
     work = registry["workstreams"]
     archived = set(registry.get("archived", ()))
     if verb == "open":
         title = args["title"]
         explicit = args.get("id")
-        if explicit:
-            wid = explicit
-            if TASK_WORKSTREAM_ID.fullmatch(wid):
-                raise WorkstreamError("invalid_argument", "--id ws_<32 hex digits> is the form of a "
-                                      "task's own workstream, which task admit opens; choose another ID")
-            if wid in work or wid in archived:
-                raise WorkstreamError("conflict", "workstream ID already exists or was archived")
-        else:
-            stem = _slug(title)
-            wid, number = stem, 2
-            while wid in work or wid in archived:
-                wid, number = f"{stem}-{number}", number + 1
-                if len(wid) > 131:
-                    raise WorkstreamError("conflict", "no available workstream ID within the slug bound")
+        if explicit and TASK_WORKSTREAM_ID.fullmatch(explicit):
+            raise WorkstreamError("invalid_argument", "--id ws_<32 hex digits> is the form of a "
+                                  "task's own workstream, which task admit opens; choose another ID")
+        with closing(connect_ro(db_file(ctx.root))) as conn:
+            require_current_schema(conn)
+
+            def taken(wid):
+                # An ID stands once on the computer: every team's rows count, archived ones too.
+                return wid in work or wid in archived or _workstream_exists(conn, wid)
+
+            if explicit:
+                wid = explicit
+                if taken(wid):
+                    raise WorkstreamError("conflict", _ID_TAKEN)
+            else:
+                stem = _slug(title)
+                wid, number = stem, 2
+                while taken(wid):
+                    wid, number = f"{stem}-{number}", number + 1
+                    if len(wid) > 131:
+                        raise WorkstreamError("conflict", "no available workstream ID within the slug bound")
         if _active(work) >= maximum:
             raise WorkstreamError("conflict", f"active workstreams are at the cap ({maximum})")
         owner = args.get("owner")
@@ -314,7 +347,8 @@ def _plan(ctx, verb, args, registry, request_id, now, maximum, days, open_tasks=
                    **({"owner": ctx.bots[owner].alias} if owner else {}),
                    **({"goal": args["next"]} if args.get("next") else {}),
                    **({"project_key": args["project"]} if args.get("project") else {})}
-        return (wid,), [_event(ctx, request_id, 0, "workstream", payload, now)]
+        return (wid,), [_event(ctx, request_id, 0, "workstream", payload, now),
+                        *_new_tasks(ctx, args, wid, request_id, now)]
     if verb == "prune":
         ids = tuple(sorted(wid for wid, row in work.items()
                            if row.get("status") in ("done", "abandoned")))
@@ -406,6 +440,12 @@ def _workstream_exists(conn, workstream_id):
         "SELECT 1 FROM workstreams WHERE workstream_id=? UNION ALL"
         " SELECT 1 FROM events WHERE kind='workstream' AND workstream_id=? LIMIT 1",
         (workstream_id, workstream_id)).fetchone() is not None
+
+
+def _recheck_open(write, workstream_id):
+    """The ID is still nobody's, under the plane's write lock: a writer may take no ID lock."""
+    if _workstream_exists(write, workstream_id):
+        raise WorkstreamError("conflict", _ID_TAKEN)
 
 
 def backfill_plan(conn, *, fleet_uid):
@@ -533,7 +573,7 @@ def apply(ctx, verb: str, args: dict, *, request_id: str) -> WorkstreamResult:
     lock_path = ctx.context.paths.fleet_state / "workstreams.lock"
     try:
         with locked_request(ctx.root, ctx.fleet_uid, request_id) as store:
-            with registry_lock(lock_path):
+            with registry_lock(lock_path), ExitStack() as held:
                 previous = store.load()
                 if previous is not None:
                     intent = previous.intent
@@ -550,15 +590,19 @@ def apply(ctx, verb: str, args: dict, *, request_id: str) -> WorkstreamResult:
                             store.outcome(0, "committed")
                         elif previous.stages[0].status != "committed":
                             raise WorkstreamError("conflict", "workstream fact conflicts with retained request state")
-                        ids, withdrawn, filed = _ids_from_facts(ctx, facts)
-                        return WorkstreamResult(request_id, ids, "committed", True, True,
-                                                withdrawn_task_ids=withdrawn, filed_tasks=filed)
+                        ids, withdrawn, filed, admitted = _ids_from_facts(ctx, facts)
+                        return WorkstreamResult(request_id, ids, "committed", True, True, withdrawn_task_ids=withdrawn,
+                                                filed_tasks=filed, admitted_task_ids=admitted)
                     if proof.status == "unknown":
                         raise WorkstreamError("unavailable", "prior workstream recording proof unavailable; inspect request")
                     if proof.status == "conflict" or previous.stages[0].status == "committed":
                         raise WorkstreamError("conflict", "workstream fact conflicts with retained request state")
                     if previous.stages[0].status == "unknown":
                         store.outcome(0, "unrecorded")
+                if verb == "open":
+                    # Held from the look for a free ID to its write, so that of two teams only one
+                    # picks at a time. It comes last, and no other lock is taken while it is held.
+                    held.enter_context(registry_lock(ctx.root / "state" / "workstream-ids.lock"))
                 registry = _reader(ctx, days, or_empty=True)
                 now = datetime.now(timezone.utc).isoformat()
                 open_tasks = _close_read(ctx, args["id"]) if verb == "close" else ()
@@ -577,6 +621,8 @@ def apply(ctx, verb: str, args: dict, *, request_id: str) -> WorkstreamResult:
                                   if raw["event_type"] == "task")
                 filed = tuple(FiledTask(item.task_id, item.from_workstream_id, item.workstream_id)
                               for item in planned)
+                admitted = tuple(raw["payload"]["work_item_id"] for raw in raws
+                                 if raw["event_type"] == "work_item")
                 parties = {ctx.caller.alias: ctx.caller.uid,
                            **{actor.alias: actor.uid for actor in ctx.bots.values()}}
                 modes = load_capture_config(ctx.root)
@@ -598,6 +644,8 @@ def apply(ctx, verb: str, args: dict, *, request_id: str) -> WorkstreamResult:
                         checks = _lock_tasks(locks, store, [item.task_id for item in planned],
                                              act="filed", again="apply again once it is free")
                         batch["precondition"] = lambda write: _recheck_backfill(ctx, planned, write)  # noqa: E731
+                    elif verb == "open":
+                        batch["precondition"] = lambda write: _recheck_open(write, ids[0])
                     store.prepare(RequestIntent(f"workstream.{verb}", 1, ctx.host_uid, ctx.fleet_uid,
                                                 ctx.caller.uid, None, semantic,
                                                 (StagePlan("recording", facts),)))
@@ -607,9 +655,9 @@ def apply(ctx, verb: str, args: dict, *, request_id: str) -> WorkstreamResult:
                     try:
                         outcome = emit_batch(ctx.root, raws, require_commit=True, **batch)
                     except WorkstreamError:
-                        # Raised only by a precondition (the close's or the backfill's),
-                        # after BEGIN IMMEDIATE and before any row: the batch is definitely
-                        # absent. A failed outcome write leaves it unknown, which the next
+                        # Raised only by a precondition (the open's, the close's or the
+                        # backfill's), after BEGIN IMMEDIATE and before any row: the batch is
+                        # definitely absent. A failed outcome write leaves it unknown, which the next
                         # attempt reconciles.
                         try:
                             store.outcome(0, "unrecorded")
@@ -627,8 +675,8 @@ def apply(ctx, verb: str, args: dict, *, request_id: str) -> WorkstreamResult:
                         store.outcome(0, "committed")
                     except OSError as exc:
                         raise WorkstreamError("unavailable", "workstream committed but request outcome persistence failed") from exc
-                    return WorkstreamResult(request_id, ids, "committed", True, False,
-                                            withdrawn_task_ids=withdrawn, filed_tasks=filed)
+                    return WorkstreamResult(request_id, ids, "committed", True, False, withdrawn_task_ids=withdrawn,
+                                            filed_tasks=filed, admitted_task_ids=admitted)
     except WorkstreamError:
         raise
     except TimeoutError as exc:

@@ -6,8 +6,8 @@ the FIRST characters, so Claude Code's slash-command recognition fires — the
 it (the live briefing-cron bug). Everything else keeps the guard, and file-path
 prose / leading-whitespace must NOT be misclassified as a slash command.
 
-The test copies dispatch.sh next to a stub lib-common.sh (stubbing bot_tmux_send
-to capture the payload) so it exercises the real conditional without a live tmux.
+The unit tests capture the payload before sanitizing. The harness checks prose
+as submitted by the real dispatch script in a private tmux session.
 """
 
 from __future__ import annotations
@@ -89,3 +89,20 @@ def test_slashword_payload_with_bang_keeps_history_guard(tmp_path: Path, message
     assert payload == f"set +H; {message}", (
         f"payload with '!' must keep set +H; guard, got: {payload!r}"
     )
+
+
+@pytest.mark.harness
+def test_prose_keeps_the_guard_in_the_receiving_pane(tmp_path, scratch_plane_env):
+    from tests.conftest import constructed_env
+    from tests.test_vault_sync import _manager_box
+
+    sockets = scratch_plane_env.socket_dir()
+    env = constructed_env(TMUX_TMPDIR=sockets, CLAUDLOBBY_ROOT=tmp_path, FLEET_NAME="f")
+    with _manager_box(tmp_path, sockets, "f", "worker", tmp_path / "vault") as submitted:
+        with (tmp_path / "local/f/runtime/bots/worker/bot.conf").open("a") as conf:
+            conf.write("TMUX_SOCKET=worker\n")
+        for message in PROSE_PREFIXED:
+            subprocess.run(["bash", DISPATCH, "worker", message], env=env, check=True,
+                           capture_output=True, text=True, timeout=60)
+        # sanitize_tmux_input squeezes spaces after the classifier adds the guard.
+        assert submitted.read_text().splitlines() == [f"set +H; {m.lstrip()}" for m in PROSE_PREFIXED]

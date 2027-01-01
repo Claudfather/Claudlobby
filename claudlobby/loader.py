@@ -18,14 +18,70 @@ provides the bot's title label; see `parse_expertise_file`.
 """
 
 from __future__ import annotations
+import copy
 import logging
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
 import yaml
 
+from .shown_text import shown_error
+
 log = logging.getLogger("claudlobby.loader")
+
+
+class PlacedLoader(yaml.SafeLoader):
+    """Says where a value stands that its type does not fit, such as a date that does not exist, as for any other
+    mistake in YAML. The parser alone ends there in Python's own words."""
+
+    def construct_object(self, node, deep=False):
+        try:
+            return super().construct_object(node, deep)
+        except (ValueError, LookupError, AttributeError) as exc:
+            no_date = isinstance(exc, ValueError) and node.tag.endswith(":timestamp")
+            said = "a date or a time that does not exist" if no_date else "a value that does not fit its type"
+            raise yaml.constructor.ConstructorError(None, None, said, node.start_mark) from exc
+
+
+@dataclass(frozen=True)
+class DoubledKey:
+    """A key that stands more than once in one table, with the keys above that table."""
+
+    above: tuple[str, ...]
+    key: str
+    merges: bool  # it is `<<`, which takes in the keys of other tables
+    lines: tuple[int, ...]
+
+
+def doubled_keys(table: yaml.MappingNode) -> list[tuple[yaml.ScalarNode, list[int]]]:
+    """Each key that stands more than once in ``table`` itself, and its lines. YAML itself says nothing of it."""
+    stands: dict[tuple[str, str], tuple[yaml.ScalarNode, list[int]]] = {}
+    for key, _ in table.value:
+        if isinstance(key, yaml.ScalarNode):
+            stands.setdefault((key.tag, key.value), (key, []))[1].append(key.start_mark.line + 1)
+    return [(key, lines) for key, lines in stands.values() if len(lines) > 1]
+
+
+def doubled_below(top: yaml.Node) -> list[DoubledKey]:
+    """The doubled keys of every table of a text, which is to be composed and not yet constructed: that takes the
+    second one away. A table that an anchor lends to others is looked at once, where it is written."""
+    found, seen, todo = [], set(), [((), top)]
+    while todo:
+        above, node = todo.pop()
+        if id(node) in seen or isinstance(node, yaml.ScalarNode):
+            continue
+        seen.add(id(node))
+        if isinstance(node, yaml.MappingNode):
+            found += [DoubledKey(above, key.value, key.tag == "tag:yaml.org,2002:merge", tuple(lines))
+                      for key, lines in doubled_keys(node)]
+            inside = [((*above, key.value if isinstance(key, yaml.ScalarNode) else ""), value)
+                      for key, value in node.value]
+        else:
+            inside = [(above, value) for value in node.value]
+        todo += reversed(inside)
+    return found
 
 
 @dataclass
@@ -52,6 +108,18 @@ class ExpertiseItem:
     permissions: ExpertisePermissions | None = None
 
 
+@lru_cache(maxsize=1024)
+def _parsed(head: str) -> tuple[object, str | None]:
+    """What the lines between the fences hold, or why they can't be read. A team's render asks for the same few hundred
+    files thousands of times, and reading YAML took nearly half of its time, so the last 1,024 texts are kept. They are
+    kept by the text itself: a changed file is another text. Nobody may change what this returns."""
+    try:
+        return yaml.load(head, Loader=PlacedLoader), None
+    except yaml.YAMLError as exc:
+        said = shown_error(exc, above="---\n")
+        return None, f"malformed YAML frontmatter: {said}"
+
+
 def _split_frontmatter(text: str) -> tuple[dict | None, str, str | None]:
     """Core frontmatter splitter shared by ``parse_frontmatter`` (lenient, used
     at compose) and ``frontmatter_error`` (strict, used by ``validate``).
@@ -65,6 +133,8 @@ def _split_frontmatter(text: str) -> tuple[dict | None, str, str | None]:
       after the closing fence when one exists, so the unparseable block is
       dropped rather than emitted; a lone ``---`` with no closing fence keeps
       the original text (it is content — a horizontal rule — not a leaked block).
+
+    The mapping is the caller's own copy.
     """
     if not text.startswith("---\n") and not text.startswith("---\r\n"):
         return {}, text, None
@@ -77,17 +147,15 @@ def _split_frontmatter(text: str) -> tuple[dict | None, str, str | None]:
             break
     if end is None:
         return None, text, "opens with '---' but has no closing '---' fence"
-    fm_text = "".join(lines[1:end])
     body = "".join(lines[end + 1 :]).lstrip("\n")
-    try:
-        fm = yaml.safe_load(fm_text)
-    except yaml.YAMLError as exc:
-        return None, body, f"malformed YAML frontmatter: {exc}"
+    fm, err = _parsed("".join(lines[1:end]))
+    if err is not None:
+        return None, body, err
     if fm is None:
         return {}, body, None
     if not isinstance(fm, dict):
         return None, body, f"frontmatter is not a mapping (got {type(fm).__name__})"
-    return fm, body, None
+    return copy.deepcopy(fm), body, None
 
 
 def parse_frontmatter(text: str) -> tuple[dict, str]:
@@ -190,9 +258,12 @@ def load_library_item(path: Path) -> LibraryItem | None:
     """
     if not path.is_file():
         return None
-    text = path.read_text()
-    fm, body = parse_frontmatter(text)
-    title = fm.get("title") or _derive_title(path.stem)
+    return library_item(path, *parse_frontmatter(path.read_text()))
+
+
+def library_item(path: Path, fm: dict, body: str) -> LibraryItem:
+    """:func:`load_library_item`, for a file that is already read."""
+    title = str(fm.get("title") or _derive_title(path.stem))
     description = fm.get("description")
     body = body.rstrip()
     body = _strip_leading_title_heading(body, title)
@@ -218,6 +289,11 @@ def load_library_items_overlay(items: list[str], paths, kind: str) -> list[Libra
     Overlay precedence: for any given file path, the fleet overlay wins
     over the public base.
     """
+    def load(path):
+        if kind == "resources" and path in paths.published_resources:
+            return library_item(path, *parse_frontmatter(paths.library_text(path)))
+        return load_library_item(path)
+
     out: list[LibraryItem] = []
     seen_paths: set[str] = set()  # tracks "dir/name" relative keys for folder loads
 
@@ -231,7 +307,7 @@ def load_library_items_overlay(items: list[str], paths, kind: str) -> list[Libra
                 if full_key in seen_paths:
                     continue
                 seen_paths.add(full_key)
-                item = load_library_item(path)
+                item = load(path)
                 if item is not None:
                     out.append(item)
         else:
@@ -242,7 +318,7 @@ def load_library_items_overlay(items: list[str], paths, kind: str) -> list[Libra
             path = paths.find_library_file(kind, name, ".md")
             if path is None:
                 continue
-            item = load_library_item(path)
+            item = load(path)
             if item is not None:
                 out.append(item)
     return out
@@ -324,12 +400,12 @@ _RULE_RE = re.compile(r"mcp__[^*]*\*?|[A-Z][A-Za-z0-9]*(?:\(.+\))?")
 
 
 def _read_tool_grants(
-    md_path: Path, key: str = "tool_grants", source: str = ""
+    fm: dict, key: str = "tool_grants", source: str = ""
 ) -> list[str]:
     """Read the additive ``tool_grants`` list from a markdown file's frontmatter.
 
     Shared by skills (``<skill>/SKILL.md``) and integrations (``<name>.md``). Returns
-    ``[]`` when the file, its frontmatter, or the ``tool_grants`` list is absent.
+    ``[]`` when the ``tool_grants`` list is absent.
     ``key`` reads a sibling rule list the same way (#2476): ``ask_grants``, rules
     that always prompt, or ``deny_grants``, rules that always refuse.
 
@@ -340,12 +416,6 @@ def _read_tool_grants(
     ``tool_grants`` stays lenient, read as ``[]`` when it is not a list: a grant
     dropped there withholds a tool, and ``validate`` reports its shape.
     """
-    if not md_path.is_file():
-        return []
-    try:
-        fm, _ = parse_frontmatter(md_path.read_text())
-    except OSError:
-        return []
     grants = fm.get(key)
     if key in _RULE_LISTS and key in fm:
         return _rule_list(grants, f"{source} {key}".lstrip())
@@ -401,6 +471,11 @@ def library_requires(md_path: Path) -> dict[str, list[str]]:
         fm, _ = parse_frontmatter(md_path.read_text())
     except OSError:
         return {}
+    return requires_in(fm)
+
+
+def requires_in(fm: dict) -> dict[str, list[str]]:
+    """:func:`library_requires`, for a frontmatter that is already read."""
     requires = fm.get("requires")
     if not isinstance(requires, dict):
         return {}
@@ -415,16 +490,35 @@ def _read_skill_grants(
     skill_dir: Path, key: str = "tool_grants", source: str = ""
 ) -> list[str]:
     """Read a skill's ``tool_grants`` (or ``key``) from its ``SKILL.md`` marker (never sibling files)."""
-    return _read_tool_grants(skill_dir / "SKILL.md", key, source)
+    try:
+        fm, _ = parse_frontmatter((skill_dir / "SKILL.md").read_text())
+    except OSError:
+        return []
+    return _read_tool_grants(fm, key, source)
 
 
-def integration_tool_grants(paths, name: str) -> list[str]:
-    """Read a single integration's additive ``tool_grants`` list (F2) from ``<name>.md``.
+def skill_copy_lacks(paths, skill_dir: Path) -> dict[str, list[str]]:
+    """What a fleet's own copy of a shared skill leaves out of the shared one's lists, by list (#2686).
 
-    Returns ``[]`` when the integration file, or the field, is absent.
+    The copy replaces the shared skill whole, so an entry that it does not repeat
+    reaches no bot: a grant is missing, or a rule of ``ask_grants`` or
+    ``deny_grants`` restricts nothing. Empty for a skill that is no such copy. A
+    list that does not read is left out here: it is an error of its own.
     """
-    int_path = paths.find_library_file("integrations", name, ".md")
-    return _read_tool_grants(int_path) if int_path is not None else []
+    own = paths.overlay_library / "skills"
+    if not skill_dir.is_relative_to(own):
+        return {}
+    shared = paths.base_skills / skill_dir.relative_to(own)
+    lacks = {}
+    for key in ("tool_grants", *_RULE_LISTS):
+        try:
+            kept = _read_skill_grants(skill_dir, key)
+            lost = [entry for entry in _read_skill_grants(shared, key) if entry not in kept]
+        except ValueError:
+            continue
+        if lost:
+            lacks[key] = lost
+    return lacks
 
 
 def parse_guardrail_permissions(path: Path) -> ExpertisePermissions | None:
@@ -542,36 +636,6 @@ def iter_guardrail_permissions(
             gpath = paths.find_library_file("guardrails", entry, ".md")
             perms = parse_guardrail_permissions(gpath) if gpath is not None else None
             out.append((entry, perms))
-    return out
-
-
-def iter_integration_grants(
-    paths, equipped: list[str], key: str = "tool_grants"
-) -> list[tuple[str, list[str]]]:
-    """Resolve equipped integration entries to ``(display_name, tool_grants)`` pairs.
-
-    Handles ``name`` / ``dir/name`` (a single integration) and ``dir/`` (folder-expansion
-    — every ``.md`` beneath it), so grant contracts in expanded folders are validated too.
-    ``key`` reads ``ask_grants`` or ``deny_grants`` instead (#2476); a list of those
-    that would not compose as written raises ``ValueError`` naming the integration.
-    """
-    out: list[tuple[str, list[str]]] = []
-    for entry in equipped:
-        if entry.endswith("/"):
-            base = entry.rstrip("/")
-            for rel_key, ipath in paths.expand_library_folder(
-                "integrations", base
-            ).items():
-                name = f"{base}/{rel_key}" if base else rel_key
-                out.append((name, _read_tool_grants(ipath, key, f"integration '{name}'")))
-        else:
-            ipath = paths.find_library_file("integrations", entry, ".md")
-            grants = (
-                _read_tool_grants(ipath, key, f"integration '{entry}'")
-                if ipath is not None
-                else []
-            )
-            out.append((entry, grants))
     return out
 
 

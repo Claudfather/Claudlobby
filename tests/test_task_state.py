@@ -7,7 +7,8 @@ import sqlite3
 import pytest
 
 from claudlobby.plane.migrations import _migration_files, migrate
-from claudlobby.task_state import TASK_EMITTER, TaskStateError, UnresolvedTaskError, read_tasks
+from claudlobby.task_state import (TASK_EMITTER, TaskSnapshot, TaskStateError, UnresolvedTaskError,
+                                   read_raised_tasks, read_tasks)
 
 
 @pytest.fixture
@@ -303,3 +304,105 @@ def test_the_newest_deadline_fact_is_the_assignments_deadline(conn):
     _deadline_fact(conn, "wi_wait", "asg_wait", None, "2026-09-01T07:00:00Z")
     open_ended = _read(conn, "wi_wait").current_assignment
     assert (open_ended.expected_by, open_ended.deadline_set_at) == (None, "2026-09-01T07:00:00Z")
+
+
+def test_the_raised_tasks_are_read_whole_and_no_other_task_is(conn):
+    _task(conn, "wi_raised")
+    _assignment(conn, "asg_raised", "wi_raised")
+    _event(conn, "wi_raised", "asg_raised", "accepted")
+    _event(conn, "wi_raised", None, "escalated")
+    _task(conn, "wi_ended")
+    _event(conn, "wi_ended", None, "escalated")
+    _event(conn, "wi_ended", None, "cancelled")
+    _task(conn, "wi_quiet")
+    _assignment(conn, "asg_quiet", "wi_quiet")
+    _event(conn, "wi_quiet", "asg_missing", "accepted")  # a break, in a task that nobody raised
+    _task(conn, "wi_theirs", fleet_uid="fleet_b")
+    _event(conn, "wi_theirs", None, "escalated", fleet_uid="fleet_b")
+
+    raised, whole = read_raised_tasks(conn, fleet_uid="fleet_a"), read_tasks(conn, fleet_uid="fleet_a")
+
+    assert [task.task_id for task in raised.tasks] == ["wi_raised", "wi_ended"]
+    assert raised.tasks == tuple(whole.get(task.task_id) for task in raised.tasks)
+    assert raised.issues == () and {issue.task_id for issue in whole.blockers} == {"wi_quiet"}
+    assert [task.task_id for task in read_raised_tasks(conn, fleet_uid="fleet_b").tasks] == ["wi_theirs"]
+
+
+def test_a_fleet_that_never_raised_a_task_has_none_and_no_issue(conn):
+    _task(conn, "wi_quiet")
+    _event(conn, "wi_quiet", "asg_missing", "accepted")
+    assert read_raised_tasks(conn, fleet_uid="fleet_a") == TaskSnapshot(
+        read_tasks(conn, fleet_uid="fleet_a").schema_version, "fleet_a", (), ())
+
+
+def _raise_of_another_team(conn):
+    _task(conn, "wi_raised")
+    _event(conn, "wi_raised", None, "escalated", fleet_uid="fleet_b")
+
+
+def _raise_of_no_team(conn):
+    _task(conn, "wi_raised")
+    _event(conn, "wi_raised", None, "escalated", fleet_uid=None)
+
+
+def _a_break_beside_the_raise(conn):
+    _task(conn, "wi_raised")
+    _event(conn, "wi_raised", None, "escalated")
+    _event(conn, "wi_raised", "asg_missing", "accepted")
+
+
+def _raise_that_names_another_tasks_assignment(conn):
+    _task(conn, "wi_theirs", fleet_uid="fleet_b")
+    _task(conn, "wi_raised")
+    _assignment(conn, "asg_raised", "wi_raised")
+    _event(conn, "wi_theirs", "asg_raised", "escalated")
+
+
+def _raise_on_a_task_that_is_not_on_record(conn):
+    _event(conn, "wi_missing", None, "escalated")
+
+
+def _raise_on_a_task_that_is_not_on_record_and_was_handed_on(conn, assigned_to="wi_missing"):
+    _assignment(conn, "asg_first", assigned_to)
+    _event(conn, "wi_missing", "asg_first", "escalated")
+    _event(conn, "wi_missing", "asg_first", "reassigned")
+    _assignment(conn, "asg_second", assigned_to)  # nothing has happened to it yet
+
+
+def _raise_that_names_an_assignment_of_a_second_task_that_is_not_on_record(conn):
+    _raise_on_a_task_that_is_not_on_record_and_was_handed_on(conn, assigned_to="wi_missing_too")
+
+
+@pytest.mark.parametrize("broken", [
+    _raise_of_another_team, _raise_of_no_team, _a_break_beside_the_raise,
+    _raise_that_names_another_tasks_assignment, _raise_on_a_task_that_is_not_on_record,
+    _raise_on_a_task_that_is_not_on_record_and_was_handed_on,
+    _raise_that_names_an_assignment_of_a_second_task_that_is_not_on_record])
+def test_a_raise_whose_own_history_is_broken_says_so_as_the_whole_read_does(conn, broken):
+    broken(conn)
+
+    raised, whole = read_raised_tasks(conn, fleet_uid="fleet_a"), read_tasks(conn, fleet_uid="fleet_a")
+
+    assert whole.blockers and set(raised.issues) == set(whole.issues)
+
+
+def test_a_raise_on_a_task_that_is_not_on_record_blocks_only_until_that_task_has_ended(conn):
+    _event(conn, "wi_missing", None, "escalated")
+    assert read_raised_tasks(conn, fleet_uid="fleet_a").blockers
+    _event(conn, "wi_missing", None, "cancelled", emitter="task-act")
+
+    raised = read_raised_tasks(conn, fleet_uid="fleet_a")
+
+    assert raised.issues and not raised.blockers
+    assert set(raised.issues) == set(read_tasks(conn, fleet_uid="fleet_a").issues)
+
+
+@pytest.mark.parametrize("session", [None, "sess_" + "1" * 32])
+def test_task_history_preserves_the_executing_session(conn, session):
+    from dataclasses import asdict
+    _task(conn, "wi_session")
+    _assignment(conn, "asg_session", "wi_session")
+    _event(conn, "wi_session", "asg_session", "accepted", session_uid=session)
+    task = _read(conn, "wi_session")
+    assert task.history[-1].session_uid == session
+    assert asdict(task)["history"][-1]["session_uid"] == session

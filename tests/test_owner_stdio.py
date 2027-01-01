@@ -6,6 +6,7 @@ import os
 import sys
 import threading
 import time
+from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -85,49 +86,6 @@ def test_stdio_approves_the_retained_original_object_only(pipes, action):
         "digest": proposal["digest"], "approve": True}))
     thread.join(2)
     assert not thread.is_alive() and outcome == [original]
-
-
-def test_first_connector_login_uses_the_real_guide_consent(pipes, monkeypatch):
-    from concurrent.futures import ThreadPoolExecutor
-    import select
-    from types import SimpleNamespace
-    from uuid import uuid4
-
-    from claudlobby.commands.owner_stdio import OwnerStdio, _workspace_connector_login
-    from claudlobby.plane import owner_connector_observation as observed
-
-    incoming, outgoing, client, observer = pipes
-    channel = OwnerStdio(incoming, outgoing)
-    workspace = {"issuer": "https://example.test", "subject": str(uuid4()), "workspace_id": str(uuid4())}
-    binding = SimpleNamespace(owner=SimpleNamespace(host_uid="fixture"), revision=1, generation=str(uuid4()))
-    profile = SimpleNamespace(runtime=None, origin=lambda: "https://fixture.example.ts.net")
-    starts = []
-    url = "https://login.tailscale.com/a/fixture"
-    def provider_offer(*, start=False):
-        starts.append(start)
-        return ("approval", url) if start else ("new", None)
-
-    monkeypatch.setattr(observed, "connector_login_offer", provider_offer)
-    channel.hello()
-    session = read_frame(observer)["session_id"]
-    os.write(client, wire(start(session, workspace=workspace)))
-    assert channel.start(connector="login")["workspace"] == workspace
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        result = executor.submit(_workspace_connector_login, channel, workspace, profile,
-                                 lambda: (binding, None), binding, None)
-        try:
-            assert select.select([observer], [], [], 2)[0], "guide failed before sending consent"
-            proposal = read_frame(observer)
-            assert proposal["proposal"]["action"] == "start_workspace_connector_login"
-            assert proposal["proposal"]["scope"]["workspace"] == workspace
-            assert starts == [False]
-            os.write(client, wire({"version": 1, "type": "decide", "seq": 2, "session_id": session,
-                     "proposal_id": proposal["proposal_id"], "digest": proposal["digest"], "approve": True}))
-            assert result.result(timeout=2) == {"state": "workspace_connector_login_required", "approval_url": url}
-        finally:
-            if not result.done():
-                os.close(client)
-    assert starts == [False, True]
 
 
 @pytest.mark.parametrize("mutation", [
@@ -237,7 +195,8 @@ def test_typed_workspace_presenter_keeps_exact_signed_proposal(tmp_path):
     assert seen[0][0] == "bind_workspace" and seen[0][2] is proposal
     scope = seen[0][1]
     assert scope["workspace_id"] == proposal.attestation.workspace_id
-    # The card draws a nested value as raw JSON, so every detail is a plain value.
+    # It names the owner the yes is for, from the computer's own record; every other detail is a plain value.
+    assert scope.pop("principal") == asdict(owner.principal) and scope["host_uid"] == owner.host_uid
     assert all(not isinstance(v, (dict, list)) for v in scope.values())
     assert scope["expires_at"] == proposal.expires_at
     assert not {"attestation", "owner", "nonce", "jti"} & set(scope)
@@ -1060,9 +1019,8 @@ def test_darwin_stdio_admits_exact_root_only_after_native_operator_context(darwi
 
 def test_the_guide_admission_answers_within_its_settle_budget(darwin_fixed_profile, monkeypatch):
     """A guide run's admission reads the started computer's gate again for at most
-    ``ADMISSION_GATE_SETTLE_S`` while the unit catalog still moves: the website's connector sign-in run
-    stops waiting 120 s after it starts, and connecting and the guide's prelude (up to 15 s each) come
-    first. The refusal, naming the units, comes well before that."""
+    ``ADMISSION_GATE_SETTLE_S`` while the unit catalog still moves. Connecting and the guide's prelude (up
+    to 15 s each) come first, and the refusal, naming the units, comes within two minutes of the start."""
     from claudlobby.command_result import CommandFailure
     from claudlobby.commands import owner_stdio
     from claudlobby import context
@@ -1359,6 +1317,47 @@ def test_dispatch_runs_the_computer_run_for_its_flag(fixed_profile, monkeypatch,
             "type": "error", "code": "start_failed", "line": "core's line", "request_id": "id"}
 
 
+@pytest.mark.parametrize("record, lock, refusal, said", [
+    ("quiesce", "held", "unavailable", "busy"), ("restore", "held", "unavailable", "busy"),
+    ("quiesce", "free", "unavailable", "unavailable"),  # an update that stopped part way
+    ("quiesce", "absent", "unavailable", "unavailable"), ("done", "held", "unavailable", "unavailable"),
+    ("done, a bot is down", "held", "unavailable", "busy"),  # continued, to start that bot again
+    ("done, a bot is down", "free", "unavailable", "unavailable"),
+    (None, "held", "unavailable", "unavailable"), ("unreadable", "held", "unavailable", "unavailable"),
+    ("quiesce", "held", "conflict", "conflict"),
+])
+def test_a_run_that_meets_the_updater_at_work_reads_busy(fixed_profile, monkeypatch, record, lock, refusal, said):
+    """The gate can't verify services that the updater is just stopping. Only while it works is that `busy`."""
+    import fcntl
+    from claudlobby import git_update, resources
+    from claudlobby.command_result import CommandFailure
+    paths, request, *_ = fixed_profile
+
+    def read(installation):
+        assert installation is paths.package.installation
+        if record == "unreadable":
+            raise git_update.UpdateError("current update record cannot be read")
+        if record is None:
+            return None
+        phase, _, down = record.partition(", ")
+        return {"phase": phase, **({"health_errors": {"bot": down} if down else {}} if phase == "done" else {})}
+
+    def refused(*_args, **_kwargs):
+        raise CommandFailure(refusal, "operator ancestry could not be verified")
+
+    monkeypatch.setattr(resources, "_installation", lambda explicit: paths.package.installation)
+    monkeypatch.setattr(git_update, "read_update", read)
+    (paths.root / "state").mkdir(exist_ok=True)
+    path = paths.root / "state/update.lock"
+    if lock != "absent":
+        path.touch(mode=0o600)
+    with open(path if lock != "absent" else os.devnull) as holder:
+        if lock == "held":
+            fcntl.flock(holder, fcntl.LOCK_EX)
+        code, frames = _dispatch_computer(fixed_profile, monkeypatch, request, refused, admit=refused)
+    assert code == 4 and frames[-1]["type"] == "error" and frames[-1]["code"] == said
+
+
 @pytest.mark.parametrize("refusal, extra", [
     ("declined", []), ("source_mismatch", []), ("provider_install_failed", ["next"]),
     ("interrupted_unknown", ["next"]), ("conflict", []),
@@ -1416,16 +1415,11 @@ def test_stdio_computer_is_one_more_hidden_mode_of_the_same_exclusive_group(monk
                 if "--stdio" in [flag for action in group._group_actions for flag in action.option_strings]]
     modes = {action.option_strings[0]: action.help for action in group._group_actions}
     assert modes == {"--stdio": argparse.SUPPRESS, "--stdio-status": argparse.SUPPRESS,
-                     "--stdio-computer": argparse.SUPPRESS, "--stdio-connector": argparse.SUPPRESS}
+                     "--stdio-computer": argparse.SUPPRESS}
     routed = []
     monkeypatch.setattr(parsers, "import_module", lambda name, package: SimpleNamespace(
         dispatch=lambda value: routed.append(name) or 0))
     assert parsers._dispatch(args) == 0 and routed == [".owner_stdio"]
-    for operation in ("status", "revoke", "enroll"):
-        connector = parser.parse_args(["owner", "setup", "--stdio-connector", operation])
-        assert connector.stdio_connector == operation
-        assert parsers._dispatch(connector) == 0
-    assert routed == [".owner_stdio"] * 4
 
 
 def _team_card(pipes, *, marked, answer):
@@ -1537,13 +1531,13 @@ def test_stdio_proposes_the_link_card(pipes):
     assert not thread.is_alive() and outcome == ["approved"]
 
 
-def _dispatch_computer(fixed_profile, monkeypatch, request, run_computer):
+def _dispatch_computer(fixed_profile, monkeypatch, request, run_computer, *, admit=None):
     from claudlobby.commands import host_owner_setup, owner_stdio
     paths = fixed_profile[0]
     monkeypatch.setattr(host_owner_setup, "run", lambda *a, **k: pytest.fail("ran today's guide"))
     monkeypatch.setattr(host_owner_setup, "run_computer", run_computer)
     monkeypatch.setattr(owner_stdio, "_selectors", lambda args: None)
-    monkeypatch.setattr(owner_stdio, "_admit", lambda args, value: paths)
+    monkeypatch.setattr(owner_stdio, "_admit", admit or (lambda args, value: paths))
     incoming, client = os.pipe()
     observer, outgoing = os.pipe()
 
@@ -1805,38 +1799,6 @@ def test_team_refusals_on_the_wire_keep_todays_error_keys(fixed_profile, monkeyp
     assert frames[-1]["state"] == "stopped" and frames[-1]["retry"] is False
 
 
-@pytest.mark.parametrize("operation", ["status", "revoke", "enroll"])
-def test_connector_dispatch_at_updated_installed_source(moved_profile, monkeypatch, pipes, operation):
-    from claudlobby.commands import owner_stdio
-
-    paths, request, _, _ = moved_profile
-    workspace = {"issuer": "https://issuer.example.test", "subject": "11111111-1111-4111-8111-111111111111",
-                 "workspace_id": "22222222-2222-4222-8222-222222222222"}
-    incoming, outgoing, client, observer = pipes
-
-    class Channel(owner_stdio.OwnerStdio):
-        def __init__(self, _incoming, _outgoing):
-            super().__init__(incoming, outgoing)
-
-        def hello(self):
-            super().hello()
-            enrollment = {"enrollment": {"ticket_sha256": "a" * 64, "response": "A" * 43,
-                                         "expires_at": int(time.time()) + 120}} if operation == "enroll" else {}
-            os.write(client, wire({**request, "session_id": self.session_id, "workspace": workspace, **enrollment}))
-
-    monkeypatch.setattr(owner_stdio, "OwnerStdio", Channel)
-    monkeypatch.setattr(owner_stdio, "_selectors", lambda args: None)
-    monkeypatch.setattr(owner_stdio, "_admit", lambda args, value: paths)
-    code = owner_stdio.dispatch(SimpleNamespace(stdio_status=False, stdio_connector=operation))
-    assert read_frame(observer)["type"] == "hello"
-    result = read_frame(observer)
-    if operation == "enroll":
-        assert code == 4 and result["type"] == "error" and result["code"] == "workspace_connector_changed"
-        return
-    assert code == 0 and result["type"] == "result"
-    assert result["state"] == ("workspace_connector_status" if operation == "status" else "workspace_connector_absent")
-
-
 # The computer run's answer intent: one team request answered, its key, its card and its frames on the wire.
 PERMISSION = "perm_" + "0123456789abcdef" * 2
 
@@ -1860,6 +1822,8 @@ def test_stdio_computer_start_takes_the_answer_intent(pipes, decision):
                                       {"permission_id": 1, "decision": "approve"},
                                       {"permission_id": PERMISSION, "decision": "approve", "reason": "ok"},
                                       {"permission_id": PERMISSION, "decision": "approve", "alias": "human:ada"})],
+    *[{"answer": {"permission_id": PERMISSION, "decision": decision, "pictures": pictures}}
+      for decision, pictures in (("approve", False), ("approve", 1), ("approve", None), ("decline", True))],
     {"answer": {"permission_id": PERMISSION, "decision": "approve"}, "link_claude": True},
     {"answer": {"permission_id": PERMISSION, "decision": "approve"}, "start_team": {}},
     {"answer": {"permission_id": PERMISSION, "decision": "approve"}, "start_team": {"goal": "Build a small page"}},
@@ -1887,6 +1851,8 @@ def test_stdio_todays_start_refuses_the_answer_key(pipes):
 @pytest.mark.parametrize("answer, expected", [
     ({"approve": True, "actor_alias": "human:ada-lovelace"}, "human:ada-lovelace"),
     ({"approve": False, "actor_alias": None}, "declined"),
+    ({"approve": False, "actor_alias": "human:ada-lovelace"}, "declined by human:ada-lovelace"),
+    ({"approve": False, "actor_alias": "ada-lovelace"}, "invalid_request"),
     ({"approve": True}, "invalid_request"),  # always marked: a yes without the name is no answer
     ({"approve": False}, "invalid_request"),
     ({"approve": True, "actor_alias": "ada-lovelace"}, "invalid_request"),  # the caller compares the start's own name
@@ -1913,7 +1879,111 @@ def test_stdio_the_answer_card_is_marked_like_the_finish_card(pipes, answer, exp
     if expected.startswith("human:"):
         assert outcome[0] == expected
     else:
-        assert isinstance(outcome[0], StdioRefused) and outcome[0].code == expected
+        code, _, by = expected.partition(" by ")
+        assert isinstance(outcome[0], StdioRefused) and outcome[0].code == code and outcome[0].data == {}
+        assert getattr(outcome[0], "alias", "") == by, "only a no that names the person is one to record"
+        assert answer["approve"] or console.approved is None
+
+
+def test_stdio_a_no_that_names_the_person_is_any_other_no_on_the_other_cards(pipes):
+    from claudlobby.commands.owner_stdio import Declined, StdioRefused
+    console, session, _raw = _computer_console(pipes)
+    console.start(computer=True)
+    outcome = []
+
+    def proposal():
+        try:
+            outcome.append(console.approve("finish_team", {"alias": "human:ada-lovelace"}))
+        except StdioRefused as error:
+            outcome.append(error)
+    thread = threading.Thread(target=proposal)
+    thread.start()
+    pending = read_frame(pipes[3])
+    os.write(pipes[2], wire({"version": 1, "type": "decide", "seq": 2, "session_id": session, "approve": False,
+        "proposal_id": pending["proposal_id"], "digest": pending["digest"], "actor_alias": "human:ada-lovelace"}))
+    thread.join(2)
+    assert not thread.is_alive() and outcome[0].code == "declined" and not isinstance(outcome[0], Declined)
+
+
+class _Beside:
+    """What ``approve`` takes as ``beside``: these bodies, each ready at once."""
+
+    def __init__(self, *bodies):
+        self.bodies = [*bodies, None]
+        self.heard, said = os.pipe()
+        os.write(said, b"." * len(self.bodies))
+        os.close(said)
+
+    def fileno(self):
+        return self.heard
+
+    def next(self):
+        os.read(self.heard, 1)
+        return self.bodies.pop(0) if self.bodies else None
+
+
+def _asked_beside(pipes, beside, approve=True):
+    from claudlobby.commands.owner_stdio import Declined
+    console, session, _raw = _computer_console(pipes, answer={"permission_id": PERMISSION, "decision": "approve"})
+    console.start(computer=True)
+    outcome = []
+
+    def asked():
+        try:
+            outcome.append(console.approve("answer_request", {"permission_id": PERMISSION}, beside=beside))
+        except Declined as no:
+            outcome.append(f"no from {no.alias}")
+    thread = threading.Thread(target=asked)
+    thread.start()
+    card = read_frame(pipes[3])
+    says = wire({"version": 1, "type": "decide", "seq": 2, "session_id": session, "proposal_id": card["proposal_id"],
+                 "digest": card["digest"], "approve": approve, "actor_alias": "human:ada-lovelace"})
+    return console, thread, outcome, card, says
+
+
+def test_stdio_pictures_go_out_behind_the_open_card_and_are_no_part_of_it(pipes):
+    bodies = [{"commit": "c" * 40, "none": "taking"}, {"commit": "c" * 40, "data": "A" * 28000}]
+    console, thread, outcome, card, yes = _asked_beside(pipes, _Beside(*bodies))
+    assert "picture" not in json.dumps(card)
+    assert card["digest"] == hashlib.sha256(wire(card["proposal"]).rstrip(b"\n")).hexdigest()
+    frames = [read_frame(pipes[3]) for _ in bodies]
+    assert [frame["type"] for frame in frames] == ["picture", "picture"]
+    assert [{key: frame[key] for key in frame.keys() - {"version", "type", "seq", "session_id"}} for frame in frames] == bodies
+    assert [frame["seq"] for frame in frames] == [card["seq"] + 1, card["seq"] + 2]
+    os.write(pipes[2], yes)
+    thread.join(2)
+    assert outcome == ["human:ada-lovelace"]
+
+
+@pytest.mark.parametrize("approve, came", [(True, "human:ada-lovelace"), (False, "no from human:ada-lovelace")])
+def test_stdio_an_answer_never_waits_for_a_picture_that_nobody_reads(pipes, approve, came):
+    console, thread, outcome, card, says = _asked_beside(pipes, _Beside(*[{"data": "A" * 28000}] * 8), approve)
+    time.sleep(0.3)  # the pipe is full by now: the line that has begun can't end
+    os.write(pipes[2], says)
+    thread.join(2)
+    assert not thread.is_alive() and outcome == [came]
+    said = []
+    reader = threading.Thread(target=lambda: said.extend(iter(lambda: read_frame(pipes[3]), None)), daemon=True)
+    reader.start()
+    console.emit("result", state="answered")  # the begun line ends whole, and the last word comes behind it
+    end = time.monotonic() + 5
+    while (not said or said[-1]["type"] != "result") and time.monotonic() < end:
+        time.sleep(0.01)
+    assert [frame["seq"] for frame in said] == list(range(card["seq"] + 1, card["seq"] + 1 + len(said)))
+    assert said[-1]["type"] == "result" and {frame["type"] for frame in said[:-1]} == {"picture"} and len(said) < 9
+
+
+@pytest.mark.parametrize("bodies, most", [([{"data": "A" * 40000}], 0), ([{"data": "A" * 30000}] * 40, 21), ([{}] * 200, 62)])
+def test_stdio_pictures_take_nothing_from_the_runs_own_limits(pipes, bodies, most):
+    console, thread, outcome, card, yes = _asked_beside(pipes, _Beside(*bodies))
+    said = []
+    reader = threading.Thread(target=lambda: said.extend(iter(lambda: read_frame(pipes[3]), None)), daemon=True)
+    reader.start()
+    time.sleep(1)
+    assert len(said) == most
+    os.write(pipes[2], yes)
+    thread.join(2)
+    assert outcome == ["human:ada-lovelace"] and console._output_bytes < 4096
 
 
 @pytest.mark.parametrize("sent", [{"permission_id": PERMISSION, "decision": "approve"},
@@ -1990,25 +2060,22 @@ def test_stdio_computer_start_refuses_a_missing_binding_otherwise(pipes, extra):
     assert refused.value.code == "invalid_request" and refused.value.data == {}
 
 
-@pytest.mark.parametrize("connector", [False, "status", "revoke"])
-def test_stdio_other_starts_never_take_a_missing_binding(pipes, connector):
-    """Today's guide, the status read and every connector start keep their binding."""
+def test_stdio_other_starts_never_take_a_missing_binding(pipes):
+    """Today's guide and the status read keep their binding."""
     from claudlobby.commands.owner_stdio import OwnerStdio, StdioRefused
     console = OwnerStdio(pipes[0], pipes[1])
     console.hello()
     hello = read_frame(pipes[3])
-    extra = {} if not connector else {"workspace": {"issuer": "https://site.example.test",
-        "subject": "11111111-1111-4111-8111-111111111111", "workspace_id": "22222222-2222-4222-8222-222222222222"}}
-    os.write(pipes[2], wire(start(hello["session_id"], binding_sha256=None, **extra)))
+    os.write(pipes[2], wire(start(hello["session_id"], binding_sha256=None)))
     with pytest.raises(StdioRefused) as refused:
-        console.start(**({"connector": connector} if connector else {}))
+        console.start()
     assert refused.value.code == "invalid_request"
     # The same start with a binding is taken: only the missing binding refused it.
     console = OwnerStdio(pipes[0], pipes[1])
     console.hello()
     hello = read_frame(pipes[3])
-    os.write(pipes[2], wire(start(hello["session_id"], **extra)))
-    assert console.start(**({"connector": connector} if connector else {}))["binding_sha256"] == "b" * 64
+    os.write(pipes[2], wire(start(hello["session_id"])))
+    assert console.start()["binding_sha256"] == "b" * 64
 
 
 def test_an_intent_first_profile_reads_its_own_binding(fixed_profile):
@@ -2226,3 +2293,104 @@ def test_project_in_use_on_the_wire_names_the_open_work(fixed_profile, monkeypat
     code, frames = _dispatch_computer(fixed_profile, monkeypatch, request, run_computer)
     assert code == 4 and frames[-1]["code"] == "project_in_use" and frames[-1]["task_title"] == "Add the shop page"
     assert sorted(frames[-1]) == ["code", "retry", "seq", "session_id", "state", "task_title", "type", "version"]
+
+
+# The computer run's running-team intent: a team's stop, its taking back or a start. The answer to a stop's
+# card says whether the bots may finish their step.
+RUNNING = {"fleet": "web-app", "do": "stop"}
+
+
+@pytest.mark.parametrize("value", [RUNNING, {"fleet": "A_b-9", "do": "stop_now"}, {"fleet": "a" * 64, "do": "keep"},
+                                   {"fleet": "web-app", "do": "start"}])
+@pytest.mark.parametrize("first", [False, True])
+def test_stdio_computer_start_takes_the_running_team_intent(pipes, value, first):
+    how = {"binding_sha256": None} if first else {}
+    console, session, _raw = _computer_console(pipes, **how, run_team=value)
+    assert console.start(computer=True) == start(session, update_record=None, **how, run_team=value)
+
+
+@pytest.mark.parametrize("extra", [
+    *[{"run_team": value} for value in (True, None, 1, "stop", [], {}, {"fleet": "web-app"}, {"do": "stop"},
+                                        {**RUNNING, "bot": "ivo"}, {**RUNNING, "do": "restart"}, {**RUNNING, "do": "Stop"},
+                                        {**RUNNING, "do": None}, {**RUNNING, "do": ["stop"]}, {**RUNNING, "fleet": ""},
+                                        {**RUNNING, "fleet": "-web"}, {**RUNNING, "fleet": "a" * 65},
+                                        {**RUNNING, "fleet": "web/app"}, {**RUNNING, "fleet": 1})],
+    {"run_team": RUNNING, "link_claude": True},
+    {"run_team": RUNNING, "start_team": {}},
+    {"run_team": RUNNING, "answer": {"permission_id": PERMISSION, "decision": "approve"}},
+    {"run_team": RUNNING, "project": PROJECT},
+])
+def test_stdio_computer_start_refuses_any_other_running_team_intent(pipes, extra):
+    from claudlobby.commands.owner_stdio import StdioRefused
+    console, _session, _raw = _computer_console(pipes, **extra)
+    with pytest.raises(StdioRefused) as refused:
+        console.start(computer=True)
+    assert refused.value.code == "invalid_request" and refused.value.data == {}
+
+
+@pytest.mark.parametrize("offers_only_now, answer, expected", [
+    (False, {"approve": True, "now": False}, False),
+    (False, {"approve": True, "now": True}, True),
+    (True, {"approve": True, "now": True}, True),
+    (True, {"approve": True, "now": False}, "invalid_request"),  # not what the card offers
+    (True, {"approve": False, "now": False}, "declined"),
+    (False, {"approve": True}, "invalid_request"),  # a yes that does not say which
+    (False, {"approve": False}, "invalid_request"),
+    *[(False, {"approve": True, "now": now}, "invalid_request") for now in (None, 1, 0, "true")],
+    (False, {"approve": True, "now": False, "actor_alias": "human:ada-lovelace"}, "invalid_request"),
+])
+def test_stdio_the_answer_to_a_stop_says_whether_to_cut_the_bots_off(pipes, offers_only_now, answer, expected):
+    from claudlobby.commands.owner_stdio import StdioRefused
+    console, session, _raw = _computer_console(pipes, run_team=RUNNING)
+    console.start(computer=True)
+    outcome = []
+
+    def proposal():
+        try:
+            outcome.append(console.approve("stop_team", {"fleet": "web-app", "now": offers_only_now}))
+        except StdioRefused as error:
+            outcome.append(error)
+    thread = threading.Thread(target=proposal)
+    thread.start()
+    pending = read_frame(pipes[3])
+    os.write(pipes[2], wire({"version": 1, "type": "decide", "seq": 2, "session_id": session,
+        "proposal_id": pending["proposal_id"], "digest": pending["digest"], **answer}))
+    thread.join(2)
+    assert not thread.is_alive() and len(outcome) == 1
+    if isinstance(expected, bool):
+        assert outcome[0] is expected and console.approved == pending["digest"]
+    else:
+        assert isinstance(outcome[0], StdioRefused) and outcome[0].code == expected and console.approved is None
+
+
+def test_stdio_no_other_card_takes_a_now(pipes):
+    from claudlobby.commands.owner_stdio import StdioRefused
+    console, session, _raw = _computer_console(pipes, project=PROJECT)
+    console.start(computer=True)
+    outcome = []
+
+    def proposal():
+        try:
+            outcome.append(console.approve("new_project", {"name": "notes"}))
+        except StdioRefused as error:
+            outcome.append(error)
+    thread = threading.Thread(target=proposal)
+    thread.start()
+    pending = read_frame(pipes[3])
+    os.write(pipes[2], wire({"version": 1, "type": "decide", "seq": 2, "session_id": session, "approve": True,
+        "proposal_id": pending["proposal_id"], "digest": pending["digest"], "now": True}))
+    thread.join(2)
+    assert not thread.is_alive() and outcome[0].code == "invalid_request"
+
+
+@pytest.mark.parametrize("sent", [RUNNING, None])
+def test_dispatch_carries_the_running_team_intent_only_when_sent(fixed_profile, monkeypatch, sent):
+    from claudlobby.command_result import CommandOutput
+    request = dict(fixed_profile[1], update_record=None, **({"run_team": sent} if sent is not None else {}))
+    seen = []
+
+    def run_computer(args, admitted, store, *, consent, profile):
+        seen.append(args.run_team)
+        return CommandOutput({"state": "team_stopped", "fleet": "web-app", "bots": []})
+    code, frames = _dispatch_computer(fixed_profile, monkeypatch, request, run_computer)
+    assert code == 0 and seen == [sent] and frames[-1]["state"] == "team_stopped"

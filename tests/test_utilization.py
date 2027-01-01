@@ -26,8 +26,6 @@ from claudlobby.utilization import (
     format_utilization_summary,
 )
 
-REPO = Path(__file__).resolve().parent.parent
-
 
 def _make_entries(
     states: list[str],
@@ -161,6 +159,14 @@ class TestFindStateTransition:
         ts = _find_state_transition(entries, "IDLE")
         assert ts == entries[0][0]
 
+    def test_a_gap_over_the_cap_ends_the_run(self):
+        """Two runs with nothing seen between them were one, and its age read as a stall (#2496)."""
+        start = datetime(2026, 6, 9, 12, 0, 0, tzinfo=timezone.utc)
+        entries = [(start + timedelta(seconds=s), "BUSY") for s in (0, 60, 9000, 9600)]  # the last two: 600 s, the cap
+        assert _find_state_transition(entries, "BUSY") == entries[2][0]
+        util = compute_bot_utilization("b1", entries, now=entries[-1][0])
+        assert (util.busy_age_secs, util.stall) == (600, False)
+
 
 # ── compute_bot_utilization ──────────────────────────────────────────────────
 
@@ -220,7 +226,6 @@ class TestComputeBotUtilization:
 class TestComputeFleetUtilization:
     def _paths(self, tmp_path):
         (tmp_path / "library").mkdir(exist_ok=True)
-        (tmp_path / "lib").exists() or (tmp_path / "lib").symlink_to(REPO / "claudlobby/_runtime_scripts")
         from tests.package_fixtures import source_package
         from claudlobby.paths import Paths
         return Paths(root=tmp_path, package=source_package())
@@ -263,6 +268,7 @@ class TestComputeFleetUtilization:
         assert worker.current_task == "Canonical rollup work" and worker.state == "working"
         assert not worker.work_unavailable
         assert worker.work_assignments[0].task_id == "wi_rollup"
+        assert (worker.work["7d"].got, worker.work["7d"].own) == (0, 1)     # it gave itself the task
         _insert(conn, "events", fleet_uid=fleet_uid, kind="task", work_item_id="wi_rollup",
                 assignment_id="asg_rollup", event="returned_blocked")
         returned = compute_fleet_utilization(bots_dir, paths, now=now, fleet="f")
@@ -330,7 +336,7 @@ class TestComputeFleetUtilization:
         _land_heartbeats(tmp_path, "f", "other", [(now - timedelta(minutes=1), "IDLE")])
         paths = replace(self._paths(tmp_path), package=git_package(tmp_path))
         monkeypatch.setattr(orientation, "_context", lambda args: SimpleNamespace(
-            paths=paths, fleet=SimpleNamespace(name="f", bots={"worker": object()})))
+            paths=paths, fleet=SimpleNamespace(name="f", manager="lead", bots={"worker": object()})))
         stamp = active_config.RuntimeReadStamp("git", source_revision=paths.package.source_revision,
                                                config_fingerprint="b" * 64)
         monkeypatch.setattr(active_config, "runtime_read_stamp", lambda *args, **kwargs: stamp)
@@ -343,6 +349,13 @@ class TestComputeFleetUtilization:
         assert worker["observed_secs_24h"] == 0
         assert worker["busy_pct_24h"] is None and worker["busy_pct_7d"] is None
         assert "worker unknown" in result["data"]["summary"]
+        # The record has never seen the worker: its work is unknown, not zero.
+        assert set(worker["work"]) == {"24h", "7d"} and set(worker["work"]["7d"].values()) == {None}
+        assert result["data"]["got_nothing"] == {"24h": [], "7d": []}
+        assert result["data"]["work_unknown"] == ["worker"]
+
+        assert main(["--root", str(tmp_path), "fleet", "utilization"]) == 0
+        assert "Unknown, the record could not answer: worker." in capsys.readouterr().out
 
 
 # ── format_utilization_summary ───────────────────────────────────────────────

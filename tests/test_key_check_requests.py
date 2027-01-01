@@ -12,6 +12,7 @@ import threading
 import pytest
 
 from claudlobby import key_checks as kc
+from tests.fixtures.fake_provider import LIBRARY
 
 DENIED = b'{"message": "Resource not accessible by personal access token", "status": "403"}'
 
@@ -30,7 +31,7 @@ class Provider:
         session = kc._Session(kc.Endpoints(github=self.base, github_status=f"{self.base}/status"), None)
         if service == "github":
             return kc._github_token(session, "ghp_xxxxxxxxxxxxxxxxxxxx")
-        row = kc.load_table()["railway"]["RAILWAY_PERSONAL_TOKEN"]
+        row = kc.load_table(LIBRARY)["railway"]["RAILWAY_PERSONAL_TOKEN"]
         row.check["request"] = f"POST {self.base}/graphql/v2"
         row.check["status_page"] = {"url": f"{self.base}/status", "component": "API"}
         return kc._http_check(session, row, {"RAILWAY_PERSONAL_TOKEN": "tok-123456"})

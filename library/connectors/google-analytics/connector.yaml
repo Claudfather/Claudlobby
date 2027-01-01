@@ -1,0 +1,34 @@
+title: Google Analytics
+
+keys:
+  GA4_SA_KEY_PATH:
+    description: >-
+      Absolute path to the GA4 service-account JSON key file (gitignored — NEVER commit the key; e.g.
+      local/<fleet>/.secrets/ga4-service-account.json). A bot can read exactly the GA4 properties this service account
+      is a Viewer on.
+    level: fleet
+    secret: true
+    docs:
+      - https://developers.google.com/identity/protocols/oauth2/service-account
+      - https://developers.google.com/analytics/devguides/config/admin/v1/rest/v1beta/accountSummaries/list
+    read: 2026-12-19
+    check:
+      kind: google
+      token: POST https://oauth2.googleapis.com/token
+      scope: https://www.googleapis.com/auth/analytics.readonly
+      request: GET https://analyticsadmin.googleapis.com/v1beta/accountSummaries?pageSize=1
+      error: error.status
+      reaches: {Analytics property: accountSummaries}
+      needs: read the Analytics properties shared with the service account
+
+server:
+  command: uvx
+  args: [--from, analytics-mcp==1.1.1, analytics-mcp]
+  env:
+    GOOGLE_APPLICATION_CREDENTIALS: ${GA4_SA_KEY_PATH}
+  as_of: 2026-12-17
+  tools:
+    read_only:
+      [get_account_summaries, get_property_details, get_custom_dimensions_and_metrics, list_key_events,
+       list_property_annotations, list_google_ads_links, run_report, run_realtime_report, run_funnel_report,
+       run_conversions_report]

@@ -7,7 +7,7 @@
 #   not to wake is not a failure. rc 2 is the ONE refusal: a malformed call.
 #
 # ARMING is enrollment, not a flag: `defaults.jobs.manager-checkin.enroll: true`
-# in fleet.yaml, then host update apply FULL_COMMIT_SHA. The PER-BOT gate is the
+# in fleet.yaml, then claudlobby config apply. The PER-BOT gate is the
 # composed `checkin` skill (a copy, its SKILL.md translated for the bot's
 # agent CLI, #3312) -- that excludes a worker and an
 # opted-out manager outright (bot_is_manager is false for the worker; the
@@ -28,6 +28,19 @@
 # Claudron are read only by the check-in itself. A read that cannot answer
 # fires. An early beat (above) never asks: its unseen report is the change.
 # 0 turns the skip off. See ck_unchanged.
+#
+# A USAGE LIMIT HOLDS THE BEAT (#1598): a /checkin sent while one is up only meets
+# it again, so the beat waits for the reset keepalive recorded, plus keepalive's
+# own margin (bot_is_usage_limited). A limit can end before the reset it printed,
+# so one beat still goes out each time the newest is --max-quiet-s old; at 0 the
+# hold runs to the printed reset.
+#
+# A PAUSE HOLDS THE BEAT (#2065): while state/fleet-pause/<fleet>.json is there,
+# no manager of the fleet gets a beat, an early one included. It is read before
+# any session, queue or Plane read and again just before the send, and `fleet
+# resume` removes it. A record that cannot be read holds too, since somebody
+# paused, but not for good: as under a usage limit, one beat still goes out each
+# time the newest is --max-quiet-s old; at 0 none does. See ck_read_pause.
 set -euo pipefail
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -70,18 +83,36 @@ esac
 case "$MAX_QUIET_S" in ''|*[!0-9]*)
     printf 'manager-checkin: --max-quiet-s takes whole seconds, got: %s\n' "$MAX_QUIET_S" >&2; exit 2 ;;
 esac
+# Both guards let a leading zero through, and $(( )) reads one as octal.
+MIN_GAP_S=$((10#$MIN_GAP_S)) MAX_QUIET_S=$((10#$MAX_QUIET_S))
 
 ROOT="${CLAUDLOBBY_ROOT:-$(cd "$LIB_DIR/.." && pwd)}"
 export CLAUDLOBBY_ROOT="$ROOT"
 LOG="${MANAGER_CHECKIN_LOG:-$ROOT/logs/manager-checkin.log}"
 setup_log_dir "$LOG"
 TS="$(ts_iso)"
-SINCE="$(epoch_to_iso_utc "$(( $(date +%s) - MIN_GAP_S ))")"
+PAUSE_FILE="$ROOT/state/fleet-pause/$FLEET.json"
+# THE GAP RUNS FROM TICK TO TICK (#2341). A beat's checkin_triggered row is
+# written after its send, so it is a little younger than its tick, and the
+# timer's ticks stand whole beats of 900 s apart. Counted from the row, the tick
+# that should end a 2700 s gap always fell short of it by the time of the send,
+# and the beat came every 60 minutes, not every 45. So a gap of a beat or more is
+# read 120 s short, many times what a send takes.
+GAP_READ_S=$MIN_GAP_S
+[ "$MIN_GAP_S" -lt 900 ] || GAP_READ_S=$((MIN_GAP_S - 120))
+SINCE="$(epoch_to_iso_utc "$(( $(date +%s) - GAP_READ_S ))")"
 
 ck_skip() {   # <bot_dir> <bot_id> <reason> <log note>
     echo "$TS SKIP $FLEET/$2 -- $4" >> "$LOG"
     emit_fleet_event checkin_skipped manager-checkin \
         "$(printf '{"bot":"%s","reason":"%s"}' "$(json_escape "$2")" "$3")" "$1" "$2"
+}
+
+# ck_rows <bot_id> <type> <since> -- this manager's events of one type since a
+# time, into $HITS. rc is plane-lookup.py's: on any but 0, $HITS says nothing.
+ck_rows() {
+    python3 -S -E "$LIB_DIR/plane-lookup.py" --root "$ROOT" --events \
+        --fleet "$FLEET" --bot "$1" --type "$2" --since "$3" > "$HITS" 2>> "$LOG"
 }
 
 # ck_trigger_pending <bot_id> -- rc 0 when this manager's checkin_triggered may
@@ -136,17 +167,17 @@ ck_trigger_pending() {
 # ck_early <bot_id> -- rc 0 when this beat comes before its minimum gap
 # (#2842). A worker's report reaches its manager by one send, made right after
 # the report is recorded, and nothing sends it again when that send is refused
-# (its box holding text, a menu open, its session missing). So the gap gives way
+# (text in its box, a menu, an unreadable pane, no session). So the gap gives way
 # when the Plane holds a report addressed to this manager that it has not
 # acknowledged, recorded after its newest checkin_triggered, whose notice has
 # no receipt: plane-lookup.py --checkin-early names each one. The trigger this
 # beat records is newer than the report, so a report brings the beat early
 # only once and the next tick waits its gap. The rest of the beat is the same
-# for an early one: the second busy check, then one send, which a held box or
-# an open menu refuses. A receipt the queue scan saw still queued for ingest
-# holds the beat to its gap, and so does a read that cannot answer. CK_EARLY
-# names the first such report, CK_EARLY_N counts them, CK_EARLY_NOTE says why
-# the gap held.
+# for an early one: the second busy check, then one send, which a held box, an
+# open menu or an unreadable pane refuses. A receipt the queue scan saw still
+# queued for ingest holds the beat to its gap, and so does a read that cannot
+# answer. CK_EARLY names the first such report, CK_EARLY_N counts them,
+# CK_EARLY_NOTE says why the gap held.
 ck_early() {
     local line rc
     CK_EARLY="" CK_EARLY_N=0 CK_EARLY_NOTE=""
@@ -175,11 +206,12 @@ ck_early() {
 # plane-lookup.py --checkin-quiet answers `unchanged <trigger_at> <checkin_id>`
 # only when the newest checkin_triggered is younger than MAX_QUIET_S, the
 # manager recorded a checkin_decision after it, and no task, assignment, task
-# or workstream event, critical alert, or message the manager did not send
-# was ingested after that beat. Every other answer fires, and so does a read
-# that cannot answer: a skip on a guess could hide a change for hours, while
-# a fire costs only the call this gate saves. CK_QUIET_AT and CK_QUIET_CK name
-# the beat and the decision a skip rests on; CK_GATE_NOTE says why a beat fires.
+# or workstream event, critical alert, resume of a pause, or message the
+# manager did not send was ingested after that beat. Every other answer
+# fires, and so does a read that cannot answer: a skip on a guess could hide a
+# change for hours, while a fire costs only the call this gate saves.
+# CK_QUIET_AT and CK_QUIET_CK name the beat and the decision a skip rests on;
+# CK_GATE_NOTE says why a beat fires.
 ck_unchanged() {
     local verdict="" f2="" f3="" rc
     CK_QUIET_AT="" CK_QUIET_CK="" CK_GATE_NOTE=""
@@ -210,18 +242,82 @@ ck_unchanged() {
     return 1
 }
 
-# ck_skip_unchanged <bot_dir> <bot_id> -- the log line every quiet beat writes,
-# and its checkin_skipped row at most once a gap: one row a window says the
-# beat is alive and why it is quiet, where a row every tick would say it 96
-# times a day. A window read that fails records the row.
-ck_skip_unchanged() {
-    echo "$TS SKIP $FLEET/$2 -- unchanged since the beat at $CK_QUIET_AT (check-in $CK_QUIET_CK): no new or changed tasks, assignments, reports, requests or messages; a full check-in still runs once that beat is ${MAX_QUIET_S}s old" >> "$LOG"
-    if python3 -S -E "$LIB_DIR/plane-lookup.py" --root "$ROOT" --events \
-            --fleet "$FLEET" --bot "$2" --type checkin_skipped \
-            --since "$SINCE" > "$QUIET" 2>> "$LOG" \
-            && grep -qF '"reason":"unchanged"' "$QUIET"; then
+# ck_skipped_in_gap <bot_id> <reason> -- rc 0 when the window already holds a
+# checkin_skipped row with this reason, 1 when it holds none, 2 when the read
+# failed. A skip that can repeat for hours records its row at most once a gap:
+# one row a window says the beat is alive and why it is quiet, where a row every
+# tick would say it 96 times a day. A failed read is the caller's to decide.
+ck_skipped_in_gap() {
+    ck_rows "$1" checkin_skipped "$SINCE" || return 2
+    grep -qF "\"reason\":\"$2\"" "$HITS"
+}
+
+# ck_skip_once <bot_dir> <bot_id> <reason> <log note> -- a skip that can last for
+# hours: the log line every tick, its row once a gap. A tick that cannot read the
+# rows writes its log line only: it cannot know the gap has its row.
+ck_skip_once() {
+    local rc=0
+    ck_skipped_in_gap "$2" "$3" || rc=$?
+    if [ "$rc" = 1 ]; then
+        ck_skip "$1" "$2" "$3" "$4"
+    else
+        echo "$TS SKIP $FLEET/$2 -- $4" >> "$LOG"
+    fi
+}
+
+# ck_skip_limited <bot_dir> <bot_id> -- a beat a usage limit holds.
+ck_skip_limited() {
+    local note
+    note="held by a usage limit until $(epoch_to_iso_utc "$USAGE_LIMIT_UNTIL"), not firing"
+    ck_skip_once "$1" "$2" usage_limit "$note"
+}
+
+# ck_read_pause -- sets CK_PAUSE to "" (no pause), `paused` or
+# `pause_unreadable`, and CK_PAUSE_NOTE to the log note of a held beat. The
+# record is the one line claudlobby/pause_record.py writes, read in bash alone.
+# Another shape is unreadable. The pattern does not check the reason's length or
+# whether it is only spaces (such a line can only come from a hand edit, and it
+# still holds the beat). A folder this account cannot search is unreadable too:
+# every file in it would read as absent.
+ck_read_pause() {
+    local dir="${PAUSE_FILE%/*}" body="" nl=$'\n' pat
+    CK_PAUSE="" CK_PAUSE_NOTE=""
+    [ -e "$dir" ] || [ -L "$dir" ] || return 0
+    if [ -d "$dir" ] && [ -x "$dir" ]; then
+        [ -e "$PAUSE_FILE" ] || [ -L "$PAUSE_FILE" ] || return 0
+    fi
+    pat='^\{"by": "([A-Za-z0-9:/._@-]{1,128})", '
+    pat+='"reason": "([^"\\[:cntrl:]]|\\["\\]|\\u[0-9a-f]{4})+", '
+    pat+='"request_id": "[^"\\[:cntrl:]]+", '
+    pat+='"since": "([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)"\}'
+    pat+="$nl\$"
+    # read -d '' takes the whole file, and fails at its end: it succeeds only on
+    # a NUL byte, which no record holds.
+    if [ -f "$PAUSE_FILE" ] && [ ! -L "$PAUSE_FILE" ] && [ -r "$PAUSE_FILE" ] \
+            && ! IFS= read -r -d '' body < "$PAUSE_FILE" && [[ $body =~ $pat ]]; then
+        CK_PAUSE=paused
+        CK_PAUSE_NOTE="fleet paused since ${BASH_REMATCH[3]}, by ${BASH_REMATCH[1]}, not firing"
         return 0
     fi
+    CK_PAUSE=pause_unreadable
+    CK_PAUSE_NOTE="the pause record $PAUSE_FILE cannot be read, so the beat holds; one check-in still goes out at the ceiling, once the newest is ${MAX_QUIET_S}s old (at 0 none does), and \`fleet resume\` removes the record"
+}
+
+# ck_past_ceiling <bot_id> -- rc 0 when no check-in went out in the last
+# MAX_QUIET_S. At 0 the answer is always no, so a usage limit holds to its printed
+# reset and an unreadable pause record until `fleet resume`; a read that cannot
+# answer is no too.
+ck_past_ceiling() {
+    [ "$MAX_QUIET_S" -gt 0 ] || return 1
+    ck_rows "$1" checkin_triggered "$(epoch_to_iso_utc "$(( $(date +%s) - MAX_QUIET_S ))")" \
+        && [ ! -s "$HITS" ]
+}
+
+# ck_skip_unchanged <bot_dir> <bot_id> -- the log line every quiet beat writes,
+# and its row once a gap.
+ck_skip_unchanged() {
+    echo "$TS SKIP $FLEET/$2 -- unchanged since the beat at $CK_QUIET_AT (check-in $CK_QUIET_CK): no new or changed tasks, assignments, reports, requests or messages; a full check-in still runs once that beat is ${MAX_QUIET_S}s old" >> "$LOG"
+    if ck_skipped_in_gap "$2" unchanged; then return 0; fi
     emit_fleet_event checkin_skipped manager-checkin \
         "$(printf '{"bot":"%s","reason":"unchanged","since":"%s","checkin_id":"%s","max_quiet_s":%s}' \
             "$(json_escape "$2")" "$(json_escape "$CK_QUIET_AT")" "$(json_escape "$CK_QUIET_CK")" \
@@ -230,6 +326,7 @@ ck_skip_unchanged() {
 
 ROSTER="$(safe_mktemp)"; BAD="$(safe_mktemp)"; HITS="$(safe_mktemp)"; EARLY="$(safe_mktemp)"
 QUIET="$(safe_mktemp)"
+ck_read_pause
 # Form D, both calls: rc 1 here means SOME manifest was bad, and the good rows
 # still printed -- a disclosure, never a reason to stop. A substitution would
 # fire the ERR trap and record a critical row for a normal outcome.
@@ -249,12 +346,21 @@ while IFS="$(printf '\t')" read -r bot bot_fleet bot_dir; do
     bot_is_manager "$bot_dir" || continue                      # silent: a worker
     [ -e "$bot_dir/.claude/skills/checkin" ] || continue       # silent: not equipped
     bot_id="$(bot_conf_get "$bot_dir" BOT_ID "$bot")"
+    if [ -n "$CK_PAUSE" ]; then
+        if [ "$CK_PAUSE" = paused ] || ! ck_past_ceiling "$bot_id"; then
+            ck_skip_once "$bot_dir" "$bot_id" "$CK_PAUSE" "$CK_PAUSE_NOTE"; continue
+        fi
+        echo "$TS WARN $FLEET/$bot_id -- the pause record $PAUSE_FILE cannot be read, but no check-in went out in the last ${MAX_QUIET_S}s, so this beat goes on" >> "$LOG"
+    fi
     socket="$(tmux_socket_for_bot "$bot_dir" 2>/dev/null || true)"
     if ! check_tmux_session "$bot" "$socket"; then
         ck_skip "$bot_dir" "$bot_id" session_down "session not alive"; continue
     fi
     if bot_is_busy "$socket" "$bot" "$bot_dir"; then
         ck_skip "$bot_dir" "$bot_id" busy "mid-turn"; continue
+    fi
+    if bot_is_usage_limited "$bot_dir" && ! ck_past_ceiling "$bot_id"; then
+        ck_skip_limited "$bot_dir" "$bot_id"; continue
     fi
     # Queues FIRST, committed read second: ingest commits a queued trigger and
     # only then deletes its entry, so a trigger that leaves the queue after this
@@ -285,9 +391,7 @@ while IFS="$(printf '\t')" read -r bot bot_fleet bot_dir; do
     # is the thing that could not be reached. Inside the gap, ck_early decides
     # whether an unseen report brings this beat early (#2842).
     CK_EARLY="" CK_EARLY_N=0 CK_EARLY_NOTE=""
-    if python3 -S -E "$LIB_DIR/plane-lookup.py" --root "$ROOT" --events \
-            --fleet "$FLEET" --bot "$bot_id" --type checkin_triggered \
-            --since "$SINCE" > "$HITS" 2>> "$LOG"; then
+    if ck_rows "$bot_id" checkin_triggered "$SINCE"; then
         if [ -s "$HITS" ] && ! ck_early "$bot_id"; then
             echo "$TS SKIP $FLEET/$bot_id -- checked in within ${MIN_GAP_S}s$CK_EARLY_NOTE" >> "$LOG"; continue
         fi
@@ -308,6 +412,14 @@ while IFS="$(printf '\t')" read -r bot bot_fleet bot_dir; do
     fi
     if bot_is_busy "$socket" "$bot" "$bot_dir"; then # re-check: the plane read sat between the gate and the send
         ck_skip "$bot_dir" "$bot_id" busy "mid-turn"; continue
+    fi
+    # As well: `fleet pause` may have answered since the first look. A record that
+    # turned unreadable since then holds this tick too, and the next one judges it.
+    # One that was unreadable before is past the ceiling here, so its beat goes out.
+    first_look="$CK_PAUSE"
+    ck_read_pause
+    if [ -n "$CK_PAUSE" ] && [ "$CK_PAUSE" != "$first_look" ]; then
+        ck_skip_once "$bot_dir" "$bot_id" "$CK_PAUSE" "$CK_PAUSE_NOTE"; continue
     fi
     if "$LIB_DIR/dispatch.sh" "$bot" "/checkin" </dev/null; then
         if [ -n "$CK_EARLY" ]; then

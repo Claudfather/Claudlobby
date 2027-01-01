@@ -11,7 +11,7 @@ The fixtures are tests/test_task_write_cli.py's.
 
 from uuid import uuid4
 
-from claudlobby import message_operations
+from claudlobby import message_operations, message_transport
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401 — activation and short socket root
 from tests.test_releases import installed  # noqa: F401 — dependency of cold
 from tests.test_task_write_cli import _call, _counts, active  # noqa: F401 — the selected activation
@@ -24,7 +24,14 @@ _REFUSED = (
       for verb in ("progress", "block", "return", "complete", "fail")),
     ("complete", ("--pr-role", "authored"), "PR URL and role must occur together"),
     ("complete", ("--percent", "50"), "percent must be an integer 0..100 on progress only"),
-    ("complete", ("--artifact", "pull/1"), "evidence must use absolute URLs without whitespace"),
+    # The second --pr took the place of the first, and nothing said so (#2192).
+    ("complete", ("--pr", _PR, "--pr", "https://example.org/pull/2", "--pr-role", "authored"),
+     "a report names one pull request; give --pr once, and each other one a report of its own"),
+    ("complete", ("--artifact", "/srv/example/shared/notes.md"),
+     "evidence must use absolute URLs without whitespace (for a file: file:///PATH)"),
+    ("complete", ("--artifact", "file:///srv/example/runtime/bots/worker/data/notes.md"),
+     "no reader can open a file in a bot's own folder; put it in the team's shared/ folder and give its file:/// URL, "
+     "or give a pull request or issue URL"),
 )
 
 
@@ -67,7 +74,10 @@ def test_a_refused_unlinked_report_names_its_reason(active, monkeypatch, capsys)
                        "CLAUDLOBBY_INSTALLATION": str(release.directory), "BOT_ID": "worker",
                        "BOT_DIR": str(root / "runtime/bots/worker")}.items():
         monkeypatch.setenv(key, value)
-    monkeypatch.setattr(message_operations, "send_unlinked_report", _no_send)
+    submit = message_operations.send_unlinked_report
+    monkeypatch.setattr(message_operations, "send_unlinked_report",
+                        lambda *args, **kwargs: submit(*args, transport=_no_send, **kwargs))
+    monkeypatch.setattr(message_transport, "read_box", lambda *args, **kwargs: "empty")
     before = _counts(root)
     for flags, reason in ((flags, reason) for verb, flags, reason in _REFUSED if verb == "complete"):
         refused = _call(capsys, root, "fleet", "reports", "submit", "--status", "completed",

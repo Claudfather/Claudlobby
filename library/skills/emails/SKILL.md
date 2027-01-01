@@ -12,13 +12,13 @@ Read, search, and draft emails via Gmail MCP tools.
 
 | Tool | Purpose |
 |------|---------|
-| `mcp__claude_ai_Gmail__gmail_search_messages` | Search/list messages |
-| `mcp__claude_ai_Gmail__gmail_read_message` | Read full message content |
-| `mcp__claude_ai_Gmail__gmail_create_draft` | Create a draft reply or new email |
+| `mcp__claude_ai_Gmail__search_threads` | Search/list messages |
+| `mcp__claude_ai_Gmail__get_message` | Read full message content |
+| `mcp__claude_ai_Gmail__create_draft` | Create a draft reply or new email |
 | `mcp__claude_ai_Gmail__gmail_get_profile` | Get account info |
 | `mcp__claude_ai_Gmail__gmail_list_labels` | List all labels |
 | `mcp__claude_ai_Gmail__gmail_list_drafts` | List existing drafts |
-| `mcp__claude_ai_Gmail__gmail_read_thread` | Read full email thread |
+| `mcp__claude_ai_Gmail__get_thread` | Read full email thread |
 
 ## Email Categories
 
@@ -32,6 +32,25 @@ When processing inbox for briefings or general review, categorize emails:
 | **Job alerts** | Job title + company only | From: your job-alert sender |
 | **Noise** | Skip entirely | Amazon reviews, promotions, social |
 
+## Reply check
+
+Run it before an inbound email is shown as needing a response or action, or a reply to it is
+proposed. An inbound email is answered when sent mail has a message dated after it, in its thread or
+to its sender. Read its thread, and search `in:sent to:<sender>` (drafts stay out: a draft is not
+sent mail).
+
+- Compare the sent message's timestamp with the email's own: a day-granular filter such as
+  `after:YYYY/MM/DD` is only a pre-filter, and a same-day message sent before the email arrived
+  does not count
+- An answered email gets no proposed reply; list it under "Answered, waiting on them", one line each
+  with the date and subject of the reply and "same thread" or "same sender only", so the user can see
+  and correct the call
+- If sent mail cannot be checked (tool error, no access), show the email with a note that sent mail
+  was not checked, never as plainly needing action. When the tool gives only a date, sent messages in
+  another thread on the email's own day cannot be ordered against the email, so they do not count; if
+  they are the only candidates, show the email with a note that a same-day sent message may already
+  answer it
+
 ## Operations
 
 ### 1. Inbox Digest (used by /briefing)
@@ -39,12 +58,13 @@ When processing inbox for briefings or general review, categorize emails:
 Query recent unread emails and categorize:
 
 ```
-Tool: mcp__claude_ai_Gmail__gmail_search_messages
-q: "is:unread newer_than:1d -category:promotions -category:social"
+Tool: mcp__claude_ai_Gmail__search_threads
+query: "is:unread newer_than:1d -category:promotions -category:social"
 maxResults: 20
 ```
 
-Then categorize each result by sender/subject into the categories above.
+Then categorize each result by sender/subject into the categories above, and run the Reply check on
+each Actionable one.
 
 **Briefing output format:**
 ```
@@ -52,6 +72,9 @@ EMAIL
 Actionable:
 - Meeting follow-up from <Person> (need to confirm time)
 - Expense report approval pending from Finance
+
+Answered, waiting on them:
+- <Person>, <subject>: replied <date>, "<reply subject>" (same thread)
 
 Dev:
 - repo-a #267 PR reviewed by claude[bot]
@@ -68,8 +91,8 @@ Jobs:
 ### 2. Search Emails
 
 ```
-Tool: mcp__claude_ai_Gmail__gmail_search_messages
-q: "<gmail search syntax>"
+Tool: mcp__claude_ai_Gmail__search_threads
+query: "<gmail search syntax>"
 ```
 
 Common queries:
@@ -84,7 +107,7 @@ Common queries:
 When the user asks to read a specific email, use the message ID from search results:
 
 ```
-Tool: mcp__claude_ai_Gmail__gmail_read_message
+Tool: mcp__claude_ai_Gmail__get_message
 messageId: <from search results>
 ```
 
@@ -95,7 +118,7 @@ Summarize the content concisely. Don't dump raw email — extract the key points
 For conversation context:
 
 ```
-Tool: mcp__claude_ai_Gmail__gmail_read_thread
+Tool: mcp__claude_ai_Gmail__get_thread
 threadId: <from search results>
 ```
 
@@ -104,7 +127,7 @@ threadId: <from search results>
 **IMPORTANT: Never send emails without explicit confirmation from the user.**
 
 ```
-Tool: mcp__claude_ai_Gmail__gmail_create_draft
+Tool: mcp__claude_ai_Gmail__create_draft
 ```
 
 Always:
@@ -137,7 +160,8 @@ Action needed: Confirm availability for Apr 9
 
 ## Instructions
 
-1. For **inbox/briefing**: search unread, categorize, summarize concisely
+1. For **inbox/briefing**: search unread, categorize, run the Reply check on the Actionable ones,
+   summarize concisely
 2. For **search**: use Gmail query syntax, show results as a list
 3. For **reading**: summarize key points, don't dump raw content
 4. For **drafting**: always show draft to user, never auto-send

@@ -49,14 +49,14 @@ def _bot(bots_dir: Path, name: str, chat: str | None, state_dir: bool = True) ->
     return d
 
 
-def _resolve(tmp_path: Path, bots_dir: Path, scope: str = "fleet", **env) -> dict:
+def _resolve(tmp_path: Path, bots_dir: Path, scope: str = "fleet", *, published="", **env) -> dict:
     script = (
-        f'. "{LIB}/lib-common.sh"; resolve_alert_target "{bots_dir}" {scope}; '
+        f'. "{LIB}/lib-common.sh"; _published_alert_members="$1"; resolve_alert_target "{bots_dir}" {scope}; '
         'printf "chat=%s\\nstate=%s\\nsrc=%s\\nrefusal=%s\\n" '
         '"$_alert_chat_id" "$_alert_state_dir" "$_alert_target_src" "$_alert_refusal"'
     )
     r = subprocess.run(
-        ["bash", "-c", script],
+        ["bash", "-c", script, "resolve", published],
         env=constructed_env(
             HOME=tmp_path / "home", CLAUDLOBBY_ROOT=tmp_path / "root", **env
         ),
@@ -307,3 +307,36 @@ def test_with_no_token_file_anywhere_the_manager_still_sends(tmp_path):
     _member(tmp_path, bots, "zulu", CHAT_A, manager="zulu", token=False)
     got = _resolve(tmp_path, bots, TELEGRAM_GROUP_CHAT_ID=CHAT_A)
     assert got["src"] == "env:TELEGRAM_GROUP_CHAT_ID+manager:zulu", got
+
+
+def test_the_manager_is_found_when_no_byte_gets_into_a_file(tmp_path):
+    """#2484: the alert about a full disk needs its chat and its sender too.
+
+    BASH_COMPAT=5.0: a here-document is a temporary file, as in the bash 3.2 that
+    macOS ships.
+    """
+    fleet = tmp_path / "root" / "local" / "f1"
+    bots = fleet / "runtime" / "bots"
+    for name in ("alpha", "beta", "zulu"):
+        _member(tmp_path, bots, name, CHAT_A, manager="zulu")
+    # alpha is not in the roster, so it does not send, though it is found first.
+    (fleet / "fleet.yaml").write_text("fleet:\n  bots:\n    beta:\n    zulu:\n")
+    full = tmp_path / "full-disk"  # bash reads it before the script
+    full.write_text("trap '' XFSZ\nulimit -S -f 0\n")
+    got = _resolve(tmp_path, tmp_path / "root" / "runtime" / "bots", "any",
+                   BASH_ENV=full, BASH_COMPAT="5.0")
+    assert (got["chat"], got["src"]) == (CHAT_A, "scan:manager:zulu"), got
+
+
+def test_an_unpublished_first_directory_cannot_choose_the_chat_or_sender(tmp_path):
+    bots = tmp_path / "bots"
+    _bot(bots, "alpha", CHAT_A)
+    _bot(bots, "beta", CHAT_B)
+    _bot(bots, "gamma", CHAT_A, state_dir=False)
+    selected = _resolve(tmp_path, bots, published="beta\ngamma")
+    assert selected["chat"] == CHAT_B and selected["state"] == _home_state(tmp_path, "beta")
+    refused = _resolve(tmp_path, bots, published="gamma")
+    assert not refused["chat"] and not refused["state"] and refused["refusal"]
+    explicit = _resolve(tmp_path, bots, "any", published="gamma", FLEET_PULSE_ESCALATION_CHAT_ID=CHAT_ESC,
+                        FLEET_PULSE_ESCALATION_STATE_DIR="/explicit")
+    assert explicit["chat"] == CHAT_ESC and explicit["state"] == "/explicit"

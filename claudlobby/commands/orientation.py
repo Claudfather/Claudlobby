@@ -18,12 +18,18 @@ import re
 import sqlite3
 
 from ..command_result import CommandFailure, CommandOutput, empty_fleet_conflict
+from ..plain_words import visible
+
+# What work on a project closes on, by its validation tier (documentation/projects-yaml-schema.md).
+_CLOSES_ON = {"auto": "green CI", "review": "a reviewer's approval", "human": "the operator's approval",
+              "preview": "a preview link the operator has approved"}
 
 
 def _context(args):
     from ..config import EmptyFleetConfigError
     from ..context import BotNotFoundError, generated_selectors, resolve_context
     from ..paths import InvalidPathSelector
+    from ..shown_text import file_of, shown_error
     import yaml
 
     try:
@@ -43,12 +49,8 @@ def _context(args):
         raise CommandFailure("not_found", "context source was not found",
                              hint="select --root DATA_ROOT and --fleet FLEET explicitly") from exc
     except yaml.YAMLError as exc:
-        # The parser's problem and position name no scalar; its snippet could.
-        mark = getattr(exc, "problem_mark", None)
-        where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark is not None else ""
         raise CommandFailure("conflict", "fleet configuration is not valid YAML",
-                             hint=f"{getattr(exc, 'problem', None) or 'YAML syntax error'}{where}; "
-                                  "fix the selected fleet.yaml") from exc
+                             hint=f"{shown_error(exc)}; fix the selected {Path(file_of(exc, 'fleet.yaml')).name}") from exc
     except EmptyFleetConfigError as exc:
         raise empty_fleet_conflict(exc.path, exc.size) from exc
     except ValueError as exc:
@@ -61,7 +63,12 @@ def _context(args):
 def _release(context):
     if context.paths.package.installation is not None:
         from ..active_config import runtime_read_stamp
-        stamp = runtime_read_stamp(context.paths.root, package=context.paths.package)
+        from ..config_plan import PlanError
+        try:
+            stamp = runtime_read_stamp(context.paths.root, package=context.paths.package)
+        except PlanError as exc:
+            raise CommandFailure(
+                "conflict", "current configuration cannot be read; see claudlobby host update status") from exc
         stamp.check(context.paths.root, package=context.paths.package)
         return {"runtime_kind": "git", **stamp.provenance,
                 "executing_source_revision": context.paths.package.source_revision,
@@ -251,13 +258,14 @@ def _bot(context, bot_id, *, capabilities=False):
     # placeholder as evidence that no plugins are configured or installed.
     equipment = {key: value for key, value in projection["equipment"].items() if key != "plugins"}
     directory = paths.bot_runtime(bot_id)
-    result = {"bot_id": bot_id, "name": bot.name, "alias": projection["alias"],
+    result = {"bot_id": bot_id, "name": bot.name, "display_name": bot.display_name, "made_from": bot.made_from,
+              "alias": projection["alias"],
               "role": "manager" if bot_id == context.fleet.manager else "worker",
               "manager": context.fleet.manager,
-              "declared": {"mission": bot.mission, "reports_to": bot.reports_to,
+              "declared": {"role": bot.role, "mission": bot.mission, "reports_to": bot.reports_to,
                            "manages": list(bot.manages or []), "expertise": list(bot.expertise),
-                           "skills": list(bot.skills), "mcp": [item.name for item in bot.mcp],
-                           "integrations": list(bot.integrations), "protocols": list(bot.protocols),
+                           "skills": list(bot.skills), "connectors": [item.name for item in bot.connectors],
+                           "protocols": list(bot.protocols),
                            "tools": [item.name for item in bot.tools],
                            "fleet_plugins": list(context.fleet.plugins.required),
                            "channel_plugins": _channel_plugins(bot.channels)},
@@ -293,6 +301,58 @@ def _project(context, project):
                            "checks_observed": "unknown", "executed_by_this_command": False}}
 
 
+def _prose(text):
+    """A team's own words, on one line."""
+    return visible(" ".join(text.split()))
+
+
+def _own_words(bot, fleet):
+    """The role and mission a bot was given. A role that only says manager or worker is left out."""
+    lines = []
+    if bot.role and bot.role not in ("manager", "worker"):
+        lines.append(f"role: {_prose(bot.role)}")
+    mission = bot.mission
+    if mission and not isinstance(mission, str):  # the loader takes any value here
+        lines.append("mission: not a text; see fleet.yaml.")
+    elif mission and mission.strip():
+        lines.append(f"mission: {_prose(mission)}")
+    else:
+        team = "; fleet show has the team's" if fleet.mission or fleet.mission_file else ""
+        lines.append(f"mission: none of its own{team}.")
+    return lines
+
+
+def _project_line(item):
+    folder = item["directory"]
+    tier = item["validation"]["tier"]
+    closes = _CLOSES_ON.get(tier) or f"{visible(tier)}, an unknown tier"
+    none = "a local repository" if "local" in item.get("origin", {}) else "no repository"
+    return "\t".join((visible(item["key"]), f"folder {visible(folder)}" if folder else _prose(item["title"]),
+                      ", ".join(map(visible, item["repos"])) or none, f"closes on {closes}"))
+
+
+def _project_details(item):
+    if item["mission_file"]:
+        yield f"mission file: {visible(item['mission_file'])} (under {visible(item['mission_base'])})"
+    derived = item["validation"]["source"].startswith("derived_")
+    yield "from fleet.yaml" if derived else "declared in projects.yaml"
+    if item["directory"]:
+        yield f"folder: {visible(item['directory'])}"
+    if "origin" in item:  # a git project; `ask` is the one merge setting the loader takes
+        origin = item["origin"]
+        where = origin["local"] if "local" in origin else f"{origin['github']} on GitHub"
+        yield f"origin: {visible(where)} (each bot's copy: {item['copy']}); a merge asks the owner"
+
+
+def _changed_line(composition, fleet):
+    """These reads show the files as they are now: say so when the bots' files were written from others."""
+    if composition["manifest_inputs_match"] is not False:
+        return ()
+    names = [(fleet.mission_file or "the mission file") if name == "mission_file" else name
+             for name in composition["changed_inputs"]]
+    return (f"Changed since the bots' files were written: {', '.join(map(visible, names))}.",)
+
+
 def dispatch(args) -> CommandOutput:
     context = _context(args)
     command = args.public_command
@@ -305,25 +365,29 @@ def dispatch(args) -> CommandOutput:
         return CommandOutput({"fleet": fleet.name, "items": items, "next_cursor": None}, lines=tuple(lines))
     data = {"context": _base(context)}
     lines = [f"Fleet {fleet.name}; manager {fleet.manager}; data {context.paths.root}."]
-    release = data["context"]["release"]
-    lines.append(f"Executing release: {release['executing_release_id'] or 'unverified'}; "
-                 f"selected: {release['selected_release_id'] or release['selection_state']}; running: unknown.")
     if command == "context.show":
-        lines.append(f"Bot: {context.bot_id or 'not selected'}. Running release: unknown.")
+        lines.append(f"Bot: {context.bot_id or 'not selected'}.")
+        managed = data["context"]["release"]["runtime_kind"] == "git"
+        lines.append("Install: managed." if managed else "Install: not managed; see claudlobby host setup.")
     elif command == "fleet.show":
-        data["fleet"] = {"name": fleet.name, "manager": fleet.manager,
+        data["fleet"] = {"name": fleet.name, "display_name": fleet.display_name, "manager": fleet.manager,
                          "workers": sorted(set(fleet.bots) - {fleet.manager}),
                          "mission": fleet.mission, "mission_file": fleet.mission_file,
                          "teams": [{"name": team.name, "manager": team.manager,
                                     "workers": list(team.workers)} for team in fleet.teams.values()]}
+        if fleet.display_name:
+            lines.append(f"Shown as: {fleet.display_name}")
         lines.append(f"Declared bots: {', '.join(sorted(fleet.bots))}.")
         if fleet.mission:
-            lines.append(f"Declared mission: {fleet.mission}")
+            lines.append(f"Declared mission: {_prose(fleet.mission)}")
         if fleet.mission_file:
-            lines.append(f"Mission pointer: {fleet.mission_file}")
+            lines.append(f"Mission pointer: {visible(fleet.mission_file)}")
     elif command in {"bot.show", "bot.capabilities"}:
         data["bot"] = _bot(context, context.bot_id, capabilities=command == "bot.capabilities")
+        if data["bot"]["display_name"]:
+            lines.append(f"Shown as: {data['bot']['display_name']}")
         lines.append(f"{context.bot_id}: {data['bot']['role']}; runtime permission enforcement unknown.")
+        lines.extend(_own_words(fleet.bots[context.bot_id], fleet))
         equipment = data["bot"]["effective_configuration"]["equipment"]
         lines.extend(f"Effective {kind}: {', '.join(equipment[kind]) or 'none'}"
                      for kind in ("expertise", "skills", "tools", "mcp"))
@@ -345,6 +409,12 @@ def dispatch(args) -> CommandOutput:
             line += (f", commands: {', '.join(item['hook'] for item in hooks['commands']) or 'none'}"
                      + ("" if hooks["matches_declaration"] else "; they do not match the declaration"))
         lines.append(line + ".")
+        if command == "bot.show":
+            from ..prompt_parts import size_lines, size_report
+            size = size_report(context.fleet.bots[context.bot_id], context.fleet, context.paths,
+                               full=getattr(args, "parts", False))
+            data["bot"]["claude_md_size"] = size
+            lines.extend(size_lines(size))
     else:
         projects = fleet.projects
         if command == "project.show":
@@ -355,9 +425,15 @@ def dispatch(args) -> CommandOutput:
         else:
             shown = [_project(context, projects[key]) for key in sorted(projects)]
             data.update(items=shown, next_cursor=None)
-        lines.extend(f"{item['key']}: {item['validation']['tier']} "
-                     f"({item['validation']['source']}); checks not observed." for item in shown)
-        lines.extend(f"{item['key']} folder: {item['directory']}" for item in shown if item["directory"])
-        lines.extend(f"Mission pointer: {item['mission_file']} (relative to {item['mission_base']})"
-                     for item in shown if item["mission_file"])
+        if not shown:
+            lines.append(f"Fleet {fleet.name} has no project.")
+        lines.extend(map(_project_line, shown))
+        if command == "project.show":
+            from ..project_work import project_lines
+            from .workstream import project_work
+
+            lines.extend(_project_details(shown[0]))
+            data["work"] = project_work(args, fleet.name, args.project_id)
+            lines.extend(project_lines(data["work"], fleet.name))
+    lines.extend(_changed_line(data["context"]["composition"], fleet))
     return CommandOutput(data, data["context"]["release"]["executing_release_id"], tuple(lines))

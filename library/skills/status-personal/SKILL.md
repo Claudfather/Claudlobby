@@ -7,7 +7,7 @@ argument-hint: "[full|mcp|cron|telegram]"
 
 # Status (personal-assistant variant)
 
-Full self-diagnostic for an always-on personal assistant. Extends the generic manager `status` skill with checks specific to a personal-life bot: cron jobs, briefing logs, portfolio / transaction snapshots.
+Full self-diagnostic for an always-on personal assistant. Extends the generic manager `selfcheck` skill with checks specific to a personal-life bot: cron jobs, briefing logs, portfolio / transaction snapshots.
 
 **This skill is a reference.** It assumes you've implemented a set of personal-assistant scripts under `<ASSISTANT_TOOLS_DIR>` (e.g., `~/assistant/`, `~/life-ops/`, etc.). Replace the placeholder paths with your actual tooling before installing.
 
@@ -31,19 +31,25 @@ cannot resolve; it never guesses.*
 
 ### 2. MCP Server Connectivity
 
-Test each MCP server with a lightweight read-only call. Run in parallel.
+Test each MCP server with a lightweight read-only call, and GitHub with `gh`. Run in parallel.
 
 | Server | Test |
 |--------|------|
 | Notion | `mcp__notion__API-get-self` |
 | Gmail | `mcp__<gmail_server_namespace>__gmail_get_profile` |
-| Calendar | `mcp__<calendar_server_namespace>__gcal_list_calendars` |
-| GitHub | `mcp__github__get_me` |
+| Calendar | `mcp__<calendar_server_namespace>__list_calendars` |
+| GitHub | `gh api graphql -f query='{viewer{login}}' --jq .data.viewer.login` |
 | Home Assistant | `mcp__homeassistant__get_version` |
 | Docker | `mcp__docker__list_containers` |
 | Telegram plugin | passive — confirm `mcp__plugin_telegram_telegram__reply` is available |
 
 Adjust the table to match your actual `.mcp.json` servers.
+
+For GitHub, the exit code of `gh` decides: `0` is a working login, and the name it prints is all you report of
+it. `4` means that no login is set up. With any other code the check failed, which need not be the login: report
+the text from `gh:` on or, where there is none, the first line. Without a `gh` login, use the GitHub server's
+tools where the team has them; the server that Claudlobby ships has none that names the login, so a read shows
+only whether its key works.
 
 ### 3. Cron Jobs
 

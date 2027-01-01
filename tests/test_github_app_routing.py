@@ -18,6 +18,7 @@ from claudlobby.config import (
     BotConfig,
     FleetConfig,
     GithubAppConfig,
+    GitProject,
     _merge_github_app,
     _parse_github_app,
 )
@@ -165,7 +166,7 @@ class TestGithubAppComposedText:
         both = self._render(
             tmp_path, monkeypatch, _app_bot(slug="my-app", bot_user_id=42)
         )
-        assert "name = my-app[bot]" in both
+        assert 'name = "Worker"' in both
         assert "email = 42+my-app[bot]@users.noreply.github.com" in both
         assert both.index("[include]") < both.index("[user]")
         for partial in (dict(slug="my-app"), dict(bot_user_id=42)):
@@ -198,7 +199,7 @@ class TestGithubAppComposedText:
 
         # org-scoped identity → fragment with the [user] block
         f = frag(_app_bot(slug="my-app", bot_user_id=42, orgs=["OrgA"]))
-        assert f and "name = my-app[bot]" in f
+        assert f and 'name = "Worker"' in f
         # host-generic identity → None (identity is inline/global, no fragment)
         assert frag(_app_bot(slug="my-app", bot_user_id=42)) is None
         # no identity → None
@@ -223,7 +224,7 @@ class TestGithubAppComposedText:
         bare = _bare_bot()
         conf2 = comp.compose_bot_conf(bare, fleet, make_paths(tmp_path))
         assert "GIT_CONFIG_GLOBAL" not in conf2
-        assert "$BOT_DIR/tools:$PATH" not in conf2
+        assert 'export PATH="$BOT_DIR/tools:$PATH"' in conf2  # every bot's gh is the wrapper
 
     def test_non_declaring_bot_composes_nothing_new(self, tmp_path, monkeypatch):
         # The dormancy pin: without github_app, the composed gitconfig for a
@@ -266,15 +267,14 @@ class TestPathAudit:
 
 
 class TestGhShim:
-    def test_shim_composed_for_app_bots_and_absent_otherwise(self, tmp_path):
+    def test_only_an_app_bots_wrapper_mints(self, tmp_path):
         bot = _app_bot()
         fleet = _fleet(bot)
         outputs = comp.compose_tool_outputs(bot, fleet, make_paths(tmp_path), tmp_path)
-        assert "gh" in outputs
         assert "mint-github-token.sh" in outputs["gh"]
         assert "exec" in outputs["gh"]
         bare = _bare_bot()
-        assert comp.compose_tool_outputs(bare, fleet, make_paths(tmp_path), tmp_path) == {}
+        assert "mint-github-token.sh" not in comp.compose_tool_outputs(bare, fleet, make_paths(tmp_path), tmp_path)["gh"]
 
     def test_shim_mints_and_execs_the_real_gh(self, tmp_path):
         # Behavioral: run the composed shim with a stub mint CLI (via
@@ -305,14 +305,20 @@ class TestGhShim:
         assert r.returncode == 0, r.stderr
         assert r.stdout == "ghs_SHIMMINT|pr list"
 
-    def test_shim_is_loud_when_mint_fails(self, tmp_path):
+    @pytest.mark.parametrize("args", [["pr", "list"], ["issue", "create", "-t", "T", "-b", "x"]])
+    def test_shim_is_loud_when_mint_fails(self, tmp_path, args):
+        """A failed login is the one thing that stops a call, a signed post included."""
         shim_dir = _shim_on_disk(tmp_path)
         (tmp_path / "lib").mkdir()
         _write_exec(tmp_path / "lib" / "mint-github-token.sh", "#!/bin/bash\nexit 1\n")
+        real_dir = tmp_path / "real-bin"
+        real_dir.mkdir()
+        _write_exec(real_dir / "gh", f"#!/bin/bash\ntouch {tmp_path}/gh-ran\n")
+        _write_exec(tmp_path / "lib" / "gh-post.sh", f"#!/bin/bash\ntouch {tmp_path}/gh-ran\n")
         r = subprocess.run(
-            [str(shim_dir / "gh"), "pr", "list"],
+            [str(shim_dir / "gh"), *args],
             env={
-                "PATH": f"{shim_dir}:{os.environ['PATH']}",
+                "PATH": f"{shim_dir}:{real_dir}:{os.environ['PATH']}",
                 "CLAUDLOBBY_ROOT": str(tmp_path),
                 "CLAUDLOBBY_NATIVE_DIR": str(tmp_path / "lib"),
             },
@@ -322,13 +328,14 @@ class TestGhShim:
         )
         assert r.returncode == 1
         assert "refusing to fall through" in r.stderr
+        assert not (tmp_path / "gh-ran").exists()
 
 
 class TestGithubAppRoutingResolvesForReal:
     """Real `git credential fill` against the composed file; the App helper is
     an on-disk COUNTING stub standing exactly where the composer bakes it."""
 
-    def _composed(self, tmp_path, monkeypatch, bot, app_body=None):
+    def _composed(self, tmp_path, monkeypatch, bot, app_body=None, fleet_name=None):
         lib = tmp_path / "lib"
         lib.mkdir(exist_ok=True)
         _write_exec(
@@ -349,13 +356,13 @@ class TestGithubAppRoutingResolvesForReal:
             "printf 'username=u\\npassword=HOST_DEFAULT\\n'\n",
         )
         user_cfg = tmp_path / "user.gitconfig"
-        user_cfg.write_text("[user]\n\temail = operator@example.com\n")
+        user_cfg.write_text("[user]\n\tname = Operator\n\temail = operator@example.com\n")
         monkeypatch.setattr(comp, "_resolve_gh_executable", lambda: str(gh_stub))
         monkeypatch.setattr(comp, "_operator_gitconfig", lambda: user_cfg)
         cfg = tmp_path / "composed.gitconfig"
         paths = make_paths(tmp_path)
         paths = replace(paths, package=replace(paths.package, native=lib))
-        cfg.write_text(comp.compose_bot_gitconfig(bot, paths))
+        cfg.write_text(comp.compose_bot_gitconfig(bot, paths, fleet_name))
         return cfg
 
     def _env(self, tmp_path, cfg, extra=None):
@@ -436,7 +443,7 @@ class TestGithubAppRoutingResolvesForReal:
 
     def test_per_org_identity_resolves_by_remote(self, tmp_path, monkeypatch):
         # #1300 killer test: with orgs:[OrgA] + identity, a repo whose remote is
-        # OrgA authors as <slug>[bot]; a repo on any other remote authors as the
+        # OrgA authors with the App's email; a repo on any other remote authors as the
         # operator — the multi-org bot's exact requirement, proven through real
         # git config resolution (mirrors the mini feasibility check).
         bot = _app_bot(slug="my-app", bot_user_id=42, orgs=["OrgA"])
@@ -480,6 +487,52 @@ class TestGithubAppRoutingResolvesForReal:
                 else "operator@example.com"
             )
             assert email == expected, f"{name} ({url}) -> {email}, expected {who}"
+
+    @pytest.mark.parametrize("bot, authors", [
+        # The App everywhere.
+        (_app_bot(slug="my-app", bot_user_id=42),
+         {"OrgA": "Worker <42+my-app[bot]@users.noreply.github.com>",
+          "OrgB": "Worker <42+my-app[bot]@users.noreply.github.com>"}),
+        # The App in one org and the owner's login in another.
+        (_app_bot(slug="my-app", bot_user_id=42, orgs=["OrgA"], creds={"OrgB": "ORG_B_PAT"}),
+         {"OrgA": "Worker <42+my-app[bot]@users.noreply.github.com>",
+          "OrgB": "Operator <operator@example.com>"}),
+        # The owner's login only.
+        (BotConfig(bot_id="worker", name="worker", expertise=["eng"],
+                   git_credentials={"OrgA": "ORG_A_PAT"}),
+         {"OrgA": "Operator <operator@example.com>",
+          "OrgB": "Operator <operator@example.com>"}),
+        # A bot with git projects, whose copies keep <bot>@<fleet>.invalid.
+        (BotConfig(bot_id="worker", name="worker", expertise=["eng"],
+                   projects=(GitProject("site", github="OrgA/site"),)),
+         {"OrgA": "Worker <worker@team.invalid>"}),
+        # Its own name, with a character git would read as the end of the name.
+        (replace(_app_bot(slug="my-app", bot_user_id=42), name='Jo "J" \\ #1'),
+         {"OrgA": 'Jo "J" \\ #1 <42+my-app[bot]@users.noreply.github.com>'}),
+    ], ids=["app", "app-and-owner", "owner", "project-copy", "quoted-name"])
+    def test_a_commit_is_authored_by_the_login_its_repository_uses(
+        self, tmp_path, monkeypatch, bot, authors
+    ):
+        """Step 7 of #3405, through real commits: the bot's name with the App's
+        email where the App answers, and everywhere else the author it had."""
+        cfg = self._composed(tmp_path, monkeypatch, bot, fleet_name="team")
+        if fragment := comp.compose_bot_gitconfig_app_identity(bot):
+            (cfg.parent / comp.GH_APP_IDENTITY_FILENAME).write_text(fragment)
+        env = {k: v for k, v in self._env(tmp_path, cfg).items()
+               if not k.startswith(("GIT_AUTHOR", "GIT_COMMITTER"))}
+        for org, author in authors.items():
+            repo = tmp_path / f"repo-{org}"
+            for args in (
+                ["init", "-q", str(repo)],
+                ["-C", str(repo), "remote", "add", "origin", f"https://github.com/{org}/x.git"],
+                ["-C", str(repo), "commit", "-q", "--allow-empty", "-m", "work"],
+            ):
+                subprocess.run(["git", *args], check=True, env=env, capture_output=True)
+            made = subprocess.run(
+                ["git", "-C", str(repo), "log", "-1", "--format=%an <%ae>|%cn <%ce>"],
+                check=True, env=env, capture_output=True, text=True,
+            ).stdout.strip()
+            assert made == f"{author}|{author}", org
 
     def test_insteadof_rewrites_ssh_remotes(self, tmp_path, monkeypatch):
         cfg = self._composed(tmp_path, monkeypatch, _app_bot(orgs=["OrgB"]))

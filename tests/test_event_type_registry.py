@@ -32,7 +32,7 @@ from pathlib import Path
 
 import pytest
 
-from claudlobby.plane.registries import SYSTEM_EVENT_SEVERITY
+from claudlobby.plane.registries import SYSTEM_EVENT_NAMED_BOTS, SYSTEM_EVENT_SEVERITY
 from tests.conftest import load_lib_module
 
 REPO = Path(__file__).resolve().parent.parent
@@ -96,6 +96,7 @@ LOCAL_WRAPPERS = {
     RS + "credential-echo-guard.sh": {"_event": 1},
     RS + "signal-guard.sh": {"_event": 1},
     RS + "vault-git-guard.sh": {"_event": 1},
+    RS + "keepalive.sh": {"_compact_carry_end": 1},
 }
 # A writer call whose type is a variable, keyed (file, writer, the argument as
 # written): the pattern that reads, from the script itself, every value the
@@ -119,6 +120,7 @@ FORWARDED_TYPES = {
     (RS + "credential-echo-guard.sh", "emit_fleet_event", '"$1"'): ("_event",),
     (RS + "signal-guard.sh", "emit_fleet_event", '"$1"'): ("_event",),
     (RS + "vault-git-guard.sh", "emit_fleet_event", '"$1"'): ("_event",),
+    (RS + "keepalive.sh", "emit_fleet_event", '"$1"'): ("_compact_carry_end",),
 }
 
 FENCE = re.compile(r"^[ \t]*```[^\n]*\n(.*?)^[ \t]*```", re.M | re.S)
@@ -211,7 +213,7 @@ def test_the_shell_scan_finds_the_writers():
     for t in ("bridge_down", "keepalive_restart", "disk_high", "orphan_browser_reaped",
               "source_behind", "vault_guard_denied", "auth_mint_failed", "audit_completed"):
         assert t in found, t
-    assert {name for _w, _l, name, _word in sites} == set(SHELL_WRITERS) | {"_event"}
+    assert {name for _w, _l, name, _word in sites} == set(SHELL_WRITERS).union(*LOCAL_WRAPPERS.values())
     assert any(p.parent != LIB for p in _runtime_shell_scripts())  # the walk is recursive
 
 
@@ -248,10 +250,25 @@ def test_a_call_after_each_command_start_word_is_read():
         assert got == ["after_word"], (word, got)
 
 
+@pytest.mark.pin("the registered event types", steps="SYSTEM_EVENT_SEVERITY in claudlobby/plane/registries.py")
 def test_every_literal_type_a_shell_writer_records_is_registered():
     missing = [f"{where}:{line} {name} {word[1]}" for where, line, name, word in _shell_sites()
                if word and word[1] is not None and word[1] not in SYSTEM_EVENT_SEVERITY]
     assert missing == [], ("register each in SYSTEM_EVENT_SEVERITY", missing)
+
+
+def test_a_type_whose_call_passes_names_is_found_by_them():
+    """`event list --bot` finds an alert or a notice by the bots it names only where the table has its type (#1585).
+    The key check is Python and records its list itself."""
+    doors, naming = {"emit_failure_alert", "emit_fleet_notice"}, set()
+    for where, code, _first_line, writers in _shell_texts():
+        for m in _call(doors & writers.keys()).finditer(code):
+            words = _words(code, m.end(), 4)  # <bots_dir> <type> <reason> [bot...]
+            if len(words) == 4:
+                naming.add(words[1][1] or f"{where}: {words[1][0]}")
+    keys = {"key_problem_opened", "key_problem_reminded", "key_problem_recovered", "key_unverified_reminded"}
+    assert naming | keys == {event for event, place in SYSTEM_EVENT_NAMED_BOTS.items() if place == "bots"}
+    assert SYSTEM_EVENT_NAMED_BOTS.keys() <= SYSTEM_EVENT_SEVERITY.keys()
 
 
 def test_every_variable_type_is_listed():
@@ -383,9 +400,15 @@ PY_WRITERS = {
     # #2145: the one Python spelling of emit_fleet_event's row, and its adopters.
     "claudlobby/plane/fleet_events.py": "fleet_event_request",
     "claudlobby/fleet_notification.py": "fleet_event_request",
+    "claudlobby/fleet_pause.py": "fleet_event_request",
+    "claudlobby/bot_leave_alone.py": "_event",
     "claudlobby/message_operations.py": "fleet_event_request",
     "claudlobby/native_session.py": "fleet_event_request",
     "claudlobby/key_problems.py": "fleet_event_request",
+    "claudlobby/usage_reading.py": "fleet_event_request",
+    # #3529: the managed updater's job, through emit_fleet_event in its own shell.
+    "claudlobby/git_update.py": "_record_event",
+    "claudlobby/github_signature.py": "_event",
 }
 
 

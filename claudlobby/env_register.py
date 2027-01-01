@@ -15,6 +15,9 @@ one host-tier PAT away on this estate, where two fleets carry a pristine
 ``export GITHUB_PAT=`` composer stub at the fleet tier. So BLANKED sorts first
 and is counted in the summary.
 
+For a named bot, what fleet.yaml gives it itself (``env:``, ``secret_files:``)
+lies on top of the four files, as the session reads it.
+
 No credential value is ever emitted. Rows carry a key, a tier, and a state.
 """
 
@@ -22,7 +25,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, NamedTuple
 
-from .env_tiers import ResolverUnavailable, resolve
+from .env_tiers import IN_FLEET_YAML, ResolverUnavailable, place, resolve, with_fleet_yaml
 
 if TYPE_CHECKING:
     from .config import FleetConfig
@@ -48,6 +51,7 @@ class RegisterRow(NamedTuple):
     means: str  #: declared credential source, or "operator" when none
     shadowed: tuple[str, ...]  #: tiers the winner overrode
     blanked: tuple[str, ...]  #: tiers that held a REAL value and lost to empty
+    set_by_bots: tuple[str, ...] = ()  #: without a bot: whom fleet.yaml gives it to
 
     @property
     def severity(self) -> int:
@@ -65,8 +69,9 @@ def build(fleet: FleetConfig, paths: Paths, bot: str | None = None,
           *, key: str | None = None) -> Register:
     """Derive the register for *bot* (or the fleet's shared tiers without one).
 
-    A named key may also be an operator variable assigned in a tier; an unknown
-    key raises KeyError. Omitting it retains the declared-variable register.
+    A named key may also be an operator variable assigned in a tier or set in
+    fleet.yaml; an unknown key raises KeyError. Omitting it retains the
+    declared-variable register.
 
     Declarations come from ``collect_env_contracts`` — the same walk that drives
     scaffolding and doctor — never a private scan, so the register cannot report
@@ -75,8 +80,16 @@ def build(fleet: FleetConfig, paths: Paths, bot: str | None = None,
     from .composer import collect_env_contracts
 
     declared = {ev.name: ev for ev in collect_env_contracts(fleet, paths)}
-    resolved = resolve(paths, bot_name=bot)
-    if key is not None and key not in declared and key not in resolved:
+    levels = resolve(paths, bot_name=bot)
+    own = fleet.bots.get(bot) if bot else None
+    resolved = with_fleet_yaml(levels, bot, own, paths) if own else levels
+
+    def set_by_bots(name: str) -> tuple[str, ...]:
+        if bot:
+            return ()
+        return tuple(b for b, c in fleet.bots.items() if name in (c.env or {}) or name in (c.secret_files or {}))
+
+    if key is not None and key not in declared and key not in resolved and not set_by_bots(key):
         raise KeyError(key)
     tiers = tuple(
         (t.tier, str(t.path) if t.path else "-", t.state)
@@ -108,13 +121,14 @@ def build(fleet: FleetConfig, paths: Paths, bot: str | None = None,
                 means=_means(fleet, name, bot),
                 shadowed=shadowed,
                 blanked=blanked,
+                set_by_bots=set_by_bots(name),
             )
         )
 
     # A key sitting in a tier that no contract declares. Reported, never
     # actioned: it is usually legitimate (an operator's own variable), but it is
     # also what a renamed contract key leaves behind, and nothing else says so.
-    undeclared = tuple(sorted(set(resolved) - set(declared)))
+    undeclared = tuple(sorted(set(levels) - set(declared)))
 
     rows.sort(key=lambda r: (r.severity, r.name))
     return Register(tuple(rows), bot, tiers, undeclared)
@@ -164,15 +178,20 @@ def format_report(reg: Register) -> str:
         return "\n".join(out)
 
     width = max(len(r.name) for r in reg.rows)
+    tier_width = max(6, *(len(r.tier) for r in reg.rows))
     out.append(
-        f"{'VAR'.ljust(width)}  {'STATE':8} {'TIER':6} {'MEANS':14} "
+        f"{'VAR'.ljust(width)}  {'STATE':8} {'TIER':{tier_width}} {'MEANS':14} "
         f"{'STUB':6} DECLARED BY"
     )
     for r in reg.rows:
         line = (
-            f"{r.name.ljust(width)}  {r.state:8} {r.tier:6} {r.means:14} "
+            f"{r.name.ljust(width)}  {r.state:8} {r.tier:{tier_width}} {r.means:14} "
             f"{r.scaffold_tier:6} {r.declared_by}"
         )
+        if r.tier in IN_FLEET_YAML:
+            line += f"  {place(r.tier, reg.bot)}"
+        if r.set_by_bots:
+            line += f"  fleet.yaml sets it for: {', '.join(r.set_by_bots)}"
         if r.blanked:
             line += f"  <-- EMPTY here overrides a real value at: {', '.join(r.blanked)}"
         elif r.shadowed:
@@ -202,10 +221,12 @@ def format_report(reg: Register) -> str:
 
 
 def exits_nonzero(reg: Register) -> bool:
-    """Only BLANKED. UNSET is an ordinary un-filled credential and failing on it
-    would train an operator to ignore the command, taking the real signal with
-    it — the same reasoning that keeps host credentials reconcile's UNKNOWN at rc 0."""
-    return any(r.state == BLANKED for r in reg.rows)
+    """Only BLANKED, and only by a file. UNSET is an ordinary un-filled credential
+    and failing on it would train an operator to ignore the command, taking the
+    real signal with it — the same reasoning that keeps host credentials
+    reconcile's UNKNOWN at rc 0. An empty value written in fleet.yaml is composed
+    as it stands and can be meant, so its row reads BLANKED and passes."""
+    return any(r.state == BLANKED and r.tier not in IN_FLEET_YAML for r in reg.rows)
 
 
 __all__ = [

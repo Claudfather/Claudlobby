@@ -46,7 +46,7 @@ Select the stalest repo — either from a fleet-maintained tracker or by inspect
 ```bash
 # Option A: fleet-state ledger, if you maintain last_swept per repo
 jq -r '.sweeps | to_entries | sort_by(.value.last_swept) | .[0].key' \
-  ~/claudlobby/state/fleet-state.json
+  "$CLAUDLOBBY_ROOT/state/fleet-state.json"
 
 # Option B: pick the repo with the most days since last commit to main
 for repo in <FLEET_REPOS>; do
@@ -133,10 +133,10 @@ field, four self-reported ones.
 
 **IMPORTANT: The subagent needs full permissions.** It will:
 - Read many files (Glob, Grep, Read)
-- Create GitHub issues (`mcp__github__create_issue`)
+- Create GitHub issues (`gh issue create`)
 - Invoke another skill via the Skill tool
 
-If issue creation fails due to permissions, the sweep fails silently. Ensure GitHub MCP tools are in the allow list.
+If issue creation fails due to permissions, the sweep fails silently. Make sure that the bot may run `gh issue create`. Without a `gh` login, use the GitHub server's tools where the team has them.
 
 **Step 5: Record the sweep**
 
@@ -179,7 +179,7 @@ failed sweep parks the repo for a full cycle on work that never happened.
 
 **Step 6: Report**
 
-Post a concise Telegram summary (`parseMode: "Markdown"`) with:
+Post a concise plain-text Telegram summary with:
 - Repo swept
 - Audit type
 - Count of findings

@@ -19,6 +19,7 @@ import pytest
 from claudlobby import brief as brief_mod
 from claudlobby import task_operations as tasks
 from claudlobby.brief import _workstream_section, build_brief, format_brief, plane_session
+from claudlobby.goal_tasks import read_goal
 from claudlobby.report_payload import ReportPayload
 from claudlobby.task_state import read_tasks
 from claudlobby.workstream_operations import WorkstreamError, _reader, apply as workstream_apply
@@ -247,16 +248,19 @@ def test_each_workstream_list_is_cut_and_labeled_on_its_own(estate, monkeypatch)
 
 
 def test_workstream_show_prints_its_open_tasks_and_its_close(estate):
-    ctx, _conn = estate
+    ctx, conn = estate
     own = tasks.admit(ctx, str(uuid4()), title="Shown")
-    wid = own.task.workstream_id
-    text = format_show(_registry(ctx)[wid])
-    assert f"tasks:    {own.task_id}" in text and f"open:     {own.task_id}" in text
-    assert "closed:" not in text
+
+    def shown():
+        entry = _registry(ctx)[own.task.workstream_id]
+        return entry, format_show(entry, read_goal(conn, entry["task_ids"], root=ctx.root, host_uid=ctx.host_uid,
+                                                   fleet_uid=ctx.fleet_uid))
+
+    text = shown()[1]
+    assert f"queued: 1\n  {own.task_id} Shown | nobody\n" in text and "closed:" not in text
     tasks.withdraw(ctx, str(uuid4()), own.task_id, reason="Not needed")
-    entry = _registry(ctx)[wid]
-    text = format_show(entry)
-    assert "open:     none" in text
+    entry, text = shown()
+    assert f"ended: 1\n  {own.task_id} Shown | cancelled by manager | no pull request\n" in text
     assert f"closed:   {entry['closed_ts']} by task:{own.task_id}" in text
 
 

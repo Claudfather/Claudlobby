@@ -59,6 +59,7 @@ Valid stages:
 - `gate` — produce GATE.md (milestone definitions)
 - `dispatch` — fire opening dispatches to each manager
 - `monitor` — start the 15-min poll cron with the initiative's MONITOR prompt
+- `pause` — delete the monitor cron (CronDelete) and mark STATE.md `status: paused`
 - `synthesize` — consolidate cross-fleet findings at a gate boundary; produce `synthesis/<date>.md`
 - `close` — run cross-fleet retro; produce RETRO.md; codify lessons to MEMORY.md
 

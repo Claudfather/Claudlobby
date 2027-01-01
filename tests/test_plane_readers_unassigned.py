@@ -47,6 +47,25 @@ def test_unassigned_lists_the_idle_worker_from_the_plane(tmp_path):
     assert int(rts) == _epoch(done) and int(idle) == NOW_EPOCH - int(rts)
 
 
+def test_a_report_of_todays_commands_counts(tmp_path):
+    """The check looked for a report's status under the old door's ref alone. The commands record
+    `report:<message>`, so it found none, and no worker that had finished was ever listed (#2389)."""
+    from claudlobby.plane.emit_api import emit_batch
+    from claudlobby.plane.ids import mint_event_id, mint_msg_id
+    from claudlobby.report_payload import ReportLink, ReportPayload, encode_report_facts
+    root, paths, _, _ = _scene(tmp_path)
+
+    def listed_after(status, at, link=None):
+        emit_batch(root, encode_report_facts(
+            ReportPayload(status, summary="r"), fleet=F, sender=f"bot:{F}/w1", recipient=f"bot:{F}/mgr",
+            msg_id=mint_msg_id(), event_ids=(mint_event_id(), mint_event_id()), occurred_at=at, link=link))
+        return [(bot, task, said) for bot, _, _, task, said in map(str.split, _idle(root).splitlines())]
+    linked = ReportLink(WI2, ASG2, "completed")
+    assert listed_after("completed", "2026-09-02T13:00:00Z", linked) == [("w1", "t-2-bbbb", "completed")]
+    assert listed_after("progress", "2026-09-02T13:30:00Z") == []           # the newest report is not terminal
+    assert listed_after("failed", "2026-09-02T14:00:00Z") == [("w1", "-", "failed")]
+
+
 def test_a_dispatch_after_the_report_clears_it(tmp_path):
     root, paths, _, _ = _scene(tmp_path)
     _report(root, WI2, ASG2, "2026-09-02T13:00:00Z")

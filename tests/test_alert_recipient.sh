@@ -77,6 +77,9 @@ assert_eq "a COLLIDING id refuses rather than picking one (#526)" "1" "$?"
 assert_eq "and prints nothing to resolve against" "" "$(bot_dir_for_id ravi 2>/dev/null)"
 bot_dir_for_id nosuch >/dev/null 2>&1
 assert_eq "an absent id refuses" "1" "$?"
+# #2484: before bash 5.1 (BASH_COMPAT=5.0) a here-document is a temporary file.
+assert_eq "a unique id resolves when no byte gets into a file" "$T/local/home/zeta/runtime/bots/solo" \
+    "$(trap '' XFSZ; ulimit -S -f 0; BASH_COMPAT=5.0; bot_dir_for_id solo)"
 
 echo "== the defect is still reachable, and still lexical =="
 _hit=$(first_bot_with_conf_any_fleet "$T/runtime/bots" MANAGER_TMUX)

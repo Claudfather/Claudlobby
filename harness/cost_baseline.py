@@ -116,8 +116,8 @@ def prime_recipient(cli, env, root):
         details.extend(f"{key}={data[key]!r}" for key in fields if data.get(key) is not None)
         raise RuntimeError(f"canary control send unverified ({', '.join(details)})")
     deadline = time.monotonic() + 15
-    # No history returns immediately. Once the hook stages its proof,
-    # let the public read wait for ingest within the same observation window.
+    # The public read waits for the hook's proof and its ingest within the same
+    # observation window.
     reason = "timeout"
     while (remaining := deadline - time.monotonic()) > 0:
         try:

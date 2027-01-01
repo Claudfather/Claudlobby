@@ -41,14 +41,14 @@ def _env(bot: Path | None) -> dict[str, str]:
 
 
 def _run(
-    bot: Path | None, payload: str, script: Path = HOOK
+    bot: Path | None, payload: str, script: Path = HOOK, **env: str
 ) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["bash", str(script)],
         input=payload,
         capture_output=True,
         text=True,
-        env=_env(bot),
+        env={**_env(bot), **env},
         timeout=30,
     )
 
@@ -172,9 +172,9 @@ os.unlink = unlink
 """
     python = shutil.which("python3", path="/usr/bin:/bin")
     stub.parent.mkdir()
-    # The hook runs `python3 -S -E -c PROGRAM RECORD`: the same, with the hold before it.
+    # The hook runs `python3 -I -S -c PROGRAM RECORD`: the same, with the hold before it.
     stub.write_text(
-        f'#!/bin/bash\nexec {python} -S -E -c {shlex.quote(hold)}"$4" "$5"\n'
+        f'#!/bin/bash\nexec {python} -I -S -c {shlex.quote(hold)}"$4" "$5"\n'
     )
     stub.chmod(0o755)
     env = {**_env(bot), "PATH": f"{stub.parent}:/usr/bin:/bin"}
@@ -218,6 +218,59 @@ def test_without_the_lock_a_stop_removes_nothing_and_a_limit_is_recorded(bot):
         (bot / "data").chmod(0o700)
 
 
+REFUSED = _payload("StopFailure", error="authentication_failed",
+                   last_assistant_message="Please run /login · API Error: 401 OAuth token has expired.")
+
+
+def test_a_refused_sign_in_is_recorded_until_a_turn_succeeds(bot):
+    marker = bot / "data/.signed-out"
+    _prompt(bot)
+    r = _run(bot, REFUSED)
+    assert (r.returncode, r.stdout) == (0, "")
+    assert abs(int(marker.read_text()) - time.time()) < 60 and not (bot / "data/.usage-limit").exists()
+    _run(bot, STOP)  # the same turn's own Stop: nothing succeeded
+    assert marker.exists()
+    marker.write_text("1791578400\n")
+    os.utime(marker, (1, 1))
+    _prompt(bot)
+    _run(bot, REFUSED)  # refused again: since the first, and dated by the newest
+    assert marker.read_text() == "1791578400\n" and time.time() - marker.stat().st_mtime < 60
+    os.utime(marker, (1, 1))
+    _run(bot, _payload("StopFailure", error="server_error", last_assistant_message="API Error: 529"))
+    assert marker.exists()
+    _run(bot, STOP)
+    assert not marker.exists()
+
+
+def test_an_account_limit_after_a_new_sign_in_is_not_a_refused_sign_in(bot):
+    _prompt(bot)
+    _run(bot, REFUSED)
+    _run(bot, LIMIT)  # no input since the refusal: it proves nothing about it
+    assert (bot / "data/.signed-out").exists()
+    os.utime(bot / "data/.signed-out", (1, 1))
+    _prompt(bot)
+    _run(bot, LIMIT)
+    assert not (bot / "data/.signed-out").exists() and (bot / "data/.usage-limit").exists()
+
+
+def test_a_refusal_keeps_when_its_session_started(bot):
+    marker, spawn = bot / "data/.signed-out", bot / "data/.spawn"
+    spawn.touch()
+    os.utime(spawn, ns=(5, 1791578400123456789))
+    marker.write_text("1791578000\n")
+    _run(bot, REFUSED)
+    assert marker.read_text() == "1791578000\n1791578400123456789\n"
+    os.utime(spawn, ns=(5, 1791578500000000000))
+    _run(bot, REFUSED)  # another session, refused as well: the first time stays
+    assert marker.read_text() == "1791578000\n1791578500000000000\n"
+
+
+def test_a_damaged_refusal_record_starts_again_at_the_next_refusal(bot):
+    (bot / "data/.signed-out").write_bytes(b"\xffnot a time")
+    _run(bot, REFUSED)
+    assert abs(int((bot / "data/.signed-out").read_text()) - time.time()) < 60
+
+
 @pytest.mark.parametrize("payload", [
     "", "not json", "[]", _payload("SessionStart"),
     # The common case, answered before python starts: a turn that ended with no record to clear.
@@ -256,3 +309,45 @@ def test_it_is_composed_for_stopfailure_and_stop():
             event,
             commands,
         )
+
+
+# --- with no room for a temporary file ------------------------------------------------
+
+
+@pytest.fixture
+def no_here_documents(tmp_path):
+    """Shell settings under which bash cannot make a here-document: no byte gets into a file, and BASH_COMPAT=5.0 makes
+    a here-document a temporary file, as in the bash 3.2 that macOS ships. The hook's Python is started with the limit
+    lifted, so that it can write its record."""
+    limit = tmp_path / "no-bytes"  # bash reads it before the script
+    limit.write_text("trap '' XFSZ\nulimit -S -f 0\n")
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    python = shutil.which("python3", path=_env(None)["PATH"])
+    shim = bindir / "python3"
+    shim.write_text(f'#!/bin/sh\nulimit -S -f "$(ulimit -H -f)"\nexec {shlex.quote(python)} "$@"\n')
+    shim.chmod(0o755)
+    env = {"PATH": f"{bindir}:{_env(None)['PATH']}", "BASH_ENV": str(limit), "BASH_COMPAT": "5.0"}
+    tried = subprocess.run(["bash", "-c", "read -r _ <<A\nx\nA"], env=env, capture_output=True, timeout=30)
+    assert tried.returncode != 0, "this bash still makes a here-document, so the test would show nothing"
+    return env
+
+
+def test_a_limit_is_recorded_where_no_temporary_file_can_be_made(bot, no_here_documents):
+    done = _run(bot, LIMIT, **no_here_documents)
+    assert (done.returncode, done.stdout) == (0, ""), done.stderr
+    assert _record(bot) == LINE
+
+
+def test_a_refused_sign_in_is_recorded_where_no_temporary_file_can_be_made(bot, no_here_documents):
+    done = _run(bot, _payload("StopFailure", error="authentication_failed"), **no_here_documents)
+    assert (done.returncode, done.stdout) == (0, ""), done.stderr
+    assert (bot / "data/.signed-out").is_file()
+
+
+def test_a_newer_turn_clears_the_record_where_no_temporary_file_can_be_made(bot, no_here_documents):
+    _earlier_stop(bot)
+    _prompt(bot)
+    done = _run(bot, STOP, **no_here_documents)
+    assert (done.returncode, done.stdout) == (0, ""), done.stderr
+    assert not (bot / "data/.usage-limit").exists()

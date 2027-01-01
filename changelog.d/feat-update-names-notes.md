@@ -1,0 +1,3 @@
+### Added — An update names the notes to leave a bot alone before it ends them
+
+`claudlobby update` and `claudlobby host update apply` restart every running bot, also one with a note from `bot leave-alone`, and that ends the note. They now name each such note once, when they begin: the bot, until when, who set it and why. No bot is stopped at that moment, and Ctrl-C still ends the preparation. The line asks nothing and holds no update up. After five notes it says how many more there are. With `--json` it goes to standard error. `config apply` ends a note without naming it, as before. The installed version prints the line, so it shows from the update after the one that brings it. (#4075)

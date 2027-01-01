@@ -7,7 +7,7 @@ of a fleet-controlled file (an ``open()`` + ``.read()``, a ``json.load(s)`` /
 ``yaml.safe_load``, a ``.read_text()``) is a new source surface that could
 smuggle an unguarded absolute path past the guard.
 
-This test AST-scans every file-read call in composer.py + config.py and fails
+This test AST-scans every file-read call in composer.py + config.py + connectors.py and fails
 when the set changes — forcing a conscious decision: route the new source
 through ``path_audit.audit_bot_sources`` (or the grant/fragment choke), or record
 it here as a documented exempt (a tool ``.j2`` body, a prose charter, or
@@ -17,7 +17,10 @@ pre-existing runtime state — none of which is a fleet.yaml-shaped source).
 from __future__ import annotations
 
 import ast
+import sys
 from pathlib import Path
+
+import pytest
 
 import claudlobby
 from claudlobby.path_audit import denied_source_paths
@@ -30,15 +33,19 @@ _PKG = Path(claudlobby.__file__).parent
 # is AST-based, not a text regex, so a new read cannot slip past on spelling — a
 # plain ``open() + .read()`` or ``json.load(fh)`` (no trailing ``s``) registers
 # just like ``json.loads`` / ``.read_text()`` did (#731; the old regex missed both).
-_READ_METHODS = {"read", "read_text", "read_bytes", "readlines"}
-_PARSE_METHODS = {"load", "loads", "safe_load"}
+# ``yaml.SafeLoader(...)`` counts as a parse too, and so does each call of
+# config.py's own ``_read_document``, which parses with it: by its bare name and
+# as ``config._read_document(...)``.
+_READ_CALLS = {"open", "_read_document"}
+_READ_METHODS = {"read", "read_text", "read_bytes", "readlines", "_read_document"}
+_PARSE_METHODS = {"load", "loads", "safe_load", "SafeLoader"}
 _PARSE_BASES = {"json", "yaml", "tomllib", "pickle"}
 
 
 def _is_read_call(node: ast.Call) -> bool:
     func = node.func
     if isinstance(func, ast.Name):
-        return func.id == "open"
+        return func.id in _READ_CALLS
     if isinstance(func, ast.Attribute):
         if func.attr in _READ_METHODS:
             return True
@@ -64,11 +71,16 @@ _BLESSED_RAW_READS = {
     # config.py — fleet.yaml / system.yaml parse. The parsed BotConfig feeds
     # audit_bot_sources (the dataclass walk); system.yaml is asserted L1-clean below.
     ("config.py", "yaml.safe_load(f)"),
+    # _read_document gives what yaml.safe_load gives and names the keys that stand
+    # twice. This is its parser; each call of it is listed with the file it reads.
+    ("config.py", "yaml.SafeLoader(source)"),
+    # load_projects: the parsed document takes the _project_document validation.
+    ("config.py", "_read_document(f,projects_yaml.name,[]ifdoubledisNoneelsedoubled)"),
     # load_fleet reads fleet.yaml's bytes once (#2267): the raw bytes are inspected
     # only for emptiness and length, and the parsed document takes the same
     # _fleet_document -> BotConfig audit path as the yaml.safe_load(f) it replaced.
     ("config.py", "fleet_yaml.read_bytes()"),
-    ("config.py", "yaml.safe_load(text)"),
+    ("config.py", "_read_document(text,fleet_yaml.name,doubled)"),
     # config explain rereads the already selected, validated fleet manifest
     # solely to distinguish authored scalar declarations from defaults. The
     # parsed values never become grants or paths; effective values still come
@@ -79,20 +91,19 @@ _BLESSED_RAW_READS = {
     # Staging now validates and renders the SAME captured bytes before sealing;
     # fleet values pass the existing BotConfig source audit, while projects use
     # the same _project_document validation as the authoring loader.
-    ("config.py", "yaml.safe_load(fleet_content)"),
-    ("config.py", "yaml.safe_load(projects_content)"),
-    # composer.py — MCP fragment loads feed audit_bot_sources(fragments=...);
-    # grant/integration frontmatter reads feed the grant choke; template / prose /
-    # runtime-state reads are exempt-as-code (tool .j2 → #703) or non-source.
-    ("composer.py", "frag_path.read_text()"),
-    ("composer.py", "json.loads(frag_path.read_text())"),
+    ("config.py", "_read_document(fleet_content,fleet_yaml.name,doubled)"),
+    ("config.py", "_read_document(projects_content,projects.name,doubled)"),
+    # connectors.py — the one read of a service's files (#3402). Its fragments
+    # feed audit_bot_sources(fragments=...), its guides' frontmatter the grant choke.
+    ("connectors.py", "path.read_text()"),
+    # The parse of that same text, when it is a connector.yaml.
+    ("connectors.py", "yaml.load(text,Loader=_PackLoader)"),
+    # composer.py — template / prose / runtime-state reads are exempt-as-code
+    # (tool .j2 → #703) or non-source.
     ("composer.py", "template_path.read_text()"),
     ("composer.py", "charter.read_text()"),
     ("composer.py", "access_path.read_text()"),
     ("composer.py", "json.loads(access_path.read_text())"),
-    ("composer.py", "int_path.read_text()"),
-    ("composer.py", "env_path.read_text()"),
-    ("composer.py", "dotenv.read(env_path)"),
     # The selected account's settings.json supplies only enabledPlugins keys.
     # Compose validates it as a string-to-bool map, then sets each key's value
     # from this bot's selected equipment; the account's bools are not grants,
@@ -160,19 +171,13 @@ _BLESSED_RAW_READS = {
     # validating loader: a sibling fleet with a broken manifest must not be able
     # to fail this fleet's generate, nor silently empty the guard.
     ("composer.py", "manifest.read_text(encoding='utf-8')"),
-    # composer.py — the Layer 0b ~/.env lint (#1665). composed_text_sources
-    # reads the markdown a bot is TOLD (library items, expertise, voice, the
-    # charter, skill .md files) so validate and freshbox can name a line that
-    # runs `source ~/.env`. A lint over prose, the charter read's category:
-    # nothing read becomes a path, a grant or composed output. The variable
-    # name is site-specific on purpose, since this set keys on the expression.
-    ("composer.py", "told.read_text(encoding='utf-8')"),
     ("composer.py", "yaml.safe_load(manifest.read_text(encoding='utf-8'))"),
 }
 
 
+@pytest.mark.pin("the file reads in config.py, composer.py and connectors.py", steps="_BLESSED_RAW_READS in tests/test_source_guard_tripwire.py")
 def test_no_unguarded_raw_source_reads():
-    found = _scan("config.py") | _scan("composer.py")
+    found = _scan("config.py") | _scan("composer.py") | _scan("connectors.py")
     new = found - _BLESSED_RAW_READS
     gone = _BLESSED_RAW_READS - found
     assert not new, (
@@ -183,6 +188,19 @@ def test_no_unguarded_raw_source_reads():
     assert not gone, (
         f"Blessed raw-read site(s) removed — update _BLESSED_RAW_READS:\n{sorted(gone)}"
     )
+
+
+@pytest.mark.parametrize("name", ["_read_document", "config._read_document"])
+def test_a_later_read_through_read_document_turns_the_list_red(tmp_path, monkeypatch, name):
+    for module in ("config.py", "composer.py", "connectors.py"):
+        (tmp_path / module).write_text((_PKG / module).read_text())
+    monkeypatch.setattr(sys.modules[__name__], "_PKG", tmp_path)
+    test_no_unguarded_raw_source_reads()  # an unchanged copy holds
+    with (tmp_path / "composer.py").open("a") as source:
+        source.write(f"\n\ndef later(text):\n    return {name}(text, 'later.yaml', [])\n")
+    with pytest.raises(AssertionError, match="New raw parse/read site") as red:
+        test_no_unguarded_raw_source_reads()
+    assert f"{name}(text,'later.yaml',[])" in str(red.value)
 
 
 def _find_system_yaml() -> Path | None:

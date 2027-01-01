@@ -1,20 +1,17 @@
 #!/bin/sh
 # Immutable non-PTY admission prelude, then the ordinary installed owner guide.
 # One canonical <=1024-byte admission line; no EOF and no success prefix.
-# Only setup/status/api/computer and connector status/revoke/enroll. Trusted authenticated account; no same-UID/root sandbox.
+# Only setup/status/api/computer. Trusted authenticated account; no same-UID/root sandbox.
 # api: one typed owner operation; the server SSH_CONNECTION passes through unread.
 operation=owner-guide-v1
 if [ "$#" -eq 1 ] && [ "$1" = status ]; then operation=owner-guide-status-v1; fi
 if [ "$#" -eq 1 ] && [ "$1" = api ]; then operation=owner-api-v1; fi
 if [ "$#" -eq 1 ] && [ "$1" = computer ]; then operation=owner-guide-computer-v1; fi
-if [ "$#" -eq 1 ]; then
-    case "$1" in connector-status|connector-revoke|connector-enroll|connector-login) operation="owner-guide-$1-v1";; esac
-fi
 refuse() {
     printf '{"code":"%s","operation":"%s","retry":false,"schema_version":1,"state":"refused"}\n' "$1" "$operation"
 }
 if [ "$#" -ne 1 ]; then refuse invalid_request; exit 2; fi
-case "$1" in setup|status|api|computer|connector-status|connector-revoke|connector-enroll|connector-login) ;; *) refuse invalid_request; exit 2 ;; esac
+case "$1" in setup|status|api|computer) ;; *) refuse invalid_request; exit 2 ;; esac
 exec 3<<'FIXED_OPERATION_PYTHON'
 # BEGIN EMBEDDED PYTHON
 import configparser
@@ -83,7 +80,7 @@ def request(fd, deadline, action="setup"):
         value = json.loads(raw, object_pairs_hook=unique,
                            parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
         if (not isinstance(value, dict)
-                or set(value) - {"link_claude", "start_team", "answer", "project"} != {"schema_version", "expected_uid", "source_revision", "binding_sha256", "finish_setup"} | ({"update_record"} if action == "computer" else set())
+                or set(value) - {"link_claude", "start_team", "answer", "project", "run_team", "settings", "add_bot", "set_lead", "take_off"} != {"schema_version", "expected_uid", "source_revision", "binding_sha256", "finish_setup"} | ({"update_record"} if action == "computer" else set())
                 or "link_claude" in value and (action != "computer" or value["link_claude"] is not True)
                 # The team intent: only ever true on this line, never with link; its goal rides the start.
                 or "start_team" in value and (action != "computer" or value["start_team"] is not True or "link_claude" in value)
@@ -91,12 +88,22 @@ def request(fd, deadline, action="setup"):
                 or "answer" in value and (action != "computer" or value["answer"] is not True or "link_claude" in value or "start_team" in value)
                 # The project intent: only ever true on this line, never with another intent; its change rides the start.
                 or "project" in value and (action != "computer" or value["project"] is not True or "link_claude" in value or "start_team" in value or "answer" in value)
+                # The running-team intent: only ever true on this line, never with another intent; what to do rides the start.
+                or "run_team" in value and (action != "computer" or value["run_team"] is not True or "link_claude" in value or "start_team" in value or "answer" in value or "project" in value)
+                # The settings intent: only ever true on this line, never with another intent; its values ride the start.
+                or "settings" in value and (action != "computer" or value["settings"] is not True or "link_claude" in value or "start_team" in value or "answer" in value or "project" in value or "run_team" in value)
+                # The new-bot intent: only ever true on this line, never with another intent; the bot rides the start.
+                or "add_bot" in value and (action != "computer" or value["add_bot"] is not True or "link_claude" in value or "start_team" in value or "answer" in value or "project" in value or "run_team" in value or "settings" in value)
+                # The lead intent: only ever true on this line, never with another intent; the bot that leads rides the start.
+                or "set_lead" in value and (action != "computer" or value["set_lead"] is not True or "link_claude" in value or "start_team" in value or "answer" in value or "project" in value or "run_team" in value or "settings" in value or "add_bot" in value)
+                # The off intent: only ever true on this line, never with another intent; the bot that leaves rides the start.
+                or "take_off" in value and (action != "computer" or value["take_off"] is not True or "link_claude" in value or "start_team" in value or "answer" in value or "project" in value or "run_team" in value or "settings" in value or "add_bot" in value or "set_lead" in value)
                 or type(value["schema_version"]) is not int or value["schema_version"] != 1
                 or type(value["expected_uid"]) is not int or not 0 < value["expected_uid"] < 2**32 - 1
                 or not isinstance(value["source_revision"], str) or not re.fullmatch(SHA, value["source_revision"])
-                # Intent-first: a null binding only with the answer, team or project intent and no record; the computer reads its own.
+                # Intent-first: a null binding only with an intent but the link's and no record; the computer reads its own.
                 or not (value["binding_sha256"] is None and action == "computer" and value["update_record"] is None
-                        and ("answer" in value or "start_team" in value or "project" in value))
+                        and ("answer" in value or "start_team" in value or "project" in value or "run_team" in value or "settings" in value or "add_bot" in value or "set_lead" in value or "take_off" in value))
                 and (not isinstance(value["binding_sha256"], str) or not re.fullmatch(DIGEST, value["binding_sha256"]))
                 or wire(value) != raw):
             raise ValueError()
@@ -641,8 +648,8 @@ def validate(value, deadline, action="setup"):
                 or not isinstance(state["lock_sha256"], str) or not re.fullmatch(DIGEST, state["lock_sha256"])
                 or not recorded_python(state, python)
                 or value["binding_sha256"] is not None and hashlib.sha256(json.dumps({key: state[key] for key in BINDING_FIELDS}, sort_keys=True).encode()).hexdigest() != value["binding_sha256"]
-                or value["finish_setup"] is None and action not in {"api", "computer", "connector-status", "connector-revoke", "connector-enroll", "connector-login"} and state["ref"] != value["source_revision"]):
-            # The API, computer and connector modes carry no finish tuple: each is admitted at the
+                or value["finish_setup"] is None and action not in {"api", "computer"} and state["ref"] != value["source_revision"]):
+            # The API and computer modes carry no finish tuple: each is admitted at the
             # exact current installed source (source_check below) while the original
             # preparation binding, ref and receipt above stay verified unchanged; a
             # computer run at a later revision is admitted by its record in Python.
@@ -676,33 +683,25 @@ def validate(value, deadline, action="setup"):
 
 def main(action, fd=0):
     operation = {"status": "owner-guide-status-v1", "api": "owner-api-v1",
-                 "computer": "owner-guide-computer-v1",
-                 "connector-status": "owner-guide-connector-status-v1",
-                 "connector-revoke": "owner-guide-connector-revoke-v1",
-                 "connector-enroll": "owner-guide-connector-enroll-v1",
-                 "connector-login": "owner-guide-connector-login-v1"}.get(action, "owner-guide-v1")
+                 "computer": "owner-guide-computer-v1"}.get(action, "owner-guide-v1")
     deadline = time.monotonic() + 15
     def interrupted(_number, _frame):
         raise Refusal("inspection_unavailable")
     signal.signal(signal.SIGALRM, interrupted)
     signal.setitimer(signal.ITIMER_REAL, 15)
     try:
-        if action not in {"setup", "status", "api", "computer", "connector-status", "connector-revoke", "connector-enroll", "connector-login"} or os.isatty(fd) or os.isatty(1):
+        if action not in {"setup", "status", "api", "computer"} or os.isatty(fd) or os.isatty(1):
             raise Refusal("invalid_request", 2)
         if action == "api" and not os.environ.get("SSH_CONNECTION"):
             # Presence only. The admitted CLI alone parses and binds the server
             # tuple; nothing here supplies, rewrites or defaults it.
             raise Refusal("ssh_source_missing")
         value = request(fd, deadline, action)
-        if action in {"connector-status", "connector-revoke", "connector-enroll", "connector-login"} and value["finish_setup"] is not None:
-            raise Refusal("invalid_request", 2)
         python, launcher, data, environment = validate(value, deadline, action)
         # Exec the canonical stable launcher normally: its existing reader
         # lock, maintenance fence, parser and operator-context checks all run.
         signal.setitimer(signal.ITIMER_REAL, 0)
-        if action in {"connector-status", "connector-revoke", "connector-enroll", "connector-login"}:
-            route = ["setup", "--stdio-connector", action.removeprefix("connector-")]
-        elif action == "api":
+        if action == "api":
             route = ["api", "--stdio"]
         else:
             route = ["setup", {"status": "--stdio-status", "computer": "--stdio-computer"}.get(action, "--stdio")]
@@ -822,7 +821,6 @@ operation=owner-guide-v1
 [ "$1" != status ] || operation=owner-guide-status-v1
 [ "$1" != api ] || operation=owner-api-v1
 [ "$1" != computer ] || operation=owner-guide-computer-v1
-case "$1" in connector-status|connector-revoke|connector-enroll|connector-login) operation="owner-guide-$1-v1";; esac
 if ! darwin_existing_python "$(/usr/bin/id -u)"; then
     printf '{"code":"runtime_not_admitted","operation":"%s","retry":false,"schema_version":1,"state":"refused"}\n' "$operation"
     exit 6

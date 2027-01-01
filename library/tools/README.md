@@ -35,7 +35,7 @@ params:                       # optional — compose-time structure baked into t
     default: 7
   ledger_name:
     required: true            # no default → fleet.yaml must supply it
-env:                          # optional — runtime env contract (validator warns if unset)
+env:                          # optional — runtime env contract: keys the bot needs (host doctor and the key check say when one is missing)
   - SIMPLEFIN_ACCESS_URL
 ```
 
@@ -45,14 +45,14 @@ template around context vars: `SNAPSHOT_DIR = "{{ data_dir }}/{{ snapshot_subdir
 
 ### `env:` declares NAMES — and belongs in git
 
-The `env:` list holds env var **names**, never values, and a `tool.yaml` carrying it is a
+`env:` holds env var **names**, a list or just one, never values, and a `tool.yaml` carrying it is a
 **tracked, shared** file. `SIMPLEFIN_ACCESS_URL` above is committed; only the value lives in the
 gitignored `.env`.
 
 This trips people up because the var is credential-adjacent and often fleet-specific, which makes
 "put the declaration in the overlay" feel right. It is not: the name is the *interface* the
 validator warns against and an operator provisions from, so it has to be visible. Same rule as
-`library/mcp/*.json`, which are tracked while declaring `${GITHUB_PAT}`. Full statement of the
+`library/connectors/*/connector.yaml`, tracked while declaring `${GITHUB_PAT}`. Full statement of the
 contract: [`documentation/environment-variables.md`](../../documentation/environment-variables.md).
 
 A tool belongs in the shared `library/tools/` whenever the *pattern* generalizes, even if today only

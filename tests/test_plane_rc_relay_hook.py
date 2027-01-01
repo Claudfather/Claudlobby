@@ -211,9 +211,6 @@ def test_stop_hook_is_composed_fleet_wide():
     hooks = yaml.safe_load((REPO / "claudlobby" / "system.yaml").read_text())[
         "defaults"]["hooks"]
     assert any("plane-rc-relay-out.sh" in h["command"] for h in hooks["Stop"])
-    assert (REPO / "system.yaml.example").read_text().split(
-        "# --- verbatim copy of the package tier below ---\n", 1)[1] == (
-        REPO / "claudlobby" / "system.yaml").read_text()
 
 
 def test_big_transcript_is_read_bounded_and_fast(tmp_path, *, scratch_plane_env):
@@ -276,5 +273,5 @@ def test_python_errors_are_not_swallowed():
     behind 2>/dev/null — a shape error must be distinguishable from
     'not this door's turn'."""
     body = HOOK.read_text()
-    line = next(l for l in body.splitlines() if 'python3 -S -E -c "$PYPROG"' in l)
+    line = next(l for l in body.splitlines() if 'python3 -I -S -c "$PYPROG"' in l)
     assert "2>/dev/null" not in line

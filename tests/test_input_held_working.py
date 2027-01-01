@@ -48,7 +48,7 @@ def _first(r) -> int:
 
 
 def _tall_box() -> str:
-    """A box taller than the pane, in the shape tests/test_pane_send_verified.sh
+    """A box taller than the pane, in the shape tests/test_pane_send_box.sh
     measured (#2669): its top, prompt line included, is gone, and what stays in
     view is its last lines, its bottom rule and the footer."""
     lines = [f"  line {i} of a message taller than the pane" for i in range(9, 30)]
@@ -219,7 +219,7 @@ def _hold(data, now, *, first, stamp=0, turn=False):
 
 def _sweep(tmp_path, root, scratch_plane_env):
     lib = tmp_path / "lib"
-    if not lib.exists():
+    if not (lib / "fleet-pulse.sh").is_symlink():  # another lib there fails in _pulse_lib, never unnoticed (#1689)
         _pulse_lib(tmp_path, tmp_path / "pages")
     p = _pulse(root, lib, scratch_plane_env=scratch_plane_env)
     assert p.returncode == 0, p.stderr
@@ -323,6 +323,8 @@ def test_a_stale_hold_pages_nothing_and_a_cleared_box_ends_the_episode(
     pulse = root / "state" / "pulse"
     assert [m.name for m in pulse.glob("*w1*.held_alerted")], sorted(os.listdir(pulse))
     assert not list(pulse.glob("*w2*.held_alerted"))
+    [since] = pulse.glob("*w1*.held_alerted.since")
+    assert since.read_text() == f"{now - 10 * MIN}|0\n"  # as the box says; no manager got the notice (#1089)
     (paths.runtime_bots / "w1" / "data" / ".held").unlink()
     _sweep(tmp_path, root, scratch_plane_env)
-    assert not list(pulse.glob("*w1*.held_alerted")), sorted(os.listdir(pulse))
+    assert not list(pulse.glob("*w1*.held_alerted*")), sorted(os.listdir(pulse))

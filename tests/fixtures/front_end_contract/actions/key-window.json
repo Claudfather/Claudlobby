@@ -1,0 +1,144 @@
+{
+  "door": "POST /api/owner/connected/key-window",
+  "about": "A pass for the window in which a person types a key, or gives a team its GitHub App. The computer itself serves that window, and the website's page only opens it. A pass opens one window once and changes nothing by itself.",
+  "command_line": "`claudlobby connector keys set` asks for the same keys at a terminal of the person's own, and `claudlobby connector link github` opens the window for GitHub on the computer's own screen. Neither needs a pass.",
+  "guesses": {},
+  "cases": {
+    "for-one-key-of-a-team": {
+      "about": "The whole of a row's `help.window`, sent back as it came. The pass goes into the tab that `/workspace` opened.",
+      "world": "key_window",
+      "request": {
+        "post": "/api/owner/connected/key-window",
+        "body": {
+          "fleet": "web-app",
+          "bot": null,
+          "key": "LINEAR_API_KEY"
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "pass": "ppppppppppppppppppppppppppppppppppppppppppp",
+        "expires_in": 120
+      }
+    },
+    "for-one-bot-alone": {
+      "about": "A key that one bot has for itself.",
+      "world": "key_window",
+      "request": {
+        "post": "/api/owner/connected/key-window",
+        "body": {
+          "fleet": "web-app",
+          "bot": "lead",
+          "key": "LINEAR_API_KEY"
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "pass": "ppppppppppppppppppppppppppppppppppppppppppp",
+        "expires_in": 120
+      }
+    },
+    "for-several-keys": {
+      "about": "`key` is null: the window opens with a box in which a person pastes a list as YAML, TOML or `.env` lines.",
+      "world": "key_window",
+      "request": {
+        "post": "/api/owner/connected/key-window",
+        "body": {
+          "fleet": "web-app",
+          "bot": null,
+          "key": null
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "pass": "ppppppppppppppppppppppppppppppppppppppppppp",
+        "expires_in": 120
+      }
+    },
+    "for-a-github-app": {
+      "about": "`link` in place of `bot` and `key`: the window sends the person to GitHub to confirm an App for the team, and GitHub sends the browser back to the computer. For a team that has an App it shows how that one stands.",
+      "world": "key_window",
+      "request": {
+        "post": "/api/owner/connected/key-window",
+        "body": {
+          "fleet": "web-app",
+          "link": "github"
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "pass": "ppppppppppppppppppppppppppppppppppppppppppp",
+        "expires_in": 120
+      }
+    },
+    "a-field-too-many": {
+      "about": "Only these fields, and each in its form. An address has no place here.",
+      "world": "key_window",
+      "request": {
+        "post": "/api/owner/connected/key-window",
+        "body": {
+          "fleet": "web-app",
+          "bot": null,
+          "key": "LINEAR_API_KEY",
+          "computer": "https://studio.example.ts.net"
+        }
+      },
+      "status": 400,
+      "answer": {
+        "state": "invalid_request"
+      }
+    },
+    "over-the-websites-page": {
+      "about": "A session of a device that isn't on Tailscale. That device couldn't open the window either.",
+      "world": "key_window",
+      "request": {
+        "post": "/api/owner/connected/key-window",
+        "body": {
+          "fleet": "web-app",
+          "bot": null,
+          "key": "LINEAR_API_KEY"
+        }
+      },
+      "status": 403,
+      "answer": {
+        "state": "denied"
+      }
+    },
+    "no-session": {
+      "about": "The session has ended or never was. Connect again.",
+      "world": "key_window",
+      "request": {
+        "post": "/api/owner/connected/key-window",
+        "body": {
+          "fleet": "web-app",
+          "bot": null,
+          "key": "LINEAR_API_KEY"
+        }
+      },
+      "status": 403,
+      "answer": {
+        "state": "denied"
+      }
+    },
+    "the-computer-can-not-say": {
+      "about": "The computer can't look up who asks right now. Press again.",
+      "world": "key_window",
+      "request": {
+        "post": "/api/owner/connected/key-window",
+        "body": {
+          "fleet": "web-app",
+          "bot": null,
+          "key": "LINEAR_API_KEY"
+        }
+      },
+      "status": 503,
+      "answer": {
+        "state": "unavailable"
+      }
+    }
+  }
+}

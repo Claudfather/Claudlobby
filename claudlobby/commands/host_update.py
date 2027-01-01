@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict
 import os
 
+from ..caller_markers import BOT_SESSION, carries
 from ..command_result import CommandFailure, CommandOutput
 
 
@@ -27,6 +28,7 @@ def _named(exc: BaseException, data: dict) -> str | None:
     data["cause"] = failure_cause(exc)
     if isinstance(exc, UnitDriftError):
         data["drift"] = [dict(row) for row in exc.rows]
+        return exc.way_out
     return None
 
 
@@ -39,7 +41,7 @@ def dispatch(args) -> CommandOutput:
     from ..releases import ReleaseError
     from .releases import _host_root
 
-    if any(key in os.environ for key in ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE")):
+    if carries(BOT_SESSION):
         raise CommandFailure("conflict", "host update requires an operator or host timer context")
     if args.fleet or args.seed:
         raise CommandFailure("invalid_argument", "host update cannot select a fleet")

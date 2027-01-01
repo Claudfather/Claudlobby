@@ -156,7 +156,7 @@ FLEET_REQUIRED = {"communication", "work_item", "assignment", "transmission",
 # Field policy lives in plane/registries.py (the design's stated home) and is
 # imported here so validators ENFORCE from it — one SSOT, no duplicated caps
 # (round-5 F8: descriptive-only policy meant editing a cap changed nothing).
-from .registries import CONTENT_FIELDS, FIELD_POLICY, PR_ROLES  # noqa: E402  (re-export)
+from .registries import CONTENT_FIELDS, FIELD_POLICY, PR_ROLES, WIRE_TO_KIND  # noqa: E402  (re-export)
 from .capture_policy import body_proof  # noqa: E402  (the one proof owner)
 
 # BODY_CAP_BYTES retired (round-6): caps are read from FIELD_POLICY at call time.
@@ -386,6 +386,10 @@ class TaskEvent(_Strict):
     # together with it rather than leaking prose past the policy.
     reason: Optional[str] = None
     question: Optional[str] = None
+    #: On an `escalated` row only: this question waits until a person answers it, somebody takes it back or the
+    #: task ends, whatever else happens on the task. Absent on a question from before the field existed, which
+    #: waits only while it is the task's newest word.
+    stays: Optional[Literal[True]] = None
     by: Optional[str] = None
 
     # `by` is METADATA (it survives a metadata capture, or a card would say
@@ -622,6 +626,8 @@ class FleetPayload(_Strict):
     fleet_uid: Optional[str] = None
     alias: str
     service_prefix: str
+    # Absent for a team without one, so a daemon from before this field still takes the keyframe.
+    display_name: Optional[str] = None
     mission: Optional[str] = None
     mission_file: Optional[dict] = None
     manager: object                               # str | [str] — F5 scalar
@@ -685,6 +691,8 @@ class BotPayload(_Strict):
     bot_instance_uid: Optional[str] = None
     alias: str                                    # "bot:<fleet>/<name>"
     display_name: Optional[str] = None
+    # Which offered bot it was chosen as; absent without one, so an older daemon still takes the keyframe.
+    made_from: Optional[str] = None
     fleet_uid: Optional[str] = None
     account: str
     service: str
@@ -809,13 +817,7 @@ FAMILIES: dict[str, type[BaseModel]] = {
     "declaration": Declaration,
 }
 
-# Wire family -> physical events.kind where the two DIFFER — the spec-ruling-#8
-# fact (`workstream_event` is the one suffixed wire name) declared ONCE, here
-# beside FAMILIES where the wire contract lives. Both ingest consumers (the
-# insert mapping and duplicate-replay verification) import this; F4 was
-# exactly a second site missing the mapping, and a private copy in ingest.py
-# left the insert branch hardcoding the same fact separately (gauntlet round).
-WIRE_TO_KIND: dict[str, str] = {"workstream_event": "workstream"}
+# WIRE_TO_KIND, the wire family -> events.kind map, is declared in registries and re-exported above.
 
 
 class EmitRequest(_Strict):

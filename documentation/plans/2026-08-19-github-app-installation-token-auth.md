@@ -1,12 +1,15 @@
 ---
 title: GitHub App installation-token auth — port from a private org fork, then cut the fork over
 type: plan
-status: completed
+status: active
 owner: fleet owner
 created: 2026-08-19
+updated: 2026-12-22
 ---
 
 # GitHub App installation-token auth — port from a private org fork, then cut the fork over
+
+> **Status, audited 2026-12-22: IN PROGRESS.** Act 1 shipped. P8, retiring the private fork, is still open ([#1278](https://github.com/Claudfather/Claudlobby/issues/1278)).
 
 **Status:** completed 2026-08-20 — Act 1 shipped in full; Act 2 partially, with P8 parked. Outcomes recorded in §Outcome below; the plan body beneath it is preserved AS RATIFIED and is not retro-edited, so the record shows what was planned next to what happened.
 **Owned by:** fleet owner
@@ -92,7 +95,7 @@ Port the working **fleet-scope GitHub App auth stack** from the org fork into up
 ## Evidence
 
 - Fork stack (port source): the org fork at `63806236` — `lib/git-credential-botfarm`, `lib/mint-github-token.sh`, `lib/github-mcp-wrapper.py`, `library/mcp/github-app.json`, `lib/setup-git-creds-app.sh`, `documentation/runbooks/github-app-setup.md`, `documentation/examples/prevent-main-push-ruleset.json`, a creds-check fallback hunk. The fork wrapper and its creds-check hunk both mint via pathless `git credential fill` — the exact pattern the program invariant bans; both are rewritten in the port, not transplanted.
-- Upstream seam: `compose_bot_gitconfig` composer.py:535-649; `GIT_CONFIG_GLOBAL` gate composer.py:1064-1067; ordering pins tests/test_composer.py:4117-4399; parse rejections config.py:866-916; plan doc `2026-07-27-per-org-git-credential-routing.md` (its three ordering properties and J3 username decision are honored unchanged).
+- Upstream seam: `compose_bot_gitconfig` composer.py:535-649; `GIT_CONFIG_GLOBAL` gate composer.py:1064-1067; ordering pins tests/test_composer.py:4117-4399; parse rejections config.py:866-916; plan doc `archive/2026-07-27-per-org-git-credential-routing.md` (its three ordering properties and J3 username decision are honored unchanged).
 - **#1214 Phase 1 is MERGED** (#1226, commit `dc0c1d0`, an ancestor of this branch): `ContractVar` carries `secret`/`source` and `tier` is renamed `default_tier` (mcp_resolve.py:78-112); `library/mcp/github.json` already declares `secret: true, source: "cli:gh-token"`; `known_values.py:164-178` registers a **RESERVED `mint:github-app`** credential source ("adding minting later is one arm rather than a migration") and validator.py:574-581 warns it "resolves nothing yet — supply the value in a .env tier until the minting resolver ships". This plan engages that socket via **F9** rather than creating a parallel provenance surface.
 - Fragment mechanics: anchors library/mcp/README.md + path_audit.py:44-48 — **the braced form `${CLAUDLOBBY_ROOT}` is load-bearing**: the unbraced `$VAR` form dodges the `_VAR_RE` placeholder walk (mcp_resolve.py:24) and would silently falsify the audited-path claim; `doctor` PATH-checks `command` unexpanded (doctor.py:130-138); composed server name derives from the ENTRY name (`McpEntry.output_name`, config.py:411-415) → tools are `mcp__github-app__*`.
 - creds-check: `check_github_pat` lib/creds-check.sh:266-288 probes `/user` — correct for PATs, **wrong for `ghs_` installation tokens, which 403 there** ("Resource not accessible by integration"); the App probe endpoint is pinned in P4. Skip-escalation ladder :234-245; #1213 names the declared-and-absent gap and the host-global-state defect.
@@ -241,6 +244,6 @@ Area: auth/identity + composition + fleet ops · Effort: Act 1 ≈ 5–6 PRs (M/
 
 ## Companion plans
 
-- `2026-07-27-per-org-git-credential-routing.md` — the seam this extends; its three ordering properties and J3 are honored unchanged.
+- `archive/2026-07-27-per-org-git-credential-routing.md` — the seam this extends; its three ordering properties and J3 are honored unchanged.
 - #1214/#1226 — merged Phase 1 is the contract this plan writes against; F9 governs the reserved `mint:github-app` socket; the resolver arm stays #252's.
 - #252 — the per-bot destination; every Act-1 surface is built per-bot-ready so its second rung swaps credentials, not architecture.

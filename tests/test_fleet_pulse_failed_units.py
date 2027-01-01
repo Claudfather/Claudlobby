@@ -14,6 +14,7 @@ are a test double; no native manager is read.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 import platform
 import shlex
 import shutil
@@ -21,7 +22,7 @@ import subprocess
 
 import pytest
 
-from tests.test_fleet_pulse_browsers import Host
+from tests.test_fleet_pulse_browsers import APP, Host, _browser, _left_by
 from tests.conftest import constructed_env
 
 # These are normalized read rows, independent of the native manager/browser leg.
@@ -155,6 +156,7 @@ def test_a_run_in_progress_holds_an_open_episode_and_opens_none(host):
 
 def test_a_host_unit_is_recorded_once_a_host_on_its_own_anchor_and_paged_nowhere(host):
     host.fleet("G", "com.u", ["g1", "g2"])
+    host.pending()
     host.reads([unit("claudlobby-disk-monitor.service", scope="host")])
     for fleet in ("G", "F", "G", "F"):
         host.sweep(fleet)
@@ -229,7 +231,7 @@ def test_an_unbound_sweep_refuses_before_any_read_or_effect(host):
 
 
 @pytest.mark.parametrize("refused", [None, "--escalation", "--escalated", "missing_conf", "all_stopped", "unknown_stop", "service_read",
-                                       "route", "window", "no_route", "pane", "blank", "socket", "session", "peer", "--orphans"])
+                                       "route", "window", "no_route", "pane", "blank", "socket", "session", "peer", "--all"])
 def test_pulse_completion_requires_managed_members_and_readers(host, refused):
     """A dark reader still pages and exits cleanly, but cannot verify work."""
     directory, suffix = (("Library/LaunchAgents", "plist") if platform.system() == "Darwin"
@@ -271,10 +273,13 @@ def test_pulse_completion_requires_managed_members_and_readers(host, refused):
             for sock in sockets:
                 host.tmux_cmd("-L", sock, "kill-server")
         return
-    if refused == "--orphans":
-        (host.lib / "dispatch-overdue.py").write_text("import sys\nsys.exit(3 if '--orphans' in sys.argv else 0)\n")
+    if refused == "--all":
+        # The one read of the work past its deadline. Without it the members' lines are withheld too.
+        (host.lib / "dispatch-overdue.py").write_text(
+            "import sys\nprint('the plane is UNREACHABLE (stub)', file=sys.stderr)\n"
+            "sys.exit(3 if '--all' in sys.argv else 0)\n")
         host.sweep("F")
-        assert "done" not in observed.read_text().splitlines()
+        assert observed.read_text() == ""
         return
     if refused in ("pane", "blank", "socket", "session"):
         host.sweep("F")
@@ -310,7 +315,12 @@ def test_pulse_completion_requires_managed_members_and_readers(host, refused):
         assert observed.read_text().splitlines() == ["b1:com.t.b1:stopped", members[1], "done"]
         return
     if refused == "missing_conf":
+        host.prepare()
         (host.root / "local/F/runtime/bots/b1/bot.conf").unlink()
+        refused_run = host.launch("F")
+        assert refused_run.returncode != 0 and "roster" in refused_run.stderr
+        assert not observed.exists()
+        return
     elif refused in ("--escalation", "--escalated"):
         (host.lib / "plane-lookup.py").write_text(
             f"import sys\nsys.exit(3 if {refused!r} in sys.argv else 0)\n")
@@ -318,9 +328,8 @@ def test_pulse_completion_requires_managed_members_and_readers(host, refused):
     lines = observed.read_text().splitlines()
     if refused == "service_read":
         assert host.recorded("service_down")
-    if refused in ("missing_conf", "service_read"):
         assert lines == [members[1], "done"], result.stderr[-1000:]
-        if refused == "service_read" and platform.system() == "Linux":
+        if platform.system() == "Linux":
             # The same incident with a positive state is a completed check.
             (host.bin / "systemctl").write_text(
                 '#!/bin/sh\ncase "$*" in *"show -p ActiveState --value com.t.b1") echo failed ;; *) exit 3 ;; esac\n')
@@ -332,3 +341,92 @@ def test_pulse_completion_requires_managed_members_and_readers(host, refused):
     if refused:
         assert "UNREACHABLE" in result.stderr
         assert any("UNREACHABLE" in page for page in host.pages())
+
+
+def _publish_pulses(host, *teams):
+    """Give the observation fixture real committed pulse commands without installing services."""
+    from claudlobby import active_config, composer, config_staging, config_units
+    from claudlobby.installation import read_installation
+
+    installation = read_installation(Path(host.published).parent.parent)
+    snapshot, contexts = active_config.read_current_snapshot(host.root, installation=installation)
+    for team in teams:
+        fleet, paths = contexts[team].fleet, contexts[team].paths
+        for name, bot in fleet.bots.items():
+            stem = f"{fleet.service_prefix}.{name}"
+            files = {stem + ".plist": (composer.compose_launchd_plist(bot, fleet, paths).encode(), 0o644),
+                     stem + ".service": (composer.compose_systemd_unit(bot, fleet, paths).encode(), 0o644)}
+            snapshot["units"].extend(config_units.unit_family(files, destination=paths.bot_runtime(name),
+                scope="bot", phase="bots", fleet=team, bot=name))
+        timers = composer.compose_fleet_timers(fleet, paths, {"jobs": {"fleet-pulse": {}}}, cascade={})
+        snapshot["units"].extend(config_units.job_units(config_staging._snapshot(timers), destination=timers,
+                                                       scope="fleet", fleet=team))
+    for row in snapshot["units"]:
+        snapshot["owned_outputs"].append({"target": row["source"], "state": {
+            "kind": "file", "mode": row["mode"], "sha256": row["sha256"]}})
+    previous = snapshot["fingerprint"]
+    snapshot["fingerprint"] = active_config._fingerprint(snapshot)
+    active_config.publish_current_config(snapshot, installation=installation, expected_previous=previous)
+
+
+def test_browser_owner_and_host_reporter_follow_the_publication(host):
+    host.fleet("B", "com.idle", ["idle"])  # Published but without a scheduled pulse.
+    host.fleet("G", "com.u", ["g1", "b2"], manager=("com.u.b2", "b2"))
+    # Both fleets have a b2. A fallback socket must stay in the owning team.
+    for fleet, label in (("F", "com.t"), ("G", "com.u")):
+        for conf in (host.root / f"local/{fleet}/runtime/bots").glob("*/bot.conf"):
+            text = conf.read_text().split("MANAGER_TMUX=")[0]
+            conf.write_text(text.replace("t2332-none-", label + ".") + "MANAGER_TMUX=b2\n")
+    pushed = host.tmp / "pushes"
+    with (host.lib / "lib-common.sh").open("a") as script:
+        script.write(f'\ncheck_tmux_session() {{ [ "$1" = b2 ]; }}\n'
+                     'pane_capture() { echo "> "; }\nbot_tmux() { :; }\n'
+                     'pane_send_verified() { printf "%s\\n" "$*" >> ' + shlex.quote(str(pushed)) + '; }\n')
+    host.pending()
+    _publish_pulses(host, "F", "G")
+    host.reads([unit("claudlobby-disk-monitor.service", scope="host")])
+    _browser(host, 1000, _left_by(host, "com.u.g1.service"), f"{APP}/app-org.chromium.Chromium-1000.scope")
+    _browser(host, 2000, 1, "/user.slice/user-1000.slice/session-2.scope")
+    _browser(host, 3000, _left_by(host, "com.idle.idle.service", 950), f"{APP}/app-org.chromium.Chromium-3000.scope")
+    for team in ("F", "G"):
+        host.sweep(team)
+    assert [team for team, _ in host.recorded()] == ["_host"]
+    assert "claudlobby-disk-monitor.service" in host.summary("F")
+    assert "claudlobby-disk-monitor.service" not in host.summary("G")
+    assert sorted((f, data["pid"], data["owner"]) for f, _, data in host.reports()) == [
+        ("F", 2000, None), ("G", 1000, "g1")]
+    sends = [s for s in pushed.read_text().splitlines() if "browser_outside_render" in s]
+    assert len(sends) == 2
+    assert "com.t.b2" in sends[0] and "2000" in sends[0]
+    assert "com.u.b2" in sends[1] and "1000" in sends[1]
+    assert "stale" not in pushed.read_text()
+
+
+@pytest.mark.parametrize("change", ["duplicate", "moved", "during"])
+def test_uncertain_publication_never_retires_seen_keys_or_credits_a_sweep(host, change):
+    host.fleet("G", "com.u", ["g1"])
+    other = host.root / "local/G/runtime/bots/g1/bot.conf"
+    if change == "duplicate":
+        other.write_text(other.read_text().replace("com.u.g1", "com.t.b1"))
+    observed = host.tmp / "observed"
+    with (host.lib / "lib-common.sh").open("a") as script:
+        script.write(f'\nexec 9>>{shlex.quote(str(observed))}\nCLAUDLOBBY_JOB_FD=9\n')
+    if change == "during":
+        (host.lib / "browser-scan.py").unlink()
+        (host.lib / "browser-scan.py").write_text(
+            'import os, pathlib\n(pathlib.Path(os.environ["CLAUDLOBBY_ROOT"])/"state/config.json").write_text("{}")\n')
+    host.prepare()
+    if change == "moved":
+        other.write_text(other.read_text().replace("com.u.g1", "com.t.b1"))
+    keys = [host.root / "state/pulse" / name for name in ("F.browsers", "_host.units_failed")]
+    for key in keys:
+        key.write_text("kept\n")
+    result = host.launch("F")
+    assert result.returncode != 0
+    assert "roster" in result.stderr or "private fleet pulse failed" in result.stderr
+    assert all(key.read_text() == "kept\n" for key in keys)
+    assert not host.reports() and not host.recorded() and not host.pages()
+    if change == "during":
+        assert "done" not in observed.read_text().splitlines()
+    else:
+        assert not observed.exists()

@@ -1,5 +1,7 @@
 # Duplicate-preview pre-push guard — measurement, mechanism, and design proposal
 
+> **Status, audited 2026-12-22: PENDING.** Only this spec was merged ([#1337](https://github.com/Claudfather/Claudlobby/pull/1337)). No guard code exists, and F2 and F3 are still open.
+
 **Status:** SPEC ONLY. Nothing implemented, no canary run. Requested by a downstream consumer
 fleet after a shared Vercel deployment cap was tripped.
 **F1 is answered — decouple** (§7), on a stronger basis than this document originally gave: the

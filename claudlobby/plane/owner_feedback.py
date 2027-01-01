@@ -40,7 +40,7 @@ class OwnerFeedbackObservation:
 
 
 class OwnerFeedback:
-    def __init__(self, root: Path, *, package: PackageResources, authorization=None):
+    def __init__(self, root: Path, *, package: PackageResources, authorization):
         self.root = Path(root)
         if not self.root.is_absolute() or self.root.resolve(strict=True) != self.root:
             raise ValueError("owner feedback requires an explicit unredirected root")

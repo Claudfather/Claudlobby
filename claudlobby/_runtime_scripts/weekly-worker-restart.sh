@@ -81,6 +81,19 @@ for bot_dir in "$BOTS_DIR"/*/; do
         continue
     fi
 
+    if bot_is_stopping "$bot_dir"; then
+        log "RESTART skip (stopping): $bot_id"
+        skipped=$((skipped + 1))
+        continue
+    fi
+
+    alone="$(bot_left_alone "$bot_dir" || true)"  # `bot leave-alone` (#4075)
+    if [ -n "$alone" ]; then
+        log "RESTART skip (left alone until $alone): $bot_id"
+        skipped=$((skipped + 1))
+        continue
+    fi
+
     log "RESTART worker: $bot_id"
     # The canonical restart owns the handoff, fresh fence and bridge/session
     # proof. Keep only this weekly driver's worker policy and alert behavior.
@@ -94,10 +107,15 @@ for bot_dir in "$BOTS_DIR"/*/; do
             bot restart "$bot_id" --ceiling "$_wr_ceiling" --json >> "$LOG" 2>&1; then
         log "RESTART ready: $bot_id"
         restarted=$((restarted + 1))
+    elif rc=$?; bot_is_stopping "$bot_dir"; then
+        log "RESTART skip (stopping): $bot_id"  # the stop came while it waited to restart
+        skipped=$((skipped + 1))
+    elif alone="$(bot_left_alone "$bot_dir" || true)"; [ -n "$alone" ]; then
+        log "RESTART skip (left alone until $alone): $bot_id"  # and so did the note
+        skipped=$((skipped + 1))
     else
-        rc=$?
         log "RESTART FAILED: $bot_id (bot restart rc=$rc; bridge ceiling ${_wr_ceiling}s)"
-        emit_failure_alert "$BOTS_DIR" "restart_failed" "worker $bot_id failed restart or bridge readiness on the weekly bounce (bot restart rc=$rc; bridge ceiling ${_wr_ceiling}s)"
+        emit_failure_alert "$BOTS_DIR" "restart_failed" "worker $bot_id failed restart or bridge readiness on the weekly bounce (bot restart rc=$rc; bridge ceiling ${_wr_ceiling}s)" "$bot_id"
         failed=$((failed + 1))
     fi
 done

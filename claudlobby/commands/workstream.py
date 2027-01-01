@@ -18,6 +18,8 @@ def _text(value, name, *, cap=4096):
     return value
 
 
+#: What only reads. ``project`` is ``project show``'s, and no command of its own.
+_READS = ("list", "show", "project")
 _SLUG_ID = re.compile(r"ws-[a-z0-9][a-z0-9-]{0,127}")
 
 
@@ -94,24 +96,80 @@ def _session_read(destination, bindings, read):
         return read(session)
 
 
-def _registry(session, destination):
+def _registry(session, destination, tasks=None):
     return session.pr.workstream_registry(session.conn, destination.fleet.name,
-                                          lease_days=destination.fleet.workstreams.lease_days)
+                                          lease_days=destination.fleet.workstreams.lease_days, tasks=tasks)
+
+
+def _goal(args, session, destination, bindings):
+    """The row that ``workstream list`` has of it, and its tasks."""
+    from ..goal_tasks import read_goal
+    from ..task_queries import TaskQueryError
+    from ..task_state import TaskStateError
+
+    row = _registry(session, destination)["workstreams"].get(_shown_id(args.id))
+    if row is None:
+        raise CommandFailure("not_found", "workstream is not live in selected fleet")
+    try:
+        return row, read_goal(session.conn, row["task_ids"], root=destination.paths.root,
+                              host_uid=bindings["host_uid"], fleet_uid=bindings["fleet_uid"], every=args.all)
+    except (TaskQueryError, TaskStateError) as exc:
+        raise CommandFailure("unavailable", f"the fleet's task state is unreadable: {exc}") from exc
+
+
+def _project(args, session, destination, bindings):
+    from ..project_work import read_project
+    from ..task_queries import TaskQueryError
+    from ..task_state import TaskStateError
+
+    try:
+        return read_project(
+            session.conn, args.project, registry=lambda held: _registry(session, destination, held)["workstreams"],
+            root=destination.paths.root, host_uid=bindings["host_uid"], fleet_uid=bindings["fleet_uid"])
+    except (TaskQueryError, TaskStateError) as exc:
+        raise CommandFailure("unavailable", f"the fleet's task state is unreadable: {exc}") from exc
+
+
+def project_work(args, fleet: str, key: str) -> dict:
+    """How the project *key* of *fleet* stands, for ``project show``: read as ``show`` reads a goal, for the same callers
+    and from the same record. Where it can't be read, only why: what the configuration says still stands."""
+    from argparse import Namespace
+
+    from ..plane.migrations import DowngradeError
+    from ..plane.schema_state import PendingMigrationError
+
+    if args.seed:
+        return {"state": "unavailable", "reason": "the example configuration has no record"}
+    try:
+        return dispatch(Namespace(root=args.root, fleet=fleet, seed=False, workstream_action="project",
+                                  project=key)).data
+    except CommandFailure as exc:
+        age = {PendingMigrationError: "older", DowngradeError: "newer"}.get(type(exc.__cause__))
+        return {"state": "unavailable", "reason": f"the record is {age} than this version reads" if age else str(exc)}
 
 
 def _read(args, destination, selected, bindings):
     from ..workstreams import format_list, format_show
 
+    if args.workstream_action == "project":
+        work = _session_read(destination, bindings, lambda session: _project(args, session, destination, bindings))
+        selected.check(destination.paths.root, package=destination.paths.package,
+                       message='active workstream selection changed during read')
+        return CommandOutput(work)
+    if args.workstream_action == "show":
+        from ..goal_tasks import ask_github
+
+        row, found = _session_read(destination, bindings, lambda session: _goal(args, session, destination, bindings))
+        # The local read is over before GitHub is asked.
+        ask_github(found)
+        selected.check(destination.paths.root, package=destination.paths.package,
+                       message='active workstream selection changed during read')
+        return CommandOutput({"fleet": destination.fleet.name, "workstream": row, **found, **selected.provenance},
+                             release_id=selected.release_id, lines=(format_show(row, found),))
     registry = _session_read(destination, bindings, lambda session: _registry(session, destination))
     selected.check(destination.paths.root, package=destination.paths.package,
                    message='active workstream selection changed during read')
     entries = registry["workstreams"]
-    if args.workstream_action == "show":
-        row = entries.get(_shown_id(args.id))
-        if row is None:
-            raise CommandFailure("not_found", "workstream is not live in selected fleet")
-        return CommandOutput({"fleet": destination.fleet.name, "workstream": row, **selected.provenance},
-                             release_id=selected.release_id, lines=(format_show(row),))
     return CommandOutput({"fleet": destination.fleet.name, "workstreams": entries,
                           "updated": registry["updated"], **selected.provenance}, release_id=selected.release_id,
                          lines=(format_list(entries),))
@@ -284,13 +342,17 @@ def dispatch(args) -> CommandOutput:
 
     try:
         destination, origin, selected, bindings = _scope(args)
-        if origin is not None and args.workstream_action not in ("list", "show"):
+        if origin is not None and args.workstream_action not in _READS:
             if origin.fleet.name != destination.fleet.name or origin.bot_id != destination.fleet.manager:
                 raise CommandFailure("conflict", "generated workstream writer must be the selected manager")
-        if args.workstream_action in ("list", "show"):
+        if args.workstream_action in _READS:
             return _read(args, destination, selected, bindings)
         if args.workstream_action == "backfill":
             return _backfill(args, destination, origin, selected, bindings)
+        if args.workstream_action == "open" and args.plan is not None:
+            from .workstream_plan import open_plan
+
+            return open_plan(args, destination, origin, selected, bindings)
         return _write(args, destination, origin, selected, bindings)
     except CommandFailure:
         raise

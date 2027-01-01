@@ -17,9 +17,9 @@ ASG = "asg_" + "3" * 32
 IDS = ("ev_" + "4" * 32, "ev_" + "5" * 32)
 
 
-def _facts(report, link=None):
+def _facts(report, link=None, **kwargs):
     return encode_report_facts(report, fleet="f", sender="bot:f/worker", recipient="bot:f/manager",
-                               msg_id=MSG, event_ids=IDS, occurred_at="2026-09-28T12:00:00Z", link=link)
+                               msg_id=MSG, event_ids=IDS, occurred_at="2026-09-28T12:00:00Z", link=link, **kwargs)
 
 
 def _report():
@@ -53,6 +53,16 @@ def test_payload_refuses_invalid_flags_and_registry_byte_caps():
     with pytest.raises(ReportPayloadError, match="communication.body"):
         ReportPayload("completed", summary="done",
                       artifacts=("https://example.org/" + "a" * cap_for("communication", "body"),))
+
+
+def test_only_a_file_in_a_bots_own_folder_is_refused():
+    from claudlobby.report_payload import refuse_bot_folder_artifacts
+
+    report = replace(_report(), artifacts=("file:///srv/f/runtime/bots/worker/data/notes.md",))
+    with pytest.raises(ReportPayloadError, match="bot's own folder"):
+        refuse_bot_folder_artifacts(report)
+    refuse_bot_folder_artifacts(replace(report, artifacts=("file:///srv/f/shared/planning/active/notes.md",
+                                                           "https://example.org/runtime/bots/worker")))
 
 
 def test_decoder_distinguishes_redacted_legacy_invalid_and_future_content():
@@ -132,3 +142,14 @@ def test_real_ingest_capture_preserves_full_evidence_and_withholds_metadata(tmp_
         detail = captured[1]["payload"]
         assert ("summary" in detail) == (mode == "full")
         assert detail["pr_role"] == report.pr_role and detail["pr_url"] == report.pr_url
+
+
+def test_report_session_is_on_both_linked_facts_and_only_the_unlinked_communication():
+    session = "sess_" + "a" * 32
+    report = _report()
+    comm, task = _facts(report, ReportLink(WI, ASG, "progress"), session_uid=session)
+    assert comm["payload"]["sender_session_uid"] == task["payload"]["session_uid"] == session
+    comm, marker = _facts(report, session_uid=session)
+    assert comm["payload"]["sender_session_uid"] == session
+    assert marker == _facts(report)[1]
+    assert "sender_session_uid" not in _facts(report)[0]["payload"]

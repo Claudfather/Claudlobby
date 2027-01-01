@@ -1,7 +1,8 @@
-"""The Phase-4 operator plane — `claudlobby plane view` (design walk 2026-08-28).
+"""This computer's local reads — `claudlobby plane view` (design walk 2026-08-28).
 
-The v1 UI's API daemon: read-only over the plane db, serving the static UI and
-the GET surfaces. Rulings it implements (the Phase-4 walk + its gauntlet):
+A read-only daemon over the plane db. It answers JSON reads on `/api/*` and
+`/healthz` and serves no page: every screen belongs to the website. Rulings it
+implements (the Phase-4 walk + its gauntlet):
 
 * **Strictly read-only, structurally**: every connection opens `mode=ro` with
   `PRAGMA query_only`; the app exposes no non-GET route (pinned). The db path
@@ -20,7 +21,7 @@ the GET surfaces. Rulings it implements (the Phase-4 walk + its gauntlet):
   (a reply that omits the id must not split the story — gauntlet, probed both
   directions). The server also stamps the SEMANTIC facts (`delivered`,
   `terminal`, per-tx `activated`) from queries.py's one-definition constants,
-  so no client re-derives vocabulary — the first version's JS copy already
+  so no client re-derives vocabulary — a client's own copy already
   disagreed live (last-terminal vs the reducer's first-terminal).
 * **SSE**: /api/stream pushes ledger rows past a cursor. A connect WITHOUT a
   cursor starts at HEAD (the stream is a refresh trigger, not the source of
@@ -36,7 +37,6 @@ this module import-guards them so the core ledger never needs them.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import math
 import os
@@ -47,28 +47,39 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from ..claude_signin import signed_out
 from ..context import resolve_paths
+from ..finished_tasks import PAGE as FINISHED_PAGE, list_finished, shortened
+from ..git_projects import merge_scope, parse_merge_target
 from ..planned_restart import held_message_ids
+from ..waiting_messages import message_ids as waiting_message_ids
 from .health import staged_summary
-from ..paths import Paths, load_lib_module
+from ..paths import Paths, load_lib_module, tmux_socket_for_bot
 from ..resources import PackageResources
 from ..task_state import TASK_EMITTER, TaskStateError, read_tasks
 from ..report_payload import decode_report_body
 from ..message_payload import MESSAGE_EMITTER
-from ..task_queries import TaskQueryError, task_board_candidates, task_board_candidate_pages, task_escalations_from_snapshot
-from ..task_permissions import EMITTER as PERMISSION_EMITTER, list_task_permissions
+from ..task_queries import TaskQueryError, read_instructions, task_board_candidates, task_board_candidate_pages
+from ..task_questions import waiting_questions
+from .question_reads import answered_by, room_answers, task_questions, waiting_answer_fields
+from ..task_permissions import (
+    EMITTER as PERMISSION_EMITTER, WAITING_SCAN, asks_for_open_work, list_task_permissions, list_waiting_permissions,
+    read_task_requests)
+from ..task_recheck import digest_message_id
 
-try:  # §14: optional UI features degrade without disabling the core ledger
+try:  # §14: the optional local reads degrade without disabling the core ledger
     from fastapi import FastAPI, Request
     from starlette.concurrency import run_in_threadpool
     from fastapi.responses import JSONResponse, StreamingResponse
-    from fastapi.staticfiles import StaticFiles
 except ImportError as _exc:  # pragma: no cover - exercised via CLI refusal
     FastAPI = None  # type: ignore[assignment]
     _IMPORT_ERROR = _exc
 else:
     _IMPORT_ERROR = None
 
+from ..stop_record import deliberate_stop
+from ..stop_request import on_record as stop_on_record
+from ..turn_marks import turn_marks
 from ..source_state import (
     SOURCE_ABSENT,
     SOURCE_OK,
@@ -78,18 +89,21 @@ from ..source_state import (
 from .ids import ID_PATTERNS
 from .daemon import probe_daemon, socket_path
 from .emit_api import CaptureConfigError, capture_mode, load_capture_config
+from .goals_read import goal_of, open_goals
 from .identity import provisional_actors
 from .ingest import CONSTRUCT_TABLES
 from .owner_access import AccessUnavailable
+from .owner_source import SourceUnavailable, source_host_uid
 from .spool import oldest_spooled_at, scan_spool
 from .ingest import now_iso as _now_iso
-from .inventory import fleet_of, qualified, qualified_labels
+from .inventory import crews, fleet_of, qualified, qualified_labels
+from .mission_read import NOT_TOLD, missions, team_checkers
 from .inventory import short_alias as _short
+from .registry_read import shown_fleet_names
 from .presence import STALE_AFTER_S, _parse_iso, derive_presence, presence_counts
 from .sampler import PaneSampler, discover_bot_dirs
 from .queries import (
     ACTIVATION_TX_EVENTS,
-    ASSIGNMENT_DELIVERY_MSG_SQL,
     DELIVERY_STATUS_SQL,
     ATTENTION_ARMS,
     ATTENTION_ARMS_SQL,
@@ -102,7 +116,6 @@ from .queries import (
     fleet_range_params, not_sentinel_sql,
 )
 
-UI_DIR = Path(__file__).resolve().parent / "ui"
 _CHANNEL_LIMIT_MAX = 500
 _CHANNEL_LINEAGE_HOPS = 32
 _CHANNEL_LINEAGE_ANCESTORS = 1000
@@ -115,16 +128,20 @@ _CHANNEL_LINEAGE_INCOMPLETE = frozenset({
 # carrier structure, not prose (gauntlet: the client-side strip leaked the
 # tail on the two most common real message shapes). The verbatim body stays
 # in the payload as evidence; `body_words` is the derived render form.
-_FRAME_RE = re.compile(r"^\[BOT(?:COMMAND|REPORT)\]\s*[^|\n]*\|\s*[^|\n]*\|\s*")
-_TAIL_RE = re.compile(r"(?:\s*\|\s*[A-Za-z_][A-Za-z0-9_-]*:[^|\n]*)+\s*$")
+# Each pattern has one way to match a text and the tail is read from its end, so a
+# text takes time in step with its length: nothing limits a title when it is written.
+_FRAME_RE = re.compile(r"^\[BOT(?:COMMAND|REPORT)\]\s*(?:[^|\s][^|\n]*)?\|\s*(?:[^|\s][^|\n]*)?\|\s*")
+_TAIL_FIELD_RE = re.compile(r"\s*[A-Za-z_][A-Za-z0-9_-]*:[^\n]*")
 
 
 def body_words(text: str | None) -> str | None:
     if not text:
         return text
     out = _FRAME_RE.sub("", text)
-    out = _TAIL_RE.sub("", out)
-    return out.strip() or text
+    end = len(out)
+    while (bar := out.rfind("|", 0, end)) >= 0 and _TAIL_FIELD_RE.fullmatch(out[bar + 1:end].rstrip()):
+        end = bar
+    return out[:end].strip() or text
 
 
 def _qualified(alias: str | None) -> str | None:
@@ -201,6 +218,7 @@ def _fetch_fleets(conn: sqlite3.Connection, actors: dict | None = None) -> dict:
     alphabetically; it is the tab a first visit opens when the viewer has
     never picked one."""
     actors = actors if actors is not None else _fleet_actors(conn)
+    names = shown_fleet_names(conn)
     fleets = []
     # fetched whole: each fleet runs two more queries (#1905, db.connect_ro)
     for uid, alias, first_seen, last_seen in conn.execute(_FLEET_ROWS_SQL).fetchall():
@@ -212,7 +230,7 @@ def _fetch_fleets(conn: sqlite3.Connection, actors: dict | None = None) -> dict:
             "SELECT occurred_at FROM communications WHERE recipient_fleet = ?"
             " ORDER BY ingest_seq DESC LIMIT 1", (alias,)).fetchall()
         fleets.append({
-            "alias": alias, "uid": uid, "first_seen": first_seen,
+            "alias": alias, "uid": uid, "display_name": names.get(alias), "first_seen": first_seen,
             "last_seen": last_seen,
             "bots": len(rows),
             "provisional": sum(1 for r in rows if r["provisional"]),
@@ -263,7 +281,7 @@ _QUERY_PROGRESS_STEPS = 10_000
 # a null statement is deliberately not an attribution to their internal SQL.
 _OVERVIEW_QUERY_PHASES = {
     "query_start": None, "overview": None, "capture_config": None,
-    "heartbeat": None, "bot_directories": None, "fleet_actors": None,
+    "heartbeat": None, "bot_directories": None, "fleet_actors": None, "missions": None,
     "reader_module": None, "fleets": None, "presence": None,
     "open_assignments": "OPEN_ASSIGNMENTS_AT_SQL", "task_summary": None,
     "newest_report": "_NEWEST_REPORT_SQL", "reports_since": "_REPORTS_SINCE_SQL",
@@ -355,7 +373,7 @@ def _envelope(root: Path, fn, *, admit_connection=None, snapshot=False,
     """Run `fn(conn)` -> data under the panel-state contract. Classification
     of the pre-connect shape comes from source_state.probe_source — the
     decided-once rule — then sqlite/OS errors classify UNREADABLE. EMPTY
-    data is ok-with-empty: legitimately-idle is the UI's word, never the
+    data is ok-with-empty: legitimately-idle is the reader's word, never the
     server inventing zeros (§16)."""
     db = _db_file(root)
 
@@ -469,7 +487,7 @@ def _channel_names(root: Path) -> dict:
     try:
         loaded = json.loads(p.read_text())
         names = loaded if isinstance(loaded, dict) else {"_malformed": True}
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):  # bytes that are no text, no JSON, or JSON nested past Python's limit
         names = {"_malformed": True}
     except OSError:
         return {}
@@ -497,6 +515,8 @@ _DELIVERY_PHRASE = {
 }
 # A message held while its recipient restarts for an update (planned_restart).
 HELD_PHRASE = "Waiting — teammate restarting"
+# A message whose sender asked that it waits (message send --when-idle).
+WAITS_PHRASE = "Waiting — until it is free"
 
 
 def _delivery_phrase(row: dict) -> str | None:
@@ -509,6 +529,14 @@ def _delivery_phrase(row: dict) -> str | None:
         short = (row.get("wire_bytes") or 0) - (row.get("received_bytes") or 0)
         return f"ARRIVED SHORT by {short} bytes"
     return _DELIVERY_PHRASE.get(status, status)
+
+
+def _digest_state(delivery: str | None, tx: list) -> str:
+    """Whether a recheck's digest was sent. Only a recorded failure is `not_sent`; a send with no proof either way is
+    `unknown`, never failed."""
+    if delivery:
+        return "sent"
+    return "not_sent" if tx and tx[-1]["event"] == "failed" else "unknown"
 
 
 def _channel_lineage(conn, comms):
@@ -663,13 +691,41 @@ def _recent_checkins(conn, fleet):
             "checkins_truncated": len(rows) > limit}
 
 
-def _mark_held(channel: dict, held: frozenset[str]) -> dict:
-    """A held message's recipient is restarting for an update, which delivers it once when it is back."""
+def _mark_held(channel: dict, held: frozenset[str], phrase: str = HELD_PHRASE) -> dict:
+    """The framework delivers a held message once: when its recipient is back from an update, or free."""
     for thread in channel.get("threads", ()) if held else ():
         for message in thread["messages"]:
             if message["msg_id"] in held and message["delivery"] != "delivered":
-                message["delivery"], message["delivery_state"] = "unconfirmed", HELD_PHRASE
+                message["delivery"], message["delivery_state"] = "unconfirmed", phrase
     return channel
+
+
+def _with_answered_questions(conn, channel: dict, root) -> dict:
+    """Each message names the question it brings a person's answer to, or None, also when that can't be read."""
+    messages = [message for thread in channel["threads"] for message in thread["messages"]]
+    persons = [message["msg_id"] for message in messages if (message["sender_alias"] or "").startswith("human:")]
+    try:
+        found = answered_by(conn, persons, root=root, host_uid=source_host_uid(root)) if persons else {}
+    except Exception:  # the room is worth more than this
+        found = {}
+    for message in messages:
+        message["answers_question"] = found.get(message["msg_id"])
+    return channel
+
+
+def _with_answers(conn, channel: dict, fleet, root) -> dict:
+    """One team's room also has what persons answered there: an answer is a record of its own, not only a message."""
+    fleet = _fleet_scope(conn, fleet)
+    if fleet is None:
+        return channel
+    uid = conn.execute("SELECT uid FROM identity_registry WHERE kind='fleet' AND alias=?", (fleet,)).fetchone()
+    try:
+        host_uid = source_host_uid(root)
+    except SourceUnavailable:  # without this computer's own id nothing can be proven
+        uid = None
+    if uid is None:
+        return {**channel, "answers": [], "answers_window": {"limit": 0, "truncated": False, "unread": True}}
+    return {**channel, **room_answers(conn, root=root, host_uid=host_uid, fleet=fleet, fleet_uid=uid[0])}
 
 
 def _fetch_channel(conn: sqlite3.Connection, names: dict, limit: int,
@@ -719,12 +775,17 @@ def _fetch_channel(conn: sqlite3.Connection, names: dict, limit: int,
             " ORDER BY ingest_seq DESC LIMIT ?", (limit,)).fetchall()]
     if not comms:
         return {"threads": [], **checkins}
-    msg_ids = [c["msg_id"] for c in comms]
+    # A recheck records one ask per task but sends only its digest, whose result is every ask's (#3596). An ask is known
+    # by its body, so a fleet that records no bodies (metadata capture) gets no state, and its page shows no ask line.
+    digest_of = {c["msg_id"]: digest for c in comms if c["emitter"] == TASK_EMITTER and c["command_type"] == "query"
+                 and (digest := digest_message_id(c["msg_id"], c["body"] or ""))}
+    # A digest can be older than this window while the asks that name it are inside.
+    msg_ids = sorted({c["msg_id"] for c in comms} | set(digest_of.values()))
     ph = ",".join("?" * len(msg_ids))
     # fold F4: `received` is the RECEIVER's proof, consumed ONLY by the delivery
     # JOIN below (rendered as delivery_state). It must NOT enter the display tx
-    # list, or app.js's latest-tx would render the raw token "received" as the
-    # newest carrier state for every delivered message — a regression.
+    # list, or a screen that shows the latest tx would print the raw token
+    # "received" as the newest carrier state for every delivered message.
     # Pin the existing key index: planner estimates can otherwise prefer
     # the whole transmission slice. Only per-message chronology is consumed.
     tx_rows = [dict(r) for r in conn.execute(
@@ -781,7 +842,7 @@ def _fetch_channel(conn: sqlite3.Connection, names: dict, limit: int,
         if not c["recipient_alias"] and c["recipient_raw"]:
             c["recipient_short"] = names.get(c["recipient_raw"], "Telegram")
         # §11: the raw carrier address is SENSITIVE and the name is resolved
-        # server-side — the raw id never rides the wire to the page.
+        # server-side — the raw id never rides the wire to a screen.
         c.pop("recipient_raw", None)
         c["body_words"] = body_words(c["body"])
         linked = c["message_class"] == "report" and c["emitter"] == TASK_EMITTER
@@ -808,6 +869,9 @@ def _fetch_channel(conn: sqlite3.Connection, names: dict, limit: int,
         _dv = delivery_by_msg.get(c["msg_id"], {})
         c["delivery"] = _dv.get("delivery")
         c["delivery_state"] = _delivery_phrase(_dv)
+        if digest := digest_of.get(c["msg_id"]):
+            c["recheck"] = {"state": _digest_state(delivery_by_msg.get(digest, {}).get("delivery"),
+                                                   tx_by_msg.get(digest, []))}
         t["messages"].append(c)
 
     wi_ids = [t["work_item_id"] for t in threads.values() if t["work_item_id"]]
@@ -843,12 +907,12 @@ def _fetch_channel(conn: sqlite3.Connection, names: dict, limit: int,
         # SEMANTIC stamps from the one-definition constants (queries.py):
         # terminal = FIRST terminal event by ledger order (the monotone
         # reducer's rule — a late terminal never reopens/rewrites);
-        # delivered = any activation-class transmission on the thread.
+        # delivered = any activation-class transmission on the thread, or a message whose receipt says so.
         t["terminal"] = next(
             (e["event"] for e in t["task_events"]
              if e["event"] in _TERMINAL_SET), None)
         t["delivered"] = any(
-            x["activated"] for m in t["messages"] for x in m["tx"])
+            m["delivery"] == "delivered" or any(x["activated"] for x in m["tx"]) for m in t["messages"])
         # a thread with one cross-fleet message IS a cross-fleet thread —
         # the mark rides the thread, the names ride each message
         t["cross_fleet"] = any(m["cross_fleet"] for m in t["messages"])
@@ -950,7 +1014,8 @@ def _detail_assignment(assignment, aliases):
         assigned_by_alias=assigner, assigned_by_short=_short(assigner) or assignment.assigned_by_uid,
         terminal_event=_detail_event(assignment.terminal_event, aliases),
         history=[_detail_event(e, aliases) for e in assignment.history[-_TASK_DETAIL_ASSIGNMENT_HISTORY:]],
-        history_window=_detail_window(assignment.history, _TASK_DETAIL_ASSIGNMENT_HISTORY))
+        history_window=_detail_window(assignment.history, _TASK_DETAIL_ASSIGNMENT_HISTORY),
+        brief=None)  # _add_briefs has the texts, once everything else has its room
     return result
 
 
@@ -960,15 +1025,24 @@ def _task_attention_reasons(arm, escalation):
         if name != "escalated" and arm and arm[name]]
 
 
-def _detail_attention(conn, snapshot, task):
-    # Full canonical reduction precedes presentation caps: an unanswered raise
-    # survives later ignored nudges even when its event is outside the display.
-    escalation = next((item for item in task_escalations_from_snapshot(snapshot).items
-                       if item.task_id == task.task_id), None)
+def _without_refused_tries(conn, arms: dict, assignments, waiting) -> dict:
+    """The arms of these assignments, by ID. While instructions wait until their bot is free, a try that was refused typed
+    nothing and the next one follows by itself: that is no failed send."""
+    tried = [one for one in assignments if waiting and one.assignment_id in arms and arms[one.assignment_id]["send_failed"]]
+    told = read_instructions(conn, tried, waiting) if tried else {}
+    return arms | {aid: {**arms[aid], "send_failed": 0} for aid, one in told.items() if one.state == "waits"}
+
+
+def _detail_attention(conn, task, asked, waiting=frozenset()):
+    # ``asked`` are the task's waiting questions, oldest first, from the full canonical reduction: one
+    # still counts when its event is outside the display.
+    escalation = next(iter(asked), None)
     arm = None
     if task.open and task.current_assignment and not task.blockers:
         arm = conn.execute(ATTENTION_ARMS_SQL + " AND a.assignment_id=?",
             (*attention_arms_params(_now_iso()), task.current_assignment.assignment_id)).fetchone()
+        if arm:
+            arm, = _without_refused_tries(conn, {arm["assignment_id"]: arm}, [task.current_assignment], waiting).values()
     reasons = _task_attention_reasons(arm, escalation)
     lead = reasons[0] if reasons and reasons[0] in HUMAN_ARMS else None
     return {"attention": bool(reasons) or bool(task.blockers), "attention_reason": reasons,
@@ -978,20 +1052,25 @@ def _detail_attention(conn, snapshot, task):
             "attention_act_reason": arm[lead + "_reason"] if lead and not escalation else None}
 
 
-def _permission_attention(conn, root, task):
-    """Discovery only: decisions and authority remain in the permission owner."""
+def _permission_attention(conn, root, task, requests=None):
+    """Discovery only: decisions and authority remain in the permission owner. A request nobody can approve
+    any more waits for nobody. An ended task never opens again, so nothing on it can. ``requests`` is what
+    ``read_task_requests`` read for a page of tasks, by host and team."""
+    if task.terminal_event is not None:
+        return 0, False
     try:
         items, truncated = list_task_permissions(conn, task.task_id, root=root,
-            host_uid=task.host_uid, fleet_uid=task.fleet_uid)
-        pending = sum(item["state"] == "pending" for item in items)
+            host_uid=task.host_uid, fleet_uid=task.fleet_uid, task=task,
+            requests=(requests or {}).get((task.host_uid, task.fleet_uid)))
+        pending = sum(item["state"] == "pending" and item["open"] for item in items)
         incomplete = truncated or any(item["state"] == "unavailable" for item in items)
     except (TaskQueryError, TaskStateError):
         pending, incomplete = 0, True
     return pending, incomplete
 
 
-def _add_permission_attention(conn, root, task, card):
-    pending, incomplete = _permission_attention(conn, root, task)
+def _add_permission_attention(conn, root, task, card, requests=None):
+    pending, incomplete = _permission_attention(conn, root, task, requests)
     card["permission_pending"] = pending
     card["permission_incomplete"] = incomplete
     if pending:
@@ -999,6 +1078,23 @@ def _add_permission_attention(conn, root, task, card):
     if incomplete:
         card["attention_reason"].append("permission_unavailable")
     card["attention"] = card["attention"] or bool(pending) or incomplete
+
+
+def _add_briefs(conn, data, told):
+    """What each bot is asked to do: the text of the message that brings it the assignment. The newest come first. One
+    that would take the answer past its limit is left at None, like one whose text isn't on record whole."""
+    task = data["task"]
+    rows = [row for row in (task["current_assignment"], *reversed(task["assignments"])) if row]
+    messages = sorted({one.message_id for one in told.values() if one.message_id})
+    texts = dict(conn.execute(f"SELECT msg_id, body FROM communications WHERE msg_id IN ({','.join('?' * len(messages))})"
+                              " AND fleet_uid=? AND work_item_id=? AND truncated=0",
+                              (*messages, task["fleet_uid"], task["task_id"])).fetchall())
+    room = _TASK_DETAIL_BYTES - len(json.dumps(data, ensure_ascii=False).encode("utf-8"))
+    for row in rows:
+        text = body_words(texts.get(told[row["assignment_id"]].message_id))
+        size = len(json.dumps(text, ensure_ascii=False).encode("utf-8"))
+        if size <= room:
+            row["brief"], room = text, room - size
 
 
 def _fetch_task_detail(conn, task_id, fleet, names=None, *, root):
@@ -1047,6 +1143,7 @@ def _fetch_task_detail(conn, task_id, fleet, names=None, *, root):
         aliases.update(conn.execute("SELECT uid, alias FROM identity_registry WHERE uid IN ("
             + ",".join("?" * len(batch)) + ")", batch).fetchall())
     result = {key: getattr(task, key) for key in _DETAIL_TASK_FIELDS}
+    result["goal"] = goal_of(conn, task.fleet_uid, task.workstream_id)
     result.update(fleet=fleet, created_by_alias=aliases.get(task.created_by_uid),
         resolved=not task.blockers,
         current_assignment=_detail_assignment(task.current_assignment, aliases) if task.current_assignment else None,
@@ -1059,18 +1156,26 @@ def _fetch_task_detail(conn, task_id, fleet, names=None, *, root):
         assignments_window=_detail_window(task.assignments, _TASK_DETAIL_ASSIGNMENTS),
         issues_window=_detail_window(task.issues, _TASK_DETAIL_ISSUES),
         display_ids_window=_detail_window(task.display_ids, _TASK_DETAIL_ISSUES))
-    result.update(_detail_attention(conn, snapshot, task))
+    asked = [item for item in waiting_questions(conn, snapshot, root=root)[0] if item.task_id == task.task_id]
+    waiting = waiting_message_ids(root)
+    result.update(_detail_attention(conn, task, asked, waiting))
     _add_permission_attention(conn, root, task, result)
-    message_id = None
+    result["delivery"] = None
+    told = read_instructions(conn, displayed_assignments, waiting)
     if task.current_assignment:
-        row = conn.execute(ASSIGNMENT_DELIVERY_MSG_SQL.format(ph="?"),
-                           (task.current_assignment.assignment_id,)).fetchone()
-        message_id = row[1] if row and row[1] else task.current_assignment.dispatch_message_id
-    proof = conn.execute(DELIVERY_STATUS_SQL.format(ph="?"), (message_id,)).fetchone() if message_id else None
-    result["delivery"] = {"message_id": message_id, "integrity": proof["delivery"] if proof else None} if message_id else None
+        now = told[task.current_assignment.assignment_id]
+        result["current_assignment"]["instructions_state"] = now.state
+        if now.message_id:
+            result["delivery"] = {"message_id": now.message_id, "integrity": now.integrity}
     data = {"task": result, "payload_limit_bytes": _TASK_DETAIL_BYTES}
     if len(json.dumps(data, ensure_ascii=False).encode("utf-8")) > _TASK_DETAIL_BYTES:
         raise TaskDetailError("unavailable", "Task detail exceeds this view's size limit; use claudlobby task show for the canonical record.")
+    result.update(task_questions(conn, task_id, root=root, host_uid=task.host_uid, fleet=fleet,
+                                 fleet_uid=task.fleet_uid, waiting=[item.event_id for item in asked]))
+    while result["questions"] and len(json.dumps(data, ensure_ascii=False).encode("utf-8")) > _TASK_DETAIL_BYTES:
+        result["questions"].remove(next((row for row in result["questions"] if row["state"] != "waiting"),
+                                        result["questions"][0]))
+        result["questions_window"]["truncated"] = True
     reports = _fetch_channel(conn, names or {}, _TASK_DETAIL_REPORTS + 1, fleet, report_task=task_id)
     result["report_threads"] = [t for t in reports["threads"] if t["work_item_id"] == task_id]
     result["reports_window"] = {"limit": _TASK_DETAIL_REPORTS,
@@ -1089,6 +1194,7 @@ def _fetch_task_detail(conn, task_id, fleet, names=None, *, root):
         # Even the added envelope can exceed the remaining budget. Absence is
         # explicitly unavailable to clients, never an assertion of no reports.
         del result["report_threads"], result["reports_window"]
+    _add_briefs(conn, data, told)
     return data
 
 
@@ -1103,6 +1209,7 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
     Summary reads share this selection and canonical reduction, but stop before
     presentation-only aliases, delivery/nudge evidence and card formatting.
     """
+    waiting = waiting_message_ids(root)
     own_snapshot = not conn.in_transaction
     if own_snapshot:
         conn.execute("BEGIN")
@@ -1116,7 +1223,8 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
                 return {"attention_count": 0, "overdue_count": 0, "truncated": False}
             return {"tasks": [], "attention_count": 0, "issues": [],
                     "issue_count": 0, "issue_limit": 50, "issue_scope": "fleet",
-                    "limit": 200, "truncated": False}
+                    "limit": 200, "truncated": False,
+                    **({"goals": [], "more_goals": False} if cursor is None else {})}
         try:
             candidates, next_cursor = (_candidate_page if _candidate_page is not None
                                        else task_board_candidates(conn, fleet_uid=selected_uid, cursor=cursor))
@@ -1129,16 +1237,26 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
             reducer_fleets.add(selected_uid)
         if not reducer_fleets and fleet is None:
             reducer_fleets.update(fleet_names)
-        snapshots = {uid: read_tasks(conn, fleet_uid=uid,
-                                    task_ids=tuple(row[0] for row in candidates if row[1] == uid)
-                                    if candidates or cursor else None)
-                     for uid in reducer_fleets}
-        escalations = {item.task_id: item for snapshot in snapshots.values()
-                       for item in task_escalations_from_snapshot(snapshot).items}
+        snapshots, unreadable = {}, {}
+        for uid in reducer_fleets:
+            try:
+                snapshots[uid] = read_tasks(conn, fleet_uid=uid,
+                                            task_ids=tuple(row[0] for row in candidates if row[1] == uid)
+                                            if candidates or cursor else None)
+            except TaskStateError as exc:  # one team's: its tasks come as unresolved, and an issue names it
+                unreadable[uid] = exc
+        if unreadable and (fleet is not None or unreadable.keys() == fleet_names.keys()):
+            raise next(iter(unreadable.values()))  # the one team asked for, or every team there is
+        escalations = {}  # by task, the question that has waited longest
+        for snapshot in snapshots.values():
+            for item in waiting_questions(conn, snapshot, root=root)[0]:
+                escalations.setdefault(item.task_id, item)
         tasks = [task for snapshot in snapshots.values() for task in snapshot.tasks
                  if task.task_id in selected]
         by_id = {task.task_id: task for task in tasks}
-        issues = [issue for snapshot in snapshots.values() for issue in snapshot.issues]
+        issues = [{"code": "unreadable_team", "fleet": fleet_names.get(uid), "task_id": None,
+                   "assignment_id": None, "event_id": None, "blocking": True} for uid in unreadable]
+        issues += [issue for snapshot in snapshots.values() for issue in snapshot.issues]
         for task_id, uid in candidates:
             if uid is None or task_id not in by_id:
                 issues.append({"code": "unresolved_task", "task_id": task_id,
@@ -1153,6 +1271,7 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
             arms = {row["assignment_id"]: row for row in conn.execute(
                 ATTENTION_ARMS_SQL + f" AND a.assignment_id IN ({ph})",
                 (*attention_arms_params(now), *ids))}
+            arms = _without_refused_tries(conn, arms, [task.current_assignment for task in current.values()], waiting)
         # Only a candidate filter: raw events never establish permission state.
         # Batch once so tasks without requests do not repeat canonical reduction.
         permission_tasks = set()
@@ -1173,6 +1292,13 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
                 "THEN json_extract(detail, '$.task_id') END IN ("
                 + ",".join("?" * len(selected)) + ")",
                 (PERMISSION_EMITTER, *permission_fleets, *selected))}
+        # One read of the records for each team on the page, not one for each task. An ended task needs none.
+        asking = {}
+        for task in tasks:
+            if task.terminal_event is None and (task.host_uid, task.fleet_uid, task.task_id) in permission_tasks:
+                asking.setdefault((task.host_uid, task.fleet_uid), []).append(task.task_id)
+        requests = {(host, uid): read_task_requests(conn, ids_, host_uid=host, fleet_uid=uid)
+                    for (host, uid), ids_ in asking.items()}
         if summary_only:
             attention = overdue = 0
             for task_id, _uid in candidates:
@@ -1185,7 +1311,7 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
                 reasons = _task_attention_reasons(arm, escalations.get(task_id))
                 pending, incomplete = (0, False)
                 if (task.host_uid, task.fleet_uid, task.task_id) in permission_tasks:
-                    pending, incomplete = _permission_attention(conn, root, task)
+                    pending, incomplete = _permission_attention(conn, root, task, requests)
                 attention += bool(reasons) or bool(task.blockers) or bool(pending) or incomplete
                 overdue += "overdue" in reasons
             return {"attention_count": attention, "overdue_count": overdue,
@@ -1206,17 +1332,11 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
             aliases.get(task.current_assignment.assignee_uid)
             for task in tasks if task.current_assignment))
         nudges = {}
-        delivery = {}
-        delivery_msg = {}
+        instructions = {}
         if ids:
             nudges = {row["assignment_id"]: row for row in conn.execute(
                 NUDGE_STATE_SQL + f" AND a.assignment_id IN ({ph})", ids)}
-            delivery_msg = {row[0]: row[1] for row in conn.execute(
-                ASSIGNMENT_DELIVERY_MSG_SQL.format(ph=ph), ids) if row[1]}
-            msg_ids = sorted(set(delivery_msg.values()))
-            if msg_ids:
-                delivery = {row["msg_id"]: row["delivery"] for row in conn.execute(
-                    DELIVERY_STATUS_SQL.format(ph=",".join("?" * len(msg_ids))), msg_ids)}
+            instructions = read_instructions(conn, [task.current_assignment for task in current.values()], waiting)
         cards = []
         for task_id, _uid in candidates:
             task = by_id.get(task_id)
@@ -1233,8 +1353,8 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
             reasons = _task_attention_reasons(arm, escalation)
             lead = reasons[0] if reasons and reasons[0] in HUMAN_ARMS else None
             nudge = nudges.get(aid)
-            message_id = delivery_msg.get(aid) or (assignment.dispatch_message_id
-                                                   if assignment else None)
+            told = instructions.get(aid)
+            message_id = told.message_id if told else assignment.dispatch_message_id if assignment else None
             card = {
                 "task_id": task.task_id, "fleet_uid": task.fleet_uid,
                 "fleet": fleet_names.get(task.fleet_uid), "title": body_words(task.title),
@@ -1244,7 +1364,8 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
                 "repo": task.repo, "project_key": task.project_key,
                 "workstream_id": task.workstream_id,
                 "current_assignment": ({**_task_assignment(assignment, aliases, labels),
-                                        "dispatch_message_id": message_id}
+                                        "dispatch_message_id": message_id,
+                                        "instructions_state": told.state if told else None}
                                        if assignment else None),
                 "assignment_count": len(task.assignments),
                 "assignment_history": [_task_assignment(a, aliases, labels)
@@ -1255,7 +1376,7 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
                 "issues": [_task_issue(issue) for issue in task.issues],
                 "resolved": not task.blockers,
                 "delivery": ({"message_id": message_id,
-                              "integrity": delivery.get(message_id)}
+                              "integrity": told.integrity if told else None}
                              if message_id else None),
                 "attention": bool(reasons) or bool(task.blockers),
                 "attention_reason": reasons,
@@ -1271,7 +1392,7 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
                 "nudged_by": nudge["nudged_by"] if nudge else None,
             }
             if (task.host_uid, task.fleet_uid, task.task_id) in permission_tasks:
-                _add_permission_attention(conn, root, task, card)
+                _add_permission_attention(conn, root, task, card, requests)
             cards.append(card)
         rendered_issues = [(_task_issue(issue) if not isinstance(issue, dict) else issue)
                            for issue in issues]
@@ -1280,6 +1401,7 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
                 "issue_limit": 50, "issues_truncated": len(rendered_issues) > 50,
                 "issue_scope": "displayed_tasks" if candidates else "fleet",
                 "limit": 200, "truncated": truncated,
+                **(open_goals(conn, selected_uid) if selected_uid and cursor is None else {}),
                 "task_page": {"version": 1, "cursor": cursor, "next_cursor": next_cursor}}
     finally:
         if own_snapshot:
@@ -1295,6 +1417,113 @@ def _fetch_task_summary(conn: sqlite3.Connection, fleet: str | None = None, *, r
                         _candidate_page=None) -> dict:
     return _query_tasks(conn, fleet, root=root, summary_only=True,
                         _candidate_page=_candidate_page)
+
+
+#: Rows ``/api/waiting`` answers; ``more`` says there are others.
+_WAITING_LIMIT = 100
+#: The longest title and question such a row shows, in characters. Nothing limits a title when it is written, and a
+#: row stays until somebody answers, so one long text must not keep the whole list from arriving.
+_WAITING_TITLE, _WAITING_QUESTION = 300, 2000
+#: Every task a bot ever raised to a person, with its team: candidates only, the reducer says which still wait.
+_RAISED_TASKS_SQL = (
+    "SELECT DISTINCT w.fleet_uid, w.work_item_id FROM events e"
+    " LEFT JOIN assignments a ON e.work_item_id IS NULL AND a.assignment_id = e.assignment_id"
+    " JOIN work_items w ON w.work_item_id = COALESCE(e.work_item_id, a.work_item_id)"
+    " WHERE e.kind = 'task' AND e.event = 'escalated'")
+
+
+def _team_waiting(conn: sqlite3.Connection, uid: str, alias: str, raised: set, *, root: Path,
+                  host_uid: str | None) -> tuple[list[dict], bool, bool]:
+    """One team's part of ``_fetch_waiting``: its rows, whether it has others, and whether some that wait may
+    be missing because they could not be read."""
+    if host_uid is None:
+        requests, more, missed = (), False, True
+    else:  # all it can find: they come newest first, and a cut here would drop the ones that waited longest
+        requests, more, missed = list_waiting_permissions(
+            conn, root=root, host_uid=host_uid, fleet_uid=uid, limit=WAITING_SCAN)
+    wanted = raised | {permission.task_id for permission, _ in requests}
+    if not wanted:
+        return [], more, missed
+    try:
+        snapshot = read_tasks(conn, fleet_uid=uid, task_ids=wanted)
+    except (TaskStateError, TaskQueryError):  # a record of this team that nobody can read; the others still answer
+        return [], more, True
+
+    def row(kind, task, asked_at, asked_by_uid, **extra):
+        return {"kind": kind, "fleet": alias, "fleet_uid": uid, "task_id": task.task_id,
+                "task_title": shortened(task.title, _WAITING_TITLE), "asked_at": asked_at,
+                "asked_by_uid": asked_by_uid, **extra}
+
+    # A task has no state while it is unfinished and its history does not add up. What it asked may still wait.
+    missed = missed or any(task.state is None for task in snapshot.tasks)
+    rows = []
+    for permission, asked_at in requests:
+        task, scope = snapshot.get(permission.task_id), permission.scope
+        if task is None:
+            missed = True
+        elif asks_for_open_work(task, permission):
+            merge = parse_merge_target(scope.target)
+            project, branch, _ = merge if merge and scope == merge_scope(*merge) else (None, None, None)
+            rows.append(row(scope.action, task, asked_at, permission.requester.uid,
+                            permission_id=permission.permission_id, target=scope.target, project=project, branch=branch))
+    asked, unread = waiting_questions(conn, snapshot, root=root)
+    missed = missed or bool(unread)
+    for item in asked:
+        rows.append(row("question", snapshot.get(item.task_id), item.occurred_at, item.actor_uid,
+                        event_id=item.event_id, unread=item.event_id in unread,
+                        question=shortened(item.question, _WAITING_QUESTION)))
+    return rows, more, missed
+
+
+def _fetch_waiting(conn: sqlite3.Connection, fleet: str | None = None, *, root: Path) -> dict:
+    """What waits for a person's answer in one team or in all of them, oldest first: the requests of
+    ``task permission list`` and the raised questions of ``inbox``.
+
+    The board shows the newest 200 tasks and says only that something waits; this goes by the requests and
+    the raises themselves, so an old one stays on the list. A request whose task has ended, or has gone to
+    somebody else since, is left out: it can no longer be approved. A team that could not be read in full is
+    named in ``unread``: an empty list means "nothing waits" only when ``unread`` is empty and ``more`` false.
+    """
+    fleet = _fleet_scope(conn, fleet)
+    try:
+        host_uid = source_host_uid(root)
+    except SourceUnavailable:  # without this computer's own id no request can be proven
+        host_uid = None
+    raised: dict[str, set] = {}
+    for uid, task_id in conn.execute(_RAISED_TASKS_SQL):
+        raised.setdefault(uid, set()).add(task_id)
+    rows, more, unread = [], False, []
+    for uid, alias, *_ in conn.execute(_FLEET_ROWS_SQL).fetchall():
+        if fleet is not None and alias != fleet:
+            continue
+        found, cut, missed = _team_waiting(conn, uid, alias, raised.get(uid, set()), root=root, host_uid=host_uid)
+        rows += found
+        more = more or cut
+        if missed:
+            unread.append(alias)
+    rows.sort(key=lambda item: (_epoch(item["asked_at"]) or 0, item["task_id"]))
+    more = more or len(rows) > _WAITING_LIMIT
+    rows = rows[:_WAITING_LIMIT]
+    names = dict(conn.execute(
+        "SELECT uid, alias FROM identity_registry WHERE uid IN (SELECT value FROM json_each(?))",
+        (json.dumps([item["asked_by_uid"] for item in rows]),)).fetchall())
+    for item in rows:
+        item["asked_by_alias"] = names.get(item["asked_by_uid"])
+    waiting_answer_fields(conn, root, rows)
+    return {"waiting": rows, "more": more, "unread": unread, "limit": _WAITING_LIMIT}
+
+
+def _fetch_finished(conn: sqlite3.Connection, since: str | None, state: str, fleet: str | None = None,
+                    cursor: str | None = None, *, checkers=dict) -> dict:
+    """What one team or all of them finished at or after ``since``, newest first (``finished_tasks``)."""
+    fleet = _fleet_scope(conn, fleet)
+    fleets = {uid: alias for uid, alias, *_ in conn.execute(_FLEET_ROWS_SQL) if fleet is None or alias == fleet}
+    try:
+        page = list_finished(conn, fleets=fleets, since=since, state=state, cursor=cursor, checkers=checkers)
+    except TaskQueryError as exc:
+        raise TaskDetailError("invalid", str(exc)) from exc
+    return {"finished": list(page.items), "since": since, "state": state, "more": page.next_cursor is not None,
+            "next_cursor": page.next_cursor, "unread": list(page.unread), "limit": FINISHED_PAGE}
 
 
 # The rail renders PARTICIPANTS. The 2b registry scan mints an identity
@@ -1330,8 +1559,8 @@ def _fetch_identities(conn: sqlite3.Connection,
         # WHICH FLEET a rail row belongs to, stamped here (fold F5): a fleet
         # identity is its own fleet, a bot reads it off its alias through
         # inventory.fleet_of — the ONE Python spelling of the axis — and a
-        # human is `null`, belonging to every room and no fleet. The page
-        # groups the roster on this; it had a third spelling of the rule
+        # human is `null`, belonging to every room and no fleet. A screen
+        # groups the roster on this; one had a third spelling of the rule
         # (splitting on the FIRST `/` where fleet_of takes the LAST), which
         # a fleet name containing a slash would have split differently.
         row["fleet"] = (row["alias"] if row["kind"] == "fleet"
@@ -1477,7 +1706,7 @@ def _fetch_trust(conn: sqlite3.Connection, root: Path) -> dict:
             sidecar = f.with_name(f.name + ".reason")
             try:
                 # the door writes reason + newline — strip for display
-                reason = sidecar.read_text()[:300].strip()
+                reason = sidecar.read_text(encoding="utf-8", errors="replace")[:300].strip()
             except OSError:
                 reason = "(no reason recorded)"
             reasons.append({"event": f.name, "reason": reason})
@@ -1616,6 +1845,32 @@ def _live_panes(sampler) -> tuple[list, bool]:
         return [], True
 
 
+def _bot_records(root: Path, live: list, bot_dirs: dict | None = None) -> dict:
+    """What each bot's own folder says beyond its heartbeat, by alias, as
+    `derive_presence` takes it: a Claude sign-in that was refused, its turn marks,
+    a stop that waits for its step to end, and for a pane the live poll found dead the
+    stop door's record, which tells stopped from crashed."""
+    if bot_dirs is None:
+        bot_dirs = {(fleet, bot): path for fleet, bot, path in discover_bot_dirs(root)}
+    out = {f"bot:{fleet}/{bot}": record for (fleet, bot), path in bot_dirs.items()
+           if (record := signed_out(path)) is not None}
+    found = {}
+    for pane in live:
+        bot_dir = bot_dirs.get((pane.get("fleet"), pane.get("bot")))
+        if pane.get("status") == "down" and bot_dir is not None:
+            try:
+                label = tmux_socket_for_bot(bot_dir)  # the unit's label by construction
+            except ValueError:
+                label = ""
+            stop = deliberate_stop(bot_dir, label)
+            if stop is not None:
+                found[f"bot:{pane['fleet']}/{pane['bot']}"] = stop
+    marks = {f"bot:{fleet}/{bot}": turn_marks(path) for (fleet, bot), path in bot_dirs.items()}
+    stopping = {f"bot:{fleet}/{bot}": stop for (fleet, bot), path in bot_dirs.items()
+                if (stop := stop_on_record(root, path)) is not None}
+    return {"stops": found, "signed_out": out, "marks": marks, "stopping": stopping}
+
+
 def _heartbeat_rows(conn: sqlite3.Connection) -> list[dict]:
     return [dict(zip(("alias", "value", "ingested_at"), row))
             for row in conn.execute(LATEST_HEARTBEAT_SQL)]
@@ -1667,7 +1922,7 @@ _HOST_SAMPLES_SQL = (
     " ORDER BY ingest_seq DESC LIMIT 1"
 )
 
-# The page's ingest-lag warning threshold, stamped by the API so a JSON
+# The ingest-lag warning threshold, stamped by the API so a JSON
 # consumer gets the state and not only the number (structural lens)
 _INGEST_LAG_WARN_S = 120
 
@@ -1726,13 +1981,24 @@ def _spawn_epoch(bot_dir: Path) -> int | None:
     """Mtime of `<bot_dir>/data/.spawn` — start-bot.sh touches it on EVERY
     start, so it dates the current incarnation of the session — the same
     reading as `dispatch-overdue.py`'s `_spawn_epoch` (a stdlib script every
-    consumer shells, so it is mirrored, not imported); None = unreadable,
+    consumer shells, so it is mirrored, not imported); None = no such file,
     and the matcher's rule for that is "not an orphan" (the row stays
-    overdue), never a guess."""
+    overdue), never a guess. Raises OSError when nobody can tell, where
+    the script answers None."""
     try:
         return int((bot_dir / "data" / ".spawn").stat().st_mtime)
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return None
+
+
+def _overdue_dispatches(conn, pr, doors, fleet: str, bot: str, uids: list, now: int) -> list[int]:
+    """When each of the bot's open dispatches was sent that can be an orphan: the watchdog's clock calls it
+    overdue (the deadline in force, the expiry cap, the progress grace) and it has a legacy task ID. A task
+    given with `task assign` has none: it is in the bot's brief after a restart."""
+    return [sent for sent, _due, _late, task_id, _asg, verdict in pr.past_due_rows(
+        conn, fleet, bot, now=now, max_age=doors._resolve_max_age(),
+        progress_grace=doors._resolve_progress_grace(), entry={"uids": uids})
+        if verdict == "overdue" and task_id]
 
 
 def _epoch(iso: str | None) -> float | None:
@@ -1747,6 +2013,12 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
 
     * `bots` — `_fetch_fleets`'s actor count, with its unconfirmed
       (provisional) part disclosed beside it, never absorbed.
+    * `crew` — the bots on record now with their shown names, so a screen that has only the strip can
+      name one. `bots` counts more: removed ones, and those only a message named.
+    * `mission`, `mission_more`, `takes_bot`, `takes_lead`, `takes_off`, `settings_change`, `projects_change`, `bot_change`,
+      `lead_change`, `off_change` — the team's saved mission, whether it takes one more bot or another lead or can lose one,
+      and where a change of the team, of a bot, of the team's projects, a bot that joins, another lead or a bot that leaves
+      stands (`mission_read.missions`); None where nobody can tell, never "" for that.
     * `presence` — `derive_presence` over the SAME scoped halves the
       presence panel uses; `live_poll` says whether the sampler answered.
     * `open` — the MATCHER's rule, `OPEN_ASSIGNMENTS_AT_SQL` per actor as
@@ -1761,10 +2033,14 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
       shared bounded query and canonical attention/permission definitions.
       Overdue is tasks with the deadline arm; `attention_truncated` discloses
       the same task cap as the board, without building its presentation.
-    * `orphaned` — the watchdog's split (#835): an id'd overdue dispatch
-      older than the bot's `.spawn` was lost to a restart. It needs the
+      None + `attention_reason` when this fleet's task records cannot be read.
+    * `orphaned` — the watchdog's split (#835): an id'd dispatch that is
+      overdue by its clock (so not past the expiry cap, nor within the
+      progress grace) and older than the bot's `.spawn` was lost to a
+      restart. It needs the
       bot's DIRECTORY, so a fleet with none under the view's root reports
-      None + a reason (UNKNOWN is not zero — #1014's rule).
+      None + a reason (UNKNOWN is not zero — #1014's rule). So does one
+      whose overdue dispatch went to a bot whose folder nobody can open.
     * `newest_report_at` / `reports_24h` — `report`-class communications
       on the room axis (sent by the fleet OR to it).
     * `unacked` — the same axis past the fleet's newest ack (chunk K:
@@ -1777,14 +2053,13 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
       let one future-stamped row pin a fleet at "0s ago" forever).
     * `capture` — the recorder's policy through `capture_mode`, the ONE
       rule, as /api/trust reads it.
-    The host row is recorder state plus ingest lag and latest samples; `totals` is
+    The host row is recorder state plus ingest lag, latest samples and the installed version; `totals` is
     those rows summed once for the header — with the disclosures a sum
     swallows (`_totals`)."""
     from datetime import datetime, timedelta, timezone
     phase = diagnostic.run if diagnostic is not None else lambda _name, fn: fn()
     root = paths.root
     now_dt = datetime.now(timezone.utc)
-    now = now_dt.isoformat()
     day_ago = (now_dt - timedelta(hours=24)).isoformat()
     try:
         capture = phase("capture_config", lambda: load_capture_config(root))
@@ -1793,11 +2068,16 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
         capture, capture_state = {}, "malformed"
     recorded = phase("heartbeat", lambda: _heartbeat_rows(conn))
     stale_after = _stale_after_s()
+    shut: set = set()
     bot_dirs = phase("bot_directories", lambda: {
-        (fl, b): d for fl, b, d in discover_bot_dirs(root)})
+        (fl, b): d for fl, b, d in discover_bot_dirs(root, shut=shut)})
+    records = phase("bot_directories", lambda: _bot_records(root, live, bot_dirs))
     actors = phase("fleet_actors", lambda: _fleet_actors(conn))
     pr = phase("reader_module", lambda: _plane_readers(paths))
+    doors = phase("reader_module", lambda: load_lib_module(paths.lib, "dispatch-overdue.py"))
     fl = phase("fleets", lambda: _fetch_fleets(conn, actors))
+    crew = phase("fleets", lambda: crews(conn))
+    mission_of = phase("missions", lambda: missions(root, paths.package.installation))
     # Same admitted snapshot and canonical first pages; no cross-request cache.
     task_pages = phase("task_summary", lambda: task_board_candidate_pages(
         conn, fleet_uids=(f["uid"] for f in fl["fleets"])))
@@ -1809,7 +2089,7 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
         alias_of = {r["uid"]: r["alias"] for r in mine}
         rec, lv = _scope_presence(recorded, live, alias)
         verdicts = phase("presence", lambda: derive_presence(
-            rec, lv, now=now_dt, stale_after_s=stale_after))
+            rec, lv, now=now_dt, **records, stale_after_s=stale_after))
         # open rows: (uid, occurred_at, source_ref, assignment_id, expected_by,
         # deadline_set_at), the deadline in force (#2469)
         open_rows = phase("open_assignments", lambda: [
@@ -1818,33 +2098,50 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
         open_n = len(open_rows)
         # Ownership-axis summary shares the board's bounded canonical task and
         # permission reduction, without constructing its cards/evidence.
-        task_summary = phase("task_summary", lambda: _fetch_task_summary(
-            conn, alias, root=root, _candidate_page=task_pages[f["uid"]]))
+        attention_reason = None
+        try:
+            task_summary = phase("task_summary", lambda: _fetch_task_summary(
+                conn, alias, root=root, _candidate_page=task_pages[f["uid"]]))
+        except TaskStateError as exc:  # this fleet's alone; the others keep their figures
+            task_summary = {"attention_count": None, "overdue_count": None, "truncated": True}
+            attention_reason = f"this fleet's task records cannot be read: {exc}"
         attention = task_summary["attention_count"]
         overdue = task_summary["overdue_count"]
         orphaned: int | None = 0
         orphaned_reason = None
-        fleet_dirs = {b: d for (fl_, b), d in bot_dirs.items() if fl_ == alias}
+        fleet_dirs = {b.lower(): d for (fl_, b), d in bot_dirs.items() if fl_ == alias}
+        fleet_shut = {b.lower() for fl_, b in shut if fl_ == alias}
         if not fleet_dirs:
             orphaned, orphaned_reason = None, (
+                "none of this fleet's bot folders can be opened" if fleet_shut else
                 "no bot directories for this fleet under the view's root —"
                 " orphan-ness compares a dispatch against the bot's .spawn")
+        elif pr is None or doors is None:
+            orphaned, orphaned_reason = None, (
+                "the install's watchdog scripts are unreadable, so nobody can tell which dispatches are overdue")
         else:
-            for uid, occurred, ref, _asg, expected_by, _set in open_rows:
-                if not (expected_by and expected_by < now):
+            # the watchdog's bot is its lower-cased name, with every identity that has it
+            now = int(now_dt.timestamp())
+            uids_of: dict = {}
+            for uid in uids:
+                uids_of.setdefault((_short(alias_of[uid]) or "").lower(), []).append(uid)
+            for bot in sorted({(_short(alias_of[uid]) or "").lower()
+                               for uid, _at, ref, _asg, expected_by, _set in open_rows
+                               if (pr._epoch(expected_by) or now) < now and pr._task_id(ref)}):
+                sent = _overdue_dispatches(conn, pr, doors, alias, bot, uids_of[bot], now)
+                if not sent:
                     continue
-                # only an id'd dispatch can orphan (the matcher's rule: an
-                # id-less one closes on ANY later terminal report)
-                idd = bool(ref) and ref.startswith("dispatch-log:") \
-                    and not ref.startswith("dispatch-log:sha:")
-                bot_dir = fleet_dirs.get(_short(alias_of.get(uid)) or "")
-                spawn = _spawn_epoch(bot_dir) if bot_dir else None
-                da = _epoch(occurred)
-                # whole seconds on both sides, the matcher's comparison: a
-                # restart in the dispatch's own second is not an orphan
-                if idd and spawn is not None and da is not None \
-                        and spawn > int(da):
-                    orphaned += 1
+                bot_dir = fleet_dirs.get(bot)
+                try:
+                    spawn = _spawn_epoch(bot_dir) if bot_dir else None
+                    unopened = bot_dir is None and bot in fleet_shut
+                except OSError:  # its data folder
+                    spawn, unopened = None, True
+                if unopened:
+                    orphaned, orphaned_reason = None, (
+                        f"{bot}'s folder can't be opened, so nobody can tell whether a restart lost its dispatches")
+                    break
+                orphaned += sum(spawn is not None and spawn > at for at in sent)
         newest = phase("newest_report", lambda: conn.execute(
             _NEWEST_REPORT_SQL, (f["uid"], alias)).fetchone())
         reports_24h = phase("reports_since", lambda: conn.execute(
@@ -1873,13 +2170,16 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
                     pr.unacked_rows(past, ack["seq"], pr.TERMINAL_STATUSES)))
                 acked_by, acked_at = _short(ack["by"]), ack["acked_at"]
         rows.append({
-            "alias": alias, "uid": f["uid"], "bots": f["bots"], "provisional": f["provisional"],
+            "alias": alias, "uid": f["uid"], "display_name": f["display_name"],
+            **mission_of.get(alias, NOT_TOLD),
+            "crew": crew.get(alias, []), "bots": f["bots"], "provisional": f["provisional"],
             "presence": {"counts": presence_counts(verdicts),
                          "live_poll": live_poll},
             "open": open_n, "open_scope": "assigned_to_fleet_bots",
             "attention": attention, "overdue": overdue,
             "attention_scope": "owning_fleet_tasks",
             "attention_truncated": task_summary["truncated"],
+            "attention_reason": attention_reason,
             "orphaned": orphaned, "orphaned_reason": orphaned_reason,
             "newest_report_at": newest[0] if newest else None,
             "reports_24h": reports_24h,
@@ -1906,8 +2206,10 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
                              else "warn" if lag > _INGEST_LAG_WARN_S else "ok"),
         "samples": samples,
         # the WAL ceiling's verdict is the API's (#1905), like the lag state:
-        # the page only renders it. None when the probe never recorded one.
+        # a screen only renders it. None when the probe never recorded one.
         "wal_state": _wal_state(samples),
+        # The installed commit, for a page that says whether an update is there. None: this copy doesn't know it.
+        "version": paths.package.source_revision or None,
     }
     return {"fleets": rows, "default": fl["default"], "host": host,
             "capture_config": capture_state,
@@ -1922,13 +2224,18 @@ _POLL_RANK = {"ok": 0, "degraded": 1, "unavailable": 2}
 
 def _totals(rows: list[dict], live_poll: str) -> dict:
     """The host-wide totals the header renders, summed HERE with the
-    disclosures the cards carry (chunk L fold, #1479): the page summed
+    disclosures the cards carry (chunk L fold, #1479): a screen once summed
     `bots`/`working`/`attention`/`overdue` itself and dropped the unconfirmed
     part and the live-poll state on the way — one definition of a total, and
     it ships the caveats with the number. `fleets` is the count summed over,
-    so a header can say "no fleet recorded" rather than four zeros."""
+    so a header can say "no fleet recorded" rather than four zeros. A sum over
+    a fleet that cannot tell its own figure is None: a smaller number would
+    pass for the whole."""
     def _sum(pick) -> int:
         return sum(int(pick(r) or 0) for r in rows)
+
+    def _sum_known(key) -> int | None:
+        return None if any(r[key] is None for r in rows) else _sum(lambda r: r[key])
 
     worst = max((r["presence"]["live_poll"] for r in rows),
                 key=lambda s: _POLL_RANK.get(s, 3), default=live_poll)
@@ -1937,8 +2244,8 @@ def _totals(rows: list[dict], live_poll: str) -> dict:
         "bots": _sum(lambda r: r["bots"]),
         "provisional": _sum(lambda r: r["provisional"]),
         "working": _sum(lambda r: r["presence"]["counts"].get("working")),
-        "attention": _sum(lambda r: r["attention"]),
-        "overdue": _sum(lambda r: r["overdue"]),
+        "attention": _sum_known("attention"),
+        "overdue": _sum_known("overdue"),
         "live_poll": worst,
     }
 
@@ -2034,7 +2341,7 @@ def _recorder_state(root: Path) -> dict:
 
 
 def _fetch_summary(conn: sqlite3.Connection, root: Path, *, include_counts: bool = False) -> dict:
-    # Frequent UI and health reads need recorder state, not full history scans.
+    # Frequent screen and health reads need recorder state, not full history scans.
     counts = None
     if include_counts:
         counts = {}
@@ -2105,11 +2412,11 @@ async def _idle_tick(app, seconds: float) -> bool:
 def create_app(
     root: Path, sampler: PaneSampler | None = None, *,
     package: PackageResources | None = None,
-    admit_connection=None,
+    admit_connection=None, claude=None,
 ):
     if FastAPI is None:  # pragma: no cover
         raise RuntimeError(
-            "the plane UI needs the [plane-ui] extra: "
+            "this computer's local reads need the [plane-ui] extra: "
             f"pip install -e '.[plane-ui]' ({_IMPORT_ERROR})"
         )
     paths = resolve_paths(root=root, package=package)
@@ -2139,8 +2446,9 @@ def create_app(
             await finite_reads.shutdown()
             await sampler.stop()
 
+    # An address this app does not serve is a plain 404, never a redirect.
     app = FastAPI(title="observable plane", docs_url=None, redoc_url=None,
-                  openapi_url=None, lifespan=_lifespan)
+                  openapi_url=None, redirect_slashes=False, lifespan=_lifespan)
     app.state.finite_reads = finite_reads
     app.state.sampler = sampler  # the one live poll; the owner door's parts read asks it whether a team runs
     app.add_middleware(FiniteReadMiddleware, owner=finite_reads)
@@ -2176,9 +2484,11 @@ def create_app(
     def channel(limit: int = 120, fleet: str | None = None):
         limit = max(1, min(int(limit), _CHANNEL_LIMIT_MAX))
         names = _channel_names(root)
-        held = frozenset(held_message_ids(root))
+        held, waits = frozenset(held_message_ids(root)), waiting_message_ids(root)
         return JSONResponse(
-            envelope(lambda c: _mark_held(_fetch_channel(c, names, limit, fleet), held), snapshot=True))
+            envelope(lambda c: _with_answers(c, _with_answered_questions(
+                c, _mark_held(_mark_held(_fetch_channel(c, names, limit, fleet), held), waits, WAITS_PHRASE), root),
+                fleet, root), snapshot=True))
 
     @app.get("/api/tasks")
     def tasks(fleet: str | None = None, cursor: str | None = None):
@@ -2190,6 +2500,38 @@ def create_app(
         names = _channel_names(root)
         return JSONResponse(envelope(lambda c: _fetch_task_detail(c, task_id, fleet, names, root=root),
                                      snapshot=True))
+
+    @app.get("/api/waiting")
+    def waiting(fleet: str | None = None):
+        """Every request and question that waits for a person, all teams or one."""
+        return JSONResponse(envelope(lambda c: _fetch_waiting(c, fleet, root=root), snapshot=True))
+
+    @app.get("/api/finished")
+    def finished(since: str | None = None, state: str = "completed", fleet: str | None = None,
+                 cursor: str | None = None):
+        """What the teams finished since the moment the caller names, all of them or one."""
+        return JSONResponse(envelope(lambda c: _fetch_finished(
+            c, since, state, fleet, cursor, checkers=lambda: team_checkers(root, paths.package.installation)), snapshot=True))
+
+    @app.get("/api/keys")
+    def keys(fleet: str | None = None):
+        """The key problems a person has to put right, all teams or one, as the last key check recorded them."""
+        from .problems_read import read_keys
+        return JSONResponse(envelope(lambda c: read_keys(c, root, paths.package, _fleet_scope(c, fleet)), snapshot=True))
+
+    @app.get("/api/jobs")
+    def jobs():
+        """This installation's own jobs that are failed now, by its service manager."""
+        from .problems_read import read_jobs
+        probe = envelope(lambda c: None)  # who may read is settled before the service manager is asked
+        if probe["state"] != SOURCE_OK:
+            return JSONResponse(probe)
+        found = read_jobs(root, paths.package)
+        about = {"source": "service manager", "checked_at": _now_iso()}
+        if found is None:
+            return JSONResponse({"state": "unavailable", "provenance": about, "remediation":
+                                 "the service manager could not be read; `claudlobby host supervision failed` says why"})
+        return JSONResponse({"state": SOURCE_OK, "provenance": about, "data": found})
 
     @app.get("/api/identities")
     def identities(fleet: str | None = None):
@@ -2243,6 +2585,9 @@ def create_app(
             # twin-named bots (gauntlet round 2, probed).
             snap = {**snap, "panes": [p for p in snap["panes"]
                                       if p["focused"]]}
+        # `no_turn` is for `step` in the presence read, which weighs it with the bot's marks
+        snap = {**snap, "panes": [{key: value for key, value in p.items() if key != "no_turn"}
+                                  for p in snap["panes"]]}
         return JSONResponse({
             "state": SOURCE_OK,
             "provenance": {"source": "tmux capture-pane", "pid": os.getpid(),
@@ -2254,7 +2599,7 @@ def create_app(
     def presence(fleet: str | None = None):
         """The Lane C presence derivation (chunk 2): the latest recorded
         heartbeat per bot joined with the sampler's live liveness poll into
-        one working/idle/down/stale/unknown/sampling verdict + header
+        one verdict of `PRESENCE_STATES` + header
         counts. The two inputs have opposite failure modes and are fetched
         independently — a db that cannot answer returns the panel state
         (the sampler half still renders); the sampler being unavailable
@@ -2277,7 +2622,8 @@ def create_app(
             # the tab's verdicts and counts (U1) — both halves scoped to
             # the fleet, so the header strip is the room's, not the host's
             recorded, live = _scope_presence(recorded, live, fleet)
-        rows = derive_presence(recorded, live, now=now,
+        records = _bot_records(paths.root, live)
+        rows = derive_presence(recorded, live, now=now, **records,
                                stale_after_s=_stale_after_s())
         body = {"data": {"bots": [r.__dict__ for r in rows],
                          "counts": presence_counts(rows),
@@ -2286,7 +2632,7 @@ def create_app(
         if env["state"] != SOURCE_OK:
             # recorded half unreachable — still serve the live half, and
             # DISCLOSE the recorded gap (never a silent zero for a source
-            # that failed); the UI surfaces this, it does not swallow it
+            # that failed); a screen must show this, never swallow it
             body["state"] = env["state"]
             body["provenance"] = env.get("provenance", {})
             body["remediation"] = env.get("remediation")
@@ -2310,9 +2656,13 @@ def create_app(
         live_poll = ("unavailable" if not sampler.available
                      else "degraded" if degraded else "ok")
         diagnostic = _OverviewQueryDiagnostic()
-        return JSONResponse(envelope(
+        answer = envelope(
             lambda c: _fetch_overview(c, paths, live, live_poll, diagnostic=diagnostic),
-            snapshot=True, diagnostic=diagnostic))
+            snapshot=True, diagnostic=diagnostic)
+        if answer["state"] == SOURCE_OK:
+            # How Claude is signed in here is no record of the plane's: the app's owner says it. None: it can't.
+            answer["data"]["host"]["claude"] = claude() if claude else None
+        return JSONResponse(answer)
 
     @app.get("/api/inventory")
     def inventory(fleet: str | None = None):
@@ -2329,7 +2679,7 @@ def create_app(
     def equipment(alias: str):
         """One bot's composition + registry change history (#1405). A bot
         with no current keyframe is a typed `idle` state with a remedy —
-        absent ≠ empty, never a bare {} the UI would render as a blank
+        absent ≠ empty, never a bare {} a screen would draw as a blank
         card."""
         from .inventory import bot_equipment
         env = envelope(lambda c: bot_equipment(c, alias))
@@ -2337,11 +2687,11 @@ def create_app(
             return JSONResponse({
                 "state": "idle",
                 "provenance": env.get("provenance", {}),
-                "remediation": f"no current keyframe for {alias} — stage "
-                               "`claudlobby --root <data-root> config plan --release "
-                               "<sealed-release-id>` and activate the returned plan "
-                               "with `claudlobby --root <data-root> host activate "
-                               "<plan-id> --install-directory <native-user-unit-dir>`",
+                "remediation": f"no current keyframe for {alias} — a keyframe is "
+                               "recorded when the host's first team is set up; check "
+                               "the recorded rows against the authored fleet with "
+                               "`claudlobby --root <data-root> --fleet <fleet> "
+                               "plane registry --verify`",
             })
         return JSONResponse(env)
 
@@ -2353,9 +2703,12 @@ def create_app(
         env = envelope(lambda c: org_tree(c, _fleet_scope(c, fleet)))
         if env.get("state") == SOURCE_OK and env.get("data") is None:
             return JSONResponse({"state": "idle", "provenance": env.get("provenance", {}),
-                                 "remediation": "no fleet keyframe yet — stage a config "
-                                                "plan for a sealed release and activate "
-                                                "the returned plan"})
+                                 "remediation": "no fleet keyframe yet — a keyframe is "
+                                                "recorded when the host's first team is "
+                                                "set up; check the recorded rows against "
+                                                "the authored fleet with `claudlobby "
+                                                "--root <data-root> --fleet <fleet> "
+                                                "plane registry --verify`"})
         return JSONResponse(env)
 
     @app.get("/api/utilization")
@@ -2471,114 +2824,4 @@ def create_app(
         return StreamingResponse(gen(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-store"})
 
-    # Cache-bust token: no-store alone could not EVICT an ES module already
-    # pinned in a browser's module map across a redeploy (a stale app.js
-    # survived two hard refreshes); a new asset URL forces a fresh fetch
-    # unconditionally, stamped onto every asset reference INCLUDING app.js's
-    # internal `import "./panel-state.js"` so the module graph busts together.
-    # Derived per request from the files' mtimes, never once per process:
-    # this estate updates source under running daemons by design
-    # (update-siblings pulls weekly; weekly-worker-restart restarts BOTS,
-    # not host services), so a process-lifetime token went stale in exactly
-    # the redeploy window it was built for (gauntlet round 2). Ten stats
-    # per page load — index() already reads the file per request.
-    _UI_FILES = ("index.html", "app.js", "panel-state.js", "api-client.js",
-                 "work-loop.js", "permission-panel.js", "mission-form.js", "action-state.js", "owner-api-client.js", "two-source-read.js", "connected-read-client.js", "connected-actions.js", "connected-workspace.js", "workspace-enrollment.js", "workspace-parts.js", "claude-signin.js", "team-chart.js", "team-start.js", "team-projects.js", "team-bots.js",
-                 "phone-layout.js", "style.css", "workspace.css", "workspace-display.js", "browser-owner-transport.js")
-
-    def asset_token() -> str:
-        stamp = ":".join(
-            str((UI_DIR / f).stat().st_mtime_ns) if (UI_DIR / f).exists()
-            else "absent" for f in _UI_FILES)
-        return hashlib.sha256(stamp.encode()).hexdigest()[:12]
-
-    def _no_store(resp):
-        resp.headers["Cache-Control"] = "no-store"
-        return resp
-
-    from fastapi.responses import HTMLResponse, Response
-
-    def _rewritten_index() -> "HTMLResponse":
-        tok = asset_token()
-        html = (UI_DIR / "index.html").read_text()
-        for asset in ("app.js", "style.css", "workspace.css"):
-            html = html.replace(f"/{asset}", f"/{asset}?v={tok}")
-        return _no_store(HTMLResponse(html))
-
-    @app.get("/", response_class=HTMLResponse)
-    def index():
-        return _rewritten_index()
-
-    @app.get("/index.html", response_class=HTMLResponse)
-    def index_alias():
-        # The mount served this path RAW — an unbusted second door to the
-        # page that re-pins stale modules (gauntlet round 2, probed).
-        return _rewritten_index()
-
-    def _busted_js(name, modules):
-        js = (UI_DIR / name).read_text()
-        # bust the intra-module imports too, or the browser reuses pinned
-        # dependencies from its module map.
-        token = asset_token()
-        for module in modules:
-            # Relative module edges keep a published release inside its own
-            # directory. Also tolerate prior absolute assets during an update.
-            for prefix in ("./", "/"):
-                js = js.replace(f'"{prefix}{module}"', f'"{prefix}{module}?v={token}"')
-        return _no_store(Response(js, media_type="text/javascript"))
-
-    @app.get("/app.js")
-    def app_js():
-        return _busted_js("app.js", ("panel-state.js", "api-client.js", "work-loop.js", "workspace-display.js", "mission-form.js", "phone-layout.js",
-                                     "team-bots.js"))
-
-    @app.get("/work-loop.js")
-    def work_loop_js():
-        return _busted_js("work-loop.js", ("panel-state.js", "action-state.js", "permission-panel.js"))
-
-    @app.get("/permission-panel.js")
-    def permission_panel_js():
-        return _busted_js("permission-panel.js", ("panel-state.js", "action-state.js"))
-
-    @app.get("/two-source-read.js")
-    def two_source_read_js():
-        return _busted_js("two-source-read.js", ("owner-api-client.js",))
-
-    @app.get("/connected-read-client.js")
-    def connected_read_client_js():
-        return _busted_js("connected-read-client.js", ("owner-api-client.js", "connected-actions.js"))
-
-    @app.get("/connected-actions.js")
-    def connected_actions_js():
-        return _busted_js("connected-actions.js", ("action-state.js",))
-
-    @app.get("/api-client.js")
-    def api_client_js():
-        return _busted_js("api-client.js", ("connected-workspace.js", "browser-owner-transport.js"))
-
-    @app.head("/api-client.js")
-    def api_client_head():
-        # Preserve the former static asset HEAD door and its GET headers.
-        response = _busted_js("api-client.js", ("connected-workspace.js", "browser-owner-transport.js"))
-        response.body = b""
-        return response
-
-    @app.get("/workspace-enrollment.js")
-    def workspace_enrollment_js():
-        return _busted_js("workspace-enrollment.js", ())
-
-    @app.get("/workspace-parts.js")
-    def workspace_parts_js():
-        return _busted_js("workspace-parts.js", ("claude-signin.js", "team-chart.js", "team-start.js", "team-projects.js"))
-
-    @app.get("/connected-workspace.js")
-    def connected_workspace_js():
-        return _busted_js("connected-workspace.js", ("connected-read-client.js", "two-source-read.js", "workspace-enrollment.js", "workspace-parts.js"))
-
-    class _NoStoreStatic(StaticFiles):
-        async def get_response(self, path, scope):  # pragma: no cover - thin
-            return _no_store(await super().get_response(path, scope))
-
-    # html=True dropped: the explicit routes own / and /index.html now.
-    app.mount("/", _NoStoreStatic(directory=str(UI_DIR)), name="ui")
     return app

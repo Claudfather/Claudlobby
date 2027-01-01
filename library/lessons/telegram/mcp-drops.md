@@ -61,7 +61,7 @@ These were tried and did nothing. That was real evidence, and it was read as *co
 unfixable upstream bug when it was actually pointing at a busy-loop none of them touched:
 
 - **Keepalive cron sending Enter to tmux** — no effect on inbound delivery; can also accidentally
-  submit ghost text (see `lessons/telegram/keepalive-enter-injection` if you've codified that).
+  submit ghost text.
 - **`/mcp reconnect`** — temporary at best; drops resume within minutes.
 - **Pressing Enter between turns** — documented community workaround; doesn't help in practice.
 

@@ -137,6 +137,28 @@ def test_with_no_report_at_all_the_expiry_cap_still_ends_the_flag(paths: Paths):
     assert _reading(paths, DISPATCHED + CAP_S + 1) == CAPPED    # then aged out, though nobody reported
 
 
+@pytest.mark.parametrize("state, at, reads", [
+    ("pane_submitted", NOW - 150, ORPHANED), ("failed", NOW - 50, ORPHANED), ("pane_submitted", NOW - 50, ("overdue", "none"))],
+    ids=["typed before it", "a failed try after it", "typed after it"])
+def test_a_session_that_got_the_instructions_after_its_restart_is_late_and_not_orphaned(paths: Paths, state, at, reads):
+    """#3578: the restart fell between the assignment and its delivery, so the session that runs now has the instructions."""
+    from claudlobby.plane.emit_api import emit_batch
+    wi, asg = _land(paths, _dispatch(WORKER, DISPATCHED, DEADLINE, task_id="t-a"))
+    _restart(paths)
+    assert _reading(paths) == ORPHANED
+    message = "msg_" + "d" * 32
+    out = emit_batch(paths.root, [
+        {"event_type": "communication", "emitter": "test", "fleet": FLEET, "occurred_at": _iso(at),
+         "payload": {"msg_id": message, "sender": f"bot:{FLEET}/{MANAGER}", "recipient": f"bot:{FLEET}/{WORKER}",
+                     "message_class": "task_request", "command_type": "task", "work_item_id": wi, "assignment_id": asg,
+                     "body": "go"}},
+        {"event_type": "transmission", "emitter": "test", "fleet": FLEET, "occurred_at": _iso(at),
+         "payload": {"msg_id": message, "attempt_no": 1, "carrier": "tmux", "destination": WORKER, "state": state}}],
+        require_commit=True)
+    assert {one.status for one in out} == {"committed"}
+    assert _reading(paths) == reads
+
+
 def test_progress_on_one_assignment_holds_back_every_past_due_assignment_of_the_bot(paths: Paths):
     _land(paths, _dispatch(WORKER, DISPATCHED, DEADLINE, task_id="t-a"))
     wi_b, asg_b = _land(paths, _dispatch(WORKER, DISPATCHED + 1, DEADLINE, task_id="t-b"))

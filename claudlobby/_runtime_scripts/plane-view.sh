@@ -1,14 +1,13 @@
 #!/bin/bash
 # plane-view.sh — launcher the composed claudlobby-plane-view host-service
-# units exec (Phase-4 T4; plane-daemon.sh sibling, same rules).
+# units exec: this computer's local reads (plane-daemon.sh sibling, same rules).
 #
 # Thin by rule: env resolution here, everything else in `claudlobby plane
 # view`. Ends in exec so supervision signals the daemon itself. The selected
 # executable and data root are composed explicitly; shared validation uses
 # only shell builtins, so stripped-PATH boot requires no import/probe ladder.
-# The view binds LOCALHOST by default — Tailscale Serve fronts it (design
-# walk ruling); PLANE_VIEW_HOST is the raw-bind dev override. Dormant until
-# a host arms plane-view.enroll in its system.yaml, like plane-daemon.
+# It binds LOCALHOST by default; PLANE_VIEW_HOST is a development override.
+# Enrolled by plane-view.enroll in the host's system.yaml, like plane-daemon.
 
 set -euo pipefail
 

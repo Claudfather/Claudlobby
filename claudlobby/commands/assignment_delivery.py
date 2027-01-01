@@ -7,29 +7,16 @@ import sqlite3
 from ..command_result import CommandFailure, CommandOutput
 
 
-_RECEIPT_WAIT_S = 10
-
-
-def _data(route, result) -> dict:
-    return {"fleet": route.selected.fleet.name, "task_id": result.task_id,
-            "assignment_id": result.assignment_id, "message_id": result.message_id,
-            "sender": {"uid": route.caller.uid, "alias": route.caller.alias},
-            "destination": {"uid": route.peer.uid, "alias": route.peer.alias},
-            "recording": result.recording, "transmission_recording": result.transmission_recording,
-            "request_persisted": result.request_persisted, "transport": result.delivery,
-            "delivery": result.delivery, "replayed": result.replayed,
-            "attempt_no": result.attempt_no, "receipt_observation": None,
-            "integrity_verdict": None, "reason": result.reason}
-
-
 def dispatch(args) -> CommandOutput:
+    from .. import delivery_notes
     from ..activation_state import ActivationError
-    from ..assignment_delivery import deliver
+    from ..application_messages import _effect_failure, deliver_bound_assignment
+    from ..assignment_delivery import NotesChanged
+    from ..checkout_age import old_checkout
     from ..config_plan import PlanError
     from ..context import BotNotFoundError
     from ..message_context import MessageContextError, resolve_message_route
-    from ..message_operations import MessageConflict, read_recipient_box, repair_held_delivery
-    from ..message_queries import MessageQueryError, receipt
+    from ..message_operations import MessageConflict
     from ..operation_context import (OperationContextError, OperationContextUnavailableError,
                                      bind_task_context, resolve_operation_scope)
     from ..paths import InvalidPathSelector
@@ -40,24 +27,43 @@ def dispatch(args) -> CommandOutput:
     from ..request_ids import canonical_request_id
     from ..request_receipts import ReceiptBusy, ReceiptConflict, ReceiptError
     from ..runtime_admission import (RuntimeIdentity, mutation_admission,
-                                     runtime_release_id, runtime_provenance, runtime_route_matches)
+                                     runtime_release_id, runtime_route_matches)
     from ..task_operations import TaskRecordingError, _reader
     from ..task_queries import TaskQueryError, show_assignment
     from ..task_state import TaskStateError
-    from .message_write import _body, _bound_release
-    from ..application_messages import _effect_failure
+    from .message_write import _body, _bound_release, _minutes
 
     release_id = None
     try:
         if args.seed:
             raise CommandFailure("conflict", "seed configuration has no assignment delivery")
-        request_id = canonical_request_id(args.request_id)
+        request_id = None if args.show_notes else canonical_request_id(args.request_id)
+        if args.show_notes and (args.notes is None or args.when_idle is not None or args.retry_uncertain):
+            raise CommandFailure("invalid_argument",
+                                 "--show-notes needs --notes, and goes without --when-idle and --retry-uncertain")
+        # Words that are not UTF-8 reach here with surrogates, which the record cannot keep.
+        if args.notes is not None and (not args.notes.split()
+                                       or args.notes.encode("utf-8", "replace").decode() != args.notes):
+            raise CommandFailure("invalid_argument", "--notes needs words to search for")
         if not isinstance(args.assignment_id, str) or not args.assignment_id.strip() or "\0" in args.assignment_id:
             raise CommandFailure("invalid_argument", "ASSIGNMENT_ID requires a task assignment reference")
-        body = _body(args)
+        minutes = _minutes(args)
+        body = None if args.show_notes else _body(args)
         selected, origin = resolve_operation_scope(root=args.root, fleet=args.fleet)
         if selected.paths.seed or origin is None or origin.bot_id != selected.fleet.manager:
             raise CommandFailure("conflict", "assignment delivery requires a generated fleet manager")
+        if args.show_notes:
+            ctx = bind_task_context(selected, origin=origin)
+            if (ctx.caller != ctx.bots.get(selected.fleet.manager)
+                    or ctx.caller_fleet_uid != ctx.fleet_uid):
+                raise CommandFailure("conflict", "selected fleet manager identity is not the caller")
+            with _reader(ctx) as conn:
+                show_assignment(conn, args.assignment_id, fleet_uid=ctx.fleet_uid)
+            found = delivery_notes.search(ctx, args.notes)
+            told = delivery_notes.answer(found, sent=False)
+            would = delivery_notes.block(found.lines).strip().splitlines()
+            return CommandOutput({"assignment_id": args.assignment_id, "sent": False, "notes": told},
+                                 lines=(*would, f"{told['note']}."))
         bound_release = _bound_release(selected.paths.package, generated=True)
         with mutation_admission(selected.paths.root, identity=RuntimeIdentity.current(),
                                 expected_release=bound_release) as release:
@@ -84,67 +90,25 @@ def dispatch(args) -> CommandOutput:
                     or route.manager != ctx.caller):
                 raise CommandFailure("conflict", "assignment route differs from active task identities",
                                      release_id=release_id)
-            # The box just before the send, for the chip repair (#2105).
-            box_before = read_recipient_box(route, selected.paths.package)
-            result = deliver(ctx, route, selected.paths.package, request_id,
-                             args.assignment_id, body, retry_uncertain=args.retry_uncertain)
-            data = {**_data(route, result), **runtime_provenance(release)}
-            # rc 3 (#1236): the box never showed the payload and the transport
-            # withheld its Enter; the receipt wait and held-box repair decide (#2105).
-            withheld = result.delivery == "unknown" and result.native_returncode == 3
-            if result.delivery != "submitted" and not withheld:
-                code = "delivery_failed" if result.delivery == "failed" else "delivery_unknown"
-                raise _effect_failure(code,
-                                     "assignment intent recorded; native delivery was not confirmed; inspect request",
-                                     data=data, request_id=request_id, release_id=release_id)
-            try:
-                observed = receipt(ctx, result.message_id, destination=route.peer.alias,
-                                   wait=_RECEIPT_WAIT_S)
-                repair, observed = repair_held_delivery(
-                    route, selected.paths.package, result.message_id, first=observed,
-                    box_before=box_before,
-                    observe=lambda wait: receipt(ctx, result.message_id,
-                                                 destination=route.peer.alias, wait=wait))
-                if repair is not None:
-                    data["enter_repair"] = repair.as_dict()
-            except (OperationContextUnavailableError, OperationContextError,
-                    MessageQueryError, PendingMigrationError, DowngradeError,
-                    OSError, sqlite3.Error) as exc:
-                data["receipt_observation"] = "unavailable"
-                data["integrity_verdict"] = "unknown"
-                raise _effect_failure("delivery_unknown",
-                                     "assignment was submitted; final receipt proof is unavailable",
-                                     data=data, request_id=request_id, release_id=release_id) from exc
-            data["receipt_observation"] = observed.receipt_observation
-            data["integrity_verdict"] = observed.integrity_verdict
-            if (observed.sender is None or observed.destination is None
-                    or observed.sender.uid != route.caller.uid
-                    or observed.sender.alias != route.caller.alias
-                    or observed.destination.uid != route.peer.uid
-                    or observed.destination.alias != route.peer.alias):
-                data["integrity_verdict"] = "unknown"
-                raise _effect_failure("delivery_unknown",
-                                     "assignment was submitted; receipt identities differ from the frozen route",
-                                     data=data, request_id=request_id, release_id=release_id)
-            if (observed.exit_code == 0 and observed.receipt_observation == "received"
-                    and observed.integrity_verdict == "delivered"):
-                data["delivery"] = "received"
-            elif observed.integrity_verdict in {"truncated", "altered"}:
-                data["delivery"] = "failed"
-                raise _effect_failure("delivery_failed",
-                                     "assignment receiver proof shows a byte mismatch; inspect request",
-                                     data=data, request_id=request_id, release_id=release_id)
+            if minutes is None:
+                result = deliver_bound_assignment(ctx, route, body=body, request_id=request_id, notes=args.notes,
+                                                  assignment_id=args.assignment_id, retry_uncertain=args.retry_uncertain)
             else:
-                raise _effect_failure("delivery_unknown",
-                                     "assignment was submitted; final receiver proof is incomplete",
-                                     data=data, request_id=request_id, release_id=release_id)
-            if result.request_persisted is not True:
-                raise _effect_failure("delivery_unknown",
-                                     "assignment received; request history was not retained reliably; inspect request",
-                                     data=data, request_id=request_id, release_id=release_id)
-        return CommandOutput(data, release_id=release_id,
-                             lines=(f"{result.task_id}\t{result.assignment_id}\t{result.message_id}\t"
-                                    "recording=committed\tdelivery=received",))
+                from ..application_waiting import send_when_free
+                result = send_when_free(route, body=body, request_id=request_id, assignment=view.assignment,
+                                        minutes=minutes, notes=args.notes)
+        data = result.data
+        checkout = old_checkout(selected.paths, workers[0], view.task.repo)
+        if checkout:
+            data = {**data, "checkout": checkout}
+        held = data["delivery"] == "held"
+        line = (f"{data['task_id']}\t{data['assignment_id']}\t{data['message_id']}\t"
+                f"recording={data['recording']}\tdelivery={'held' if held else 'received'}"
+                + (f"\treplaces={data['replaces']}" if "replaces" in data else ""))
+        said = (([data["delivery_note"]] if held else []) + ([data["history"]["note"]] if "history" in data else [])
+                + ([checkout["note"]] if checkout else []))
+        went = (f"{data['notes']['note']}.", *data["notes"]["lines"]) if "notes" in data else ()
+        return CommandOutput(data, release_id=release_id, lines=(line, *(f"{note}." for note in said), *went))
     except CommandFailure:
         raise
     except TaskRecordingError as exc:
@@ -163,6 +127,10 @@ def dispatch(args) -> CommandOutput:
         raise CommandFailure("conflict", "another invocation holds this request",
                              hint=f"Retry the same request UUID {request_id} after it exits.",
                              retryable=True, release_id=release_id) from exc
+    except NotesChanged as exc:
+        raise CommandFailure("conflict", str(exc), release_id=release_id,
+                             hint="Read the first message's receipt, and use a new request ID only if the "
+                                  "instructions did not arrive.") from exc
     except (ReceiptConflict, MessageConflict) as exc:
         raise CommandFailure("conflict", "assignment request conflicts with recorded history or route",
                              release_id=release_id) from exc

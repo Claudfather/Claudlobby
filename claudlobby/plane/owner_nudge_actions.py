@@ -13,7 +13,7 @@ from ..task_operations import nudge_semantic_digest
 from ..task_queries import show_task, TaskQueryError
 from ..task_state import TaskStateError
 from .db import connect_ro, db_file
-from .owner_action_authorization import action_authorization, scope_binding, scope_inputs
+from .owner_action_authorization import action_authorization
 from .owner_access import AccessDenied, AccessUnavailable
 from .owner_actions import ActionNotStarted, _exact, _opaque, _text
 from .owner_nudges import OwnerNudges
@@ -23,7 +23,7 @@ from .owner_source import admit_source, inspect_source, source_host_uid
 
 
 class OwnerNudgeActions:
-    def __init__(self, root: Path, *, package, authorization=None):
+    def __init__(self, root: Path, *, package, authorization):
         self.root, self.package = root, package
         self.authorization = action_authorization(self.root, authorization)
 
@@ -53,11 +53,11 @@ class OwnerNudgeActions:
         if (not same_runtime(stamp, route)
                 or runtime_read_stamp(self.root, package=self.package) != stamp):
             raise AccessDenied("nudge_binding_changed")
-        binding = scope_binding(access, reader, host)
-        scope = {"workspace": _opaque(scope_inputs([str(self.root), host], binding)), "host": host, "fleet": room,
-            "viewer": _opaque(scope_inputs(["task.nudge", grant.fleet_uid, reader.principal.namespace,
+        binding = access.scope_binding(reader, host)
+        scope = {"workspace": _opaque([str(self.root), host, binding]), "host": host, "fleet": room,
+            "viewer": _opaque(["task.nudge", grant.fleet_uid, reader.principal.namespace,
                 reader.principal.subject, grant.owner.revision, grant.generation,
-                grant.actor_uid, grant.actor_alias], binding))}
+                grant.actor_uid, grant.actor_alias, binding])}
         return {"version": 2, "room": room, "scope": scope, "simulation": False,
             "recipients": [{"id": manager.uid, "label": manager_name, "lead": True}],
             "actions": ["nudge"], **runtime_fields(route)}, grant

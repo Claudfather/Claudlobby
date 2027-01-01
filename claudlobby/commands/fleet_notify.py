@@ -1,6 +1,18 @@
 """Public selected-fleet alert and notice."""
 
+from typing import get_args
+
 from ..command_result import CommandFailure, CommandOutput
+
+
+def _how_it_went(result) -> tuple[str, ...]:
+    """What to look up after a failure. Only a known word is printed for a channel, never what it replied."""
+    from ..recording_alerts import ChannelStatus
+
+    manager, telegram = (channel.status if channel.status in get_args(ChannelStatus) else "unknown"
+                         for channel in (result.manager, result.telegram))
+    return (f"{result.fleet}: {result.level}; manager={manager}, telegram={telegram}",
+            f"request {result.request_id}, event {result.event_id}")
 
 
 def dispatch(args) -> CommandOutput:
@@ -33,10 +45,10 @@ def dispatch(args) -> CommandOutput:
     if result.recording != "committed":
         raise CommandFailure("recording_degraded", "fleet notification recording is unverified; "
                              "inspect channel outcomes before retrying",
-                             data=data, release_id=result.release_id)
+                             data=data, release_id=result.release_id, partial_lines=_how_it_went(result))
     if not reached:
         raise CommandFailure("notification_failed", "fleet notification has no confirmed channel submission; inspect outcomes before retrying",
-                             data=data, release_id=result.release_id)
+                             data=data, release_id=result.release_id, partial_lines=_how_it_went(result))
     return CommandOutput(data, release_id=result.release_id,
                          lines=(f"{result.fleet}: {result.level} recording committed; "
                                 f"manager={result.manager.status}, telegram={result.telegram.status}.",))

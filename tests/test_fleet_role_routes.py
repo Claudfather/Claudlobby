@@ -59,7 +59,7 @@ def test_assignment_and_linked_report(estate, fixture_receiver, manager, workers
                                      route.manager, {name: actors[name] for name in bots})
     sent = []
 
-    def transport(package, destination, *, message_id, body):
+    def transport(package, destination, *, message_id, body, **_):
         name = destination.session
         cli = fleet.bots[name].agent_cli
         sent.append((cli, destination, message_id))

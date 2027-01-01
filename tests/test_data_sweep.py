@@ -1,7 +1,8 @@
 """data-sweep.sh — the weekly ephemeral purge, driven for real on a throwaway
 root in --purge mode. The pin the rc-relay F7 fold claimed: the Stop hook's
 0-byte .plane-rc-relay-<uuid> dedupe markers are vetted ephemeral and age
-out at the window; a fresh marker and a durable neighbour are untouched.
+out at the window, where that hook writes them; a fresh marker and a durable
+neighbour are untouched.
 """
 
 from __future__ import annotations
@@ -11,7 +12,30 @@ import subprocess
 import time
 from pathlib import Path
 
+from tests.test_plane_rc_relay_hook import _assistant, _channel_user, _run as _stop_hook
+
 REPO = Path(__file__).resolve().parent.parent
+
+
+def test_the_sweep_looks_where_the_stop_hook_writes_its_marker(tmp_path, *, scratch_plane_env):
+    """The hook's own marker goes once it is old. A copy of it in a folder below stays, and so does a backup of it."""
+    root = tmp_path / "root"
+    bot = root / "local" / "f" / "runtime" / "bots" / "erlich"
+    bot.mkdir(parents=True)
+    (tmp_path / "bot").symlink_to(bot)          # the hook's test gives this as BOT_DIR
+    r = _stop_hook(tmp_path, root, [_channel_user(), _assistant("done", uuid="0a1b")], scratch_plane_env=scratch_plane_env)
+    assert r.returncode == 0, r.stderr
+    marker, = bot.rglob(".plane-rc-relay-*")
+    kept = [bot / "data" / "copies" / marker.name, marker.with_name(marker.name + ".bak")]
+    kept[0].parent.mkdir()
+    for file in (marker, *kept):
+        file.touch()
+        os.utime(file, (0, 0))
+    env = dict(os.environ, CLAUDLOBBY_ROOT=str(root), HOME=str(tmp_path), PATH="/usr/bin:/bin:/usr/sbin:/sbin")
+    r = subprocess.run(["bash", str(REPO / "claudlobby/_runtime_scripts" / "data-sweep.sh"), "--purge", "f"],
+                       capture_output=True, text=True, env=env, timeout=120)
+    assert r.returncode == 0, r.stderr + r.stdout
+    assert sorted(bot.rglob(".plane-rc-relay-*")) == sorted(kept)
 
 
 def test_rc_relay_markers_age_out_and_durable_files_do_not(tmp_path):

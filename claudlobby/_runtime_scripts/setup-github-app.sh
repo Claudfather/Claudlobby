@@ -4,7 +4,7 @@
 # App-auth P1 (#1271; runbook documentation/runbooks/github-app-setup.md
 # ships with App-auth P5, #1275). Validates the App credentials end to end
 # THROUGH THE REAL production mint path (the closed loop, not a lookalike),
-# writes the operator/cron config file, and prints the fleet wiring values.
+# writes the operator config file, and prints the fleet wiring values.
 #
 # What the fork version of this script did that this one deliberately does
 # NOT: no `git config --global` writes (the composer owns per-bot git config
@@ -20,7 +20,7 @@
 # The six numbered steps: 1 dependency check -> 2 PEM validation (with the
 # corrupt-key diagnostic) -> 3 live test mint via the mint CLI + ghs_ assert
 # -> 4 bot user-id lookup + noreply email -> 5 config-file write (0600) +
-# config-only re-mint (proves the cron/operator fallback path) -> 6 print
+# config-only re-mint (proves the operator fallback path) -> 6 print
 # the fleet .env names and the fleet.yaml github_app: snippet.
 set -euo pipefail
 
@@ -122,7 +122,7 @@ printf '2/6 private key parses as RSA\n'
 # Via the mint CLI, which pipes into the real helper — so this validates the
 # exact invocation shape skills and the gh shim will use, not a lookalike.
 mint_err="$(safe_mktemp)"
-if token="$(GITHUB_APP_ID="$APP_ID" \
+if token="$(trap - ERR; GITHUB_APP_ID="$APP_ID" \
           GITHUB_APP_INSTALLATION_ID="$INSTALLATION_ID" \
           GITHUB_APP_PRIVATE_KEY_PATH="$PRIVATE_KEY" \
           "$MINT" 2> "$mint_err")"; then
@@ -164,7 +164,7 @@ BOT_USERNAME="${SLUG}[bot]"
 auth_cfg="$(auth_curl_cfg \
     "Authorization: Bearer $token" \
     "X-GitHub-Api-Version: 2022-11-28")"
-bot_id="$(curl -fsS --globoff --max-time 15 --config "$auth_cfg" \
+bot_id="$(trap - ERR; curl -fsS --globoff --max-time 15 --config "$auth_cfg" \
     "https://api.github.com/users/${BOT_USERNAME}" | jq -r '.id // empty')" || bot_id=""
 if [ -z "$bot_id" ]; then
     printf 'setup-github-app: could not look up user id for %s — is --slug the App URL slug?\n' "$BOT_USERNAME" >&2
@@ -173,7 +173,7 @@ fi
 BOT_EMAIL="${bot_id}+${BOT_USERNAME}@users.noreply.github.com"
 printf '4/6 bot identity: %s (id %s)\n' "$BOT_USERNAME" "$bot_id"
 
-# --- 5. config file (operator/cron fallback path) ---------------------------
+# --- 5. config file (operator fallback path) --------------------------------
 if [ "$WRITE_CONFIG" -eq 1 ]; then
     config_dir="$(dirname "$CONFIG_PATH")"
     # Tighten the directory mode only when this script created it — a
@@ -199,7 +199,7 @@ EOF
 
     # Closed loop for the fallback: re-mint with the env deliberately EMPTY so
     # only the file we just wrote can supply the credentials — the exact
-    # operator/cron invocation shape.
+    # operator invocation shape.
     remint_err="$(safe_mktemp)"
     if env -u GITHUB_APP_ID -u GITHUB_APP_INSTALLATION_ID -u GITHUB_APP_PRIVATE_KEY_PATH \
             CLAUDLOBBY_GITHUB_APP_CONF="$CONFIG_PATH" \
@@ -226,6 +226,6 @@ printf '      github_app:\n'
 printf '        slug: %s\n' "$SLUG"
 printf '        bot_user_id: %s\n' "$bot_id"
 printf '        # orgs: [YourOrg]   # optional: route only these orgs via the App\n\n'
-printf '  MCP (App-token GitHub server, App-auth P2 #1272): mcp: [github-app]\n'
+printf '  MCP (App-token GitHub server, App-auth P2 #1272): connectors: [github-app]\n'
 printf '  Commit identity when P3 lands: %s <%s>\n\n' "$BOT_USERNAME" "$BOT_EMAIL"
 printf '  Runbook: documentation/runbooks/github-app-setup.md (ships with App-auth P5, #1275)\n'

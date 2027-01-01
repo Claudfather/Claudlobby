@@ -48,7 +48,7 @@ installed, audit directly against the "finds" column and file the same issues.
 **1. Pull latest main.** Audit current code, not a stale checkout.
 
 ```bash
-cd "{{CLAUDLOBBY_ROOT}}/local/{{FLEET_NAME}}/runtime/bots/{{BOT_NAME}}/projects/<repo-name>"
+cd "$BOT_DIR/projects/<repo-name>"
 git checkout main && git pull --ff-only
 ```
 
@@ -95,8 +95,10 @@ observability loop the selector opened with `audit_selected`):
 
 ```bash
 # the ONE fleet-event door: the event lands on the plane (nothing lives in a file any more)
-. "{{CLAUDLOBBY_NATIVE_DIR}}/lib-common.sh"
+bash <<'EOS'
+. "$CLAUDLOBBY_NATIVE_DIR/lib-common.sh"
 emit_fleet_event audit_completed audit '{"repo":"<org/repo>","audit_type":"<audit-type>","issues":<count>}'
+EOS
 ```
 
 On any unrecoverable failure, emit `audit_failed` with the same shape plus a

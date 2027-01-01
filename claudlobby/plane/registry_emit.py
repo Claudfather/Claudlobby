@@ -22,11 +22,11 @@ declaration names its scope string.
 
 Default ON since the defaults flip (chunk N): a keyframe of what the fleet IS
 is what every metric sample joins to, and a plane whose registry lane never
-ran renders an estate of unnamed uids. First-fleet setup REQUIRES the scan
-and refuses the values that would turn it off (activation_scan_refusal says
-which and why). Only the retired generate hook, which the harness still drives,
-reads them as an opt-out; it is NON-BLOCKING (a scan failure logs and never
-breaks generate). NOTE the carrier split: ``fleet.yaml env:`` reaches composed
+ran renders an estate of unnamed uids. First-fleet setup, and adding a team or
+a bot, REQUIRE the scan and refuse the values that would turn it off
+(activation_scan_refusal says which and why). Only the retired generate hook,
+which the harness still drives, reads them as an opt-out; it is NON-BLOCKING
+(a scan failure logs and never breaks generate). NOTE the carrier split: ``fleet.yaml env:`` reaches composed
 ``bot.conf`` (runtime doors and hooks read it) but does NOT reach the scan —
 only the .env tier does, through the runtime's own tier cascade.
 
@@ -51,6 +51,7 @@ import subprocess
 import uuid
 from pathlib import Path
 
+from .. import connectors
 from ..claude_version import measure as measure_claude_version
 from ..claudron_compat import COMPAT_FLOOR
 from ..paths import INSTRUCTION_FILE_NAMES, _iter_fleet_dirs
@@ -70,7 +71,7 @@ def _library_kinds(paths) -> list[str]:
             kinds.update(
                 d.name for d in base.iterdir()
                 if d.is_dir() and not d.name.startswith(".")
-                and d.name != "__pycache__")
+                and d.name not in ("__pycache__", "connectors"))  # see library_items
     return sorted(kinds)
 
 _SCHEMA = "1"
@@ -261,12 +262,14 @@ def _mission_file(paths, rel: str | None) -> dict | None:
 def fleet_payload(paths, fleet, vault_rev: str | None) -> dict:
     defaults = fleet.defaults or {}
     tier_lists = {}
-    for k in ("skills", "mcp", "guardrails", "protocols", "expertise",
+    for k in ("skills", "connectors", "mcp", "guardrails", "protocols", "expertise",
               "permissions", "hooks"):
         tier_lists[k] = canonical_hash(defaults.get(k) or [])
     return {
         "alias": fleet.name,
         "service_prefix": fleet.service_prefix,
+        # Written only when set: a daemon from before the field quarantines a key it doesn't know (#1724).
+        **({"display_name": fleet.display_name} if fleet.display_name else {}),
         "mission": fleet.mission,
         "mission_file": _mission_file(paths, fleet.mission_file),
         "manager": fleet.manager,
@@ -367,15 +370,14 @@ def bot_payload(paths, fleet, bot, vault_rev: str | None) -> dict:
         "skills": sorted(_composer().resolve_effective_skills(
             bot, fleet, paths,
             is_manager=bot.bot_id in fleet.manager_bots())),
-        "mcp": sorted(getattr(m, "name", str(m)) for m in bot.mcp),
+        "mcp": sorted(entry.name for entry, _server in connectors.wired(paths, bot.connectors)),
         # EFFECTIVE sets, through the composer's own resolvers (one
-        # definition): the composer auto-pairs an integration for every MCP
-        # with a matching integrations/<name>.md and adds the available
+        # definition): the composer adds the available
         # default protocols at compose time, and a protocol's or an
         # integration's requires: brings skills (and, for an integration,
         # protocols) along with it (spec §10) — none of which the
-        # DECLARED lists carry, so a keyframe of bot.integrations/bot.protocols/
-        # bot.skills read every auto-paired integration, default protocol and
+        # DECLARED lists carry, so a keyframe of bot.protocols/
+        # bot.skills read every default protocol and
         # required skill as "unused" in the inventory while composed into the
         # bot's CLAUDE.md (#1405 gauntlet SEV-1). Lazy import: composer
         # imports the plane package.
@@ -413,7 +415,7 @@ def bot_payload(paths, fleet, bot, vault_rev: str | None) -> dict:
     }
     payload = {
         "alias": f"bot:{fleet.name}/{bot.bot_id}",
-        "display_name": bot.name if bot.name != bot.bot_id else None,
+        "display_name": bot.display_name or (bot.name if bot.name != bot.bot_id else None),
         "account": bot.account,
         "service": f"{fleet.service_prefix}.{bot.bot_id}",
         "model": bot.model or str((fleet.defaults or {}).get("model") or ""),
@@ -436,6 +438,8 @@ def bot_payload(paths, fleet, bot, vault_rev: str | None) -> dict:
     # daemon accepts, and absence reads as claude.
     agent_cli = {"agent_cli": bot.agent_cli} if bot.agent_cli != "claude" else {}
     payload.update(agent_cli)
+    if bot.made_from:  # only when set, for the same reason
+        payload["made_from"] = bot.made_from
     # declared = the declaration's stable projection (equipment + org +
     # posture + model), independent of composed artifacts. The agent CLI is a
     # declaration fact, hashed only when present, so a claude bot's hash is
@@ -454,13 +458,35 @@ def library_items(paths, fleet_name: str, vault_rev: str | None):
     items: list[tuple[str, dict]] = []
     skipped = 0
     shared_root = paths.base_library
+
+    def add(kind: str, name: str, tier: str, chash: str) -> None:
+        prefix = "shared" if tier == "shared" else fleet_name
+        items.append((f"{prefix}/{kind}/{name}", {
+            "category": kind,
+            "name": name,
+            "source_tier": tier,
+            "content_hash": chash,
+            "title": None,
+            "description": None,
+            "declared_hash": chash,
+            "vault_rev": vault_rev if tier == "fleet-overlay" else None,
+            "schema_version": _SCHEMA,
+        }))
+
+    # The install has one folder for a service. It is recorded as the server and the guide in it, the two
+    # names a bot's equipment uses, so a service in use never reads as unused (#3402).
+    for kind, found in (("mcp", connectors.servers(paths)), ("integrations", connectors.all_guides(paths))):
+        for service in found:
+            if service.shipped:
+                try:
+                    add(kind, service.name, "shared", _tree_hash(service.path.parent))
+                except OSError:
+                    skipped += 1
     for kind in _library_kinds(paths):
         for base in paths.library_search_dirs(kind):
             if not base.is_dir():
                 continue
-            is_shared = base.is_relative_to(shared_root)
-            tier = "shared" if is_shared else "fleet-overlay"
-            prefix = "shared" if is_shared else fleet_name
+            tier = "shared" if base.is_relative_to(shared_root) else "fleet-overlay"
             for entry in sorted(base.iterdir()):
                 # A folder's CLAUDE.md/AGENTS.md describes the folder and is
                 # never an item in it (library/voices/ carries one, #2150).
@@ -479,18 +505,7 @@ def library_items(paths, fleet_name: str, vault_rev: str | None):
                 except OSError:
                     skipped += 1
                     continue
-                alias = f"{prefix}/{kind}/{name}"
-                items.append((alias, {
-                    "category": kind,
-                    "name": name,
-                    "source_tier": tier,
-                    "content_hash": chash,
-                    "title": None,
-                    "description": None,
-                    "declared_hash": chash,
-                    "vault_rev": vault_rev if tier == "fleet-overlay" else None,
-                    "schema_version": _SCHEMA,
-                }))
+                add(kind, name, tier, chash)
     return items, skipped
 
 
@@ -608,40 +623,56 @@ class RegistryScanError(RuntimeError):
         super().__init__(reason)
 
 
-def activation_scan_refusal(paths, fleet) -> str | None:
-    """Why first-fleet setup's scan of *fleet* would refuse before its first emission, or None.
+_SCAN_NEEDED = "the registry scan that a new team or bot needs before it starts"
 
-    The setup's identity bindings join to the keyframes the scan commits, so
+
+def _way_on(adding: str | None) -> str:
+    """What to do once the cause is gone. A refused addition is cleared, so there is nothing to continue."""
+    return f"add the {adding} again" if adding else "run host update continue"
+
+
+def process_scan_refusal(adding: str | None = None) -> str | None:
+    """The half of `activation_scan_refusal` that reads only this process's environment, or None.
+
+    The scan itself asks this half alone: the update is approved by then, so
+    its own switches decide, and a .env line changed since is the next
+    update's (#3401).
+    """
+    if os.environ.get("PLANE_EMIT_DISABLED") == "1":
+        return (f"PLANE_EMIT_DISABLED=1 in this command's environment silences {_SCAN_NEEDED};"
+                f" unset it, then {_way_on(adding)}")
+    if os.environ.get("PLANE_EMIT_ENABLED") == "0":
+        return (f"PLANE_EMIT_ENABLED=0 in this command's environment opts out of {_SCAN_NEEDED};"
+                f" unset it, then {_way_on(adding)}")
+    return None
+
+
+def activation_scan_refusal(paths, fleet, *, adding: str | None = None) -> str | None:
+    """Why the scan of *fleet* that a new team or bot needs would refuse before its first emission, or None.
+
+    The new identity bindings join to the keyframes the scan commits, so
     there a silenced or opted-out scan is a refusal, never a skip. Each check
     reads only this process's environment or the fleet's .env tier cascade, so
     the update's prepare stage asks before it stops or starts anything, with
-    the update record already written, and
-    run_generate_scan(require_commit=True) asks again at the scan. The text is
-    written for the operator and says only what clears the refusal. Unsetting
-    an exported value does, and host update continue then resumes the retained
-    update. Nothing does for a tier value: the update froze its .env tiers as
-    inputs, so an edit stops at the changed-input check, and nothing discards
-    the update. The operator starts over with a new installation and data root.
+    the update record already written. The text is written for the operator and
+    says what clears the refusal: unsetting an exported value, or removing the
+    line from the named .env file. Then host update continue goes on with a
+    first-fleet setup, which stays retained. *adding* is "team" or "bot" where
+    a running computer gains one: that update is cleared, so it is added again.
     """
     from .. import env_tiers as _env_tiers
-    needs = "the registry scan that first-fleet setup needs before it starts any bot"
-    resume = "run host update continue"
-    if os.environ.get("PLANE_EMIT_DISABLED") == "1":
-        return (f"PLANE_EMIT_DISABLED=1 in this command's environment silences {needs};"
-                f" unset it, then {resume}")
-    if os.environ.get("PLANE_EMIT_ENABLED") == "0":
-        return (f"PLANE_EMIT_ENABLED=0 in this command's environment opts out of {needs};"
-                f" unset it, then {resume}")
+    needs, way_on = _SCAN_NEEDED, _way_on(adding)
+    refusal = process_scan_refusal(adding)
+    if refusal is not None:
+        return refusal
     try:
         cascade = _env_tiers.resolve(paths, fleet_name=fleet.name)
     except _env_tiers.ResolverUnavailable:
         return (f"the check for {needs} cannot resolve fleet {fleet.name}'s .env tiers to read"
-                f" PLANE_EMIT_ENABLED; {resume} once they resolve")
+                f" PLANE_EMIT_ENABLED; {way_on} once they resolve")
     if _env_tiers.resolves_to(cascade, "PLANE_EMIT_ENABLED", "0"):
         return (f"PLANE_EMIT_ENABLED=0 in {cascade['PLANE_EMIT_ENABLED'].path} opts fleet"
-                f" {fleet.name} out of {needs}; this update froze that file, so no step clears"
-                " the refusal, neither an edit nor host update continue; remove that line,"
-                " then start over with a new installation and data root")
+                f" {fleet.name} out of {needs}; remove that line, then {way_on}")
     return None
 
 
@@ -704,8 +735,9 @@ def run_generate_scan(paths, fleet, *, require_commit: bool = False) -> dict | N
 
     First-fleet setup passes require_commit=True after exact ingest/config
     readiness, before starting any bot or producer. That mode refuses
-    disabled/unavailable recording (activation_scan_refusal, which the setup
-    also asks before it stops or starts anything) and incomplete enumeration before the first
+    recording this process's environment turns off (process_scan_refusal; the
+    setup asks that and the .env tiers before it stops or starts anything) and
+    incomplete enumeration before the first
     emission; success is complete=True, recording='committed', with every
     <=50-event chunk confirmed.
     RegistryScanError.summary discloses acknowledged partial chunks; an exception
@@ -720,7 +752,7 @@ def run_generate_scan(paths, fleet, *, require_commit: bool = False) -> dict | N
     def refuse(reason, recording="not_attempted"):
         raise RegistryScanError(reason, {**summary, "recording": recording})
     if require_commit:
-        reason = activation_scan_refusal(paths, fleet)
+        reason = process_scan_refusal()
         if reason is not None:
             refuse(reason)
     elif not _generate_scan_on(paths, fleet):

@@ -33,8 +33,15 @@ KNOWN_MODELS: frozenset[str] = frozenset(
         "sonnet",
         "haiku",
         "opusplan",
-        # Full model IDs the page names on the Anthropic API: the models the
-        # aliases resolve to now (it gives no full ID for Sonnet 5.5), ...
+        # Full model IDs. 5.6, from platform.claude.com/docs/en/models/overview
+        # (read 2026-12-29). On the Anthropic API opus and sonnet resolve to these
+        # models from Claude Code 2.1.354; its page names no 5.6 ID.
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
+        # From platform.claude.com/docs/en/models/sonnet-5-5/overview (read
+        # 2026-12-29).
+        "claude-sonnet-5-5",
+        # IDs that the Claude Code page names, ...
         "claude-opus-5-5",
         "claude-haiku-5-5",
         "claude-fable-5-2",
@@ -195,7 +202,10 @@ DEFAULT_SKILL_OVERRIDES = MappingProxyType({"auto-mode-setup": "off"})
 # Claude Code's autoCompactWindow takes a whole number of tokens from 100000
 # to 1000000 (per model also "auto") and drops any other value without a word.
 # Its end-of-turn autocompact offer appears only on a model with a native 1M
-# window: these, the `native_1m` models in Claude Code 2.1.316's registry.
+# window: these, the `native_1m` models in Claude Code 2.1.316's registry, plus
+# the 5.6 models, Fable 5.2 and Mythos 5.2, which Anthropic's model pages give a 1M
+# window.
+# 2.1.358's registry can no longer be read from the program.
 # With auto_compact_window: auto, a bot's settings name each of them "auto" in
 # modelSettings (#1388), and a model Claude Code adds later can show the offer
 # until it is added here. A number, the default included, blocks it on every model.
@@ -205,14 +215,18 @@ NATIVE_1M_MODELS: tuple[str, ...] = (
     "claude-haiku-5-5",
     "claude-sonnet-5",
     "claude-sonnet-5-5",
+    "claude-sonnet-5-6",
     "claude-opus-4-7",
     "claude-opus-4-8",
     "claude-opus-5",
     "claude-opus-5-5",
+    "claude-opus-5-6",
     "claude-fable-5",
     "claude-fable-5-1",
+    "claude-fable-5-2",
     "claude-mythos-5",
     "claude-mythos-5-1",
+    "claude-mythos-5-2",
 )
 
 # ── Headless env vars (bot.conf) ─────────────────────────────────
@@ -282,7 +296,7 @@ DEPRECATED_ENV_TIERS: frozenset[str] = frozenset({"root"})
 # in the resolver, deliberately, and never accepting a caller-supplied command.
 #
 # ``source`` is OPTIONAL. Its absence means "a human supplies this value", which
-# is how 47 of the 48 declared vars behave today. ``literal`` is the EXPLICIT spelling
+# is how 49 of the 50 declarations behave today. ``literal`` is the EXPLICIT spelling
 # of that same opt-out, for a fleet or bot that wants to state on the line that
 # this scope declines automatic resolution (fork F6's per-tier opt-out).
 KNOWN_CREDENTIAL_SOURCES: frozenset[str] = frozenset(
@@ -376,7 +390,9 @@ CLAUDNA_LIVE_SKILLS: frozenset[str] = frozenset(
         "/claudna:capture",
         "/claudna:claudron",
         "/claudna:development-retro",
+        "/claudna:forge",
         "/claudna:index",
+        "/claudna:ironclad",
         "/claudna:modal",
         "/claudna:neon",
         "/claudna:product-enhance",

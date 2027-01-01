@@ -82,6 +82,8 @@ check "text: an assignment delivery's envelope" 0 text \
     "$(box "[Claudlobby assignment delivery] Task: wi_0 Assignment: asg_0 Message: $MSG" "Fix it." "$TRAILER")"
 check "chip: one paste chip, +1 line (the trailer's)" 0 chip "$(box "[Pasted text #1 +1 lines]")"
 check "chip: one paste chip, +2 lines (a swallowed Enter's CR)" 0 chip "$(box "[Pasted text #3 +2 lines]")"
+check "chip: \"+1 line\", as Claude Code writes one" 0 chip "$(box "[Pasted text #1 +1 line]")"
+check "chip: broken over two rows (#3309)" 0 chip "$(box "[Pasted" "text #3 +1 line]")"
 
 # --- a turn is running, or no message is held ------------------------------------
 busy_frame="$(printf '%s\n' "✻ Cogitating… (12s · esc to interrupt)")

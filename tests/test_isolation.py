@@ -21,6 +21,7 @@ from claudlobby import isolation as iso
 from claudlobby import switches as sw
 from claudlobby.composer import compose_settings_local
 from claudlobby.config import BotConfig, FleetConfig, IsolationConfig, load_fleet
+from claudlobby.dotenv import KEY_FILES
 from tests.package_fixtures import source_package
 from claudlobby.paths import Paths
 
@@ -139,9 +140,9 @@ def test_each_class_emits_nothing_when_the_switch_is_off(host, cls):
     assert rules  # the positive control: there WAS something to leave out
     assert not [r.text for r in rules if r.text in deny]
     # Layer 0 read/edit isolation is unchanged; operator-command denies are independent.
-    ravi_dir = paths.bot_runtime("ravi")
+    ravi_dir, left = paths.bot_runtime("ravi"), paths.root / "state" / "left"
     assert [r for r in deny if r.startswith(("Read(", "Edit("))] == [
-        f"Read(/{ravi_dir}/**)", f"Edit(/{ravi_dir}/**)"]
+        f"Read(/{ravi_dir}/**)", f"Edit(/{ravi_dir}/**)", f"Read(/{left}/**)", f"Edit(/{left}/**)"]
 
 
 def test_every_rule_is_double_slash_anchored(host):
@@ -224,6 +225,12 @@ def test_the_offline_positive_cells_are_named(host):
         "P6 own bot .env": ("Read", paths.bot_runtime("ravi") / ".env"),
         "P6 own bot .env backup": ("Read", paths.bot_runtime("ravi") / ".env.bak-1"),
         "P6 other fleet bot .env": ("Read", clog_dir / ".env"),
+        "the root .env": ("Read", root / ".env"),
+        "the root .env backup": ("Read", root / ".env.bak-1"),
+        "the writer's copy of the root .env": ("Read", root / ".env.tmp-claudlobby-ab12_xyz"),
+        "the root .env lock": ("Edit", root / ".env.lock"),
+        "a fleet's key file": ("Read", root / KEY_FILES / "alpha" / "GITHUB_APP_KEY"),
+        "a bot's key file": ("Edit", root / KEY_FILES / "beta" / "clog" / "GITHUB_APP_KEY"),
         "P7 another bot's Telegram .env": (
             "Read",
             home / ".claude" / "channels" / "telegram-clog_bot" / ".env",

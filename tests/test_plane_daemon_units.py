@@ -65,14 +65,21 @@ def test_owner_service_keeps_literal_arguments_and_operator_environment(tmp_path
     _compose(tmp_path, monkeypatch, {"plane-owner": {**cfg, "socket": None}})
     with pytest.raises(ValueError, match="absolute native Tailscale control socket"):
         _compose(tmp_path, monkeypatch, {"plane-owner": {**cfg, "tailscale_socket": "relative.sock"}})
+    with pytest.raises(ValueError) as refused:
+        _compose(tmp_path, monkeypatch, {"plane-owner": {**cfg, "script": "/opt/other/claudlobby"}})
+    assert str(refused.value) == ("plane-owner runs the installed claudlobby command; "
+                                  "configure its origin and paths, not script")
 
 
 def test_owner_service_is_dormant_until_configured(tmp_path, monkeypatch):
     cfg = {"unit": "service", "script": "$CLAUDLOBBY_CLI", "enroll": False}
     out = _compose(tmp_path, monkeypatch, {"plane-owner": cfg})
     assert not list(out.glob("*plane-owner*"))
-    with pytest.raises(ValueError, match="HTTPS origin"):
+    # Turned on, it needs its Tailscale program. Its address it asks Tailscale for itself, unless one is written down.
+    with pytest.raises(ValueError, match="absolute native executable"):
         _compose(tmp_path, monkeypatch, {"plane-owner": {**cfg, "enroll": True}})
+    with pytest.raises(ValueError, match="HTTPS origin"):
+        _compose(tmp_path, monkeypatch, {"plane-owner": {**cfg, "enroll": True, "origin": "http://host.example.test"}})
     assert not list(out.glob("*plane-owner*"))
 
 
@@ -258,7 +265,7 @@ def test_prune_only_touches_the_disarmed_service_units(tmp_path, monkeypatch):
     )
 
 
-def test_example_system_yaml_ships_the_daemon_ARMED():
+def test_system_yaml_ships_the_daemon_ARMED():
     """The defaults flip (chunk N): the ingest daemon ships ON.
 
     The plane has been the estate's only record since the F18 closure, so a
@@ -267,7 +274,7 @@ def test_example_system_yaml_ships_the_daemon_ARMED():
     latency on the cheapest hardware the north star names. The COMPOSE-time
     dormancy machinery is untouched and still pinned by the tests above; only
     the shipped value moved."""
-    text = (REPO / "system.yaml.example").read_text()
+    text = (REPO / "claudlobby" / "system.yaml").read_text()
     assert "plane-daemon:" in text
     block = text.split("plane-daemon:", 1)[1]
     assert block.splitlines()[1].strip() == "enroll: true"

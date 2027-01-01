@@ -14,6 +14,7 @@ from claudlobby.operation_context import (
 )
 from claudlobby.active_config import context_from_plan
 from claudlobby.config_plan import ConfigPlanBuilder
+from claudlobby.plane.emit_api import emit_batch
 from claudlobby.plane.identity import resolve
 from claudlobby.plane.ids import ensure_host_uid
 from claudlobby.task_operations import TaskConflictError, _identities, admit, assign
@@ -140,11 +141,13 @@ def test_cross_fleet_destination_preserves_frozen_origin_without_writes(estate, 
     assert _tree(root) == before
 
 
-def test_explicit_human_remains_portable_and_missing_host_is_never_minted(estate):
+def test_explicit_human_remains_portable_and_missing_host_is_never_minted(estate, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", str(uuid4()))
     root, conn, ids = estate
     before = _tree(root)
     ctx = resolve_task_context(root=root, fleet="target", operator_alias="human:operator", package=source_package())
     assert ctx.caller.uid == ids["actor", "human:operator"] and ctx.caller_fleet_uid is None
+    assert ctx.session_uid is None
     _identities(ctx, conn, (ctx.caller, ctx.bots["worker"]))
     with pytest.raises(OperationContextError, match="identify an existing human"):
         resolve_task_context(root=root, fleet="target", package=source_package())
@@ -186,6 +189,26 @@ def test_cold_local_operator_is_committed_once_before_mutation_and_read_stays_pu
     read = resolve_task_context(root=root, fleet="target", operator_alias="human:123.user",
                                 package=source_package())
     assert read.caller == first.caller
+
+
+def test_one_persons_first_commands_for_two_teams_at_one_moment_are_both_recorded(estate, monkeypatch):
+    """Each of the two finds no record of the person yet, and each tells of its own team."""
+    root, conn, _ = estate
+    monkeypatch.setattr("claudlobby.operation_context.pwd.getpwuid",
+                        lambda uid: SimpleNamespace(pw_name="123.user"))
+    beside = []
+
+    def record(root_arg, batch, *, require_commit):
+        if not beside:
+            beside.append(None)
+            beside[0] = resolve_task_mutation_context(root=root, fleet="target", package=source_package())
+        return emit_batch(root_arg, batch, require_commit=require_commit)
+
+    monkeypatch.setattr("claudlobby.plane.emit_api.emit_batch", record)
+    here = resolve_task_mutation_context(root=root, fleet="origin", package=source_package())
+    assert here.caller == beside[0].caller and here.caller.alias == "human:123.user"
+    rows = conn.execute("SELECT subject_uid, fleet_uid FROM events WHERE event = 'operator_first_seen'").fetchall()
+    assert {row[0] for row in rows} == {here.caller.uid} and len({row[1] for row in rows}) == len(rows) == 2
 
 
 def test_cold_operator_refuses_uncommitted_recording_and_generated_bypass(estate, monkeypatch):
@@ -272,3 +295,43 @@ def test_registry_uncertainty_refuses_instead_of_minting_or_selecting_latest(est
     with pytest.raises(OperationContextError):
         resolve_task_context(fleet="target", package=source_package())
     assert _tree(root) == before
+
+
+def test_caller_session_uid_reads_only_the_measured_agent_cli_env():
+    from claudlobby.operation_context import caller_session_uid
+    from claudlobby.plane.ids import derive_session_uid
+    # C11 (2026-10-05, including tmux): every child has the marker, main too.
+    session = str(uuid4())
+    env = {"CLAUDE_CODE_SESSION_ID": session}
+    assert caller_session_uid(env) == derive_session_uid(session)
+    assert caller_session_uid({**env, "CLAUDLOBBY_AGENT_CLI": "claude"}) == caller_session_uid(env)
+    assert caller_session_uid({**env, "CLAUDE_CODE_CHILD_SESSION": "1"}) == caller_session_uid(env)
+    for cli in ("", "codex", "gemini"):
+        assert caller_session_uid({**env, "CLAUDLOBBY_AGENT_CLI": cli}) is None
+    assert caller_session_uid({**env, "CLAUDLOBBY_AGENT_CLI": "codex",
+                               "CODEX_SESSION_ID": "one", "CODEX_THREAD_ID": "other"}) is None
+    for raw in (None, "", "  ", "caller-session", session + "\n", session.replace("-", ""), "{" + session + "}"):
+        assert caller_session_uid({} if raw is None else {"CLAUDE_CODE_SESSION_ID": raw}) is None
+
+
+def test_registry_manager_binding_ignores_the_ambient_session(estate, monkeypatch):
+    from dataclasses import replace
+    from claudlobby.operation_context import bind_task_context
+
+    root, _, _ = estate
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", str(uuid4()))
+    selected, origin = resolve_operation_scope(root=root, fleet="origin", package=source_package())
+    assert origin is None
+    manager = replace(selected, bot_id=selected.fleet.manager)
+    assert bind_task_context(selected, origin=manager).session_uid is None
+
+
+def test_generated_origin_binds_the_callers_session_uid(estate, monkeypatch):
+    from claudlobby.plane.ids import derive_session_uid
+    root, _, _ = estate
+    _generated(monkeypatch, root)
+    session = str(uuid4())
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", session)
+    assert resolve_task_mutation_context(fleet="origin", package=source_package()).session_uid == derive_session_uid(session)
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID")
+    assert resolve_task_mutation_context(fleet="origin", package=source_package()).session_uid is None
