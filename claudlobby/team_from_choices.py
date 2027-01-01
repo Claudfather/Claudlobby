@@ -16,7 +16,7 @@ import re
 
 import yaml
 
-from .commands.setup import OPENING_RULE, _template_content, kickoff
+from .commands.setup import GREETING, OPENING_RULE, _template_content, kickoff
 from .composer import WORKER_SUDO_DENY
 from .plane import starter_team, team_words
 from .team_choices import SEVERAL_JOBS as SPECIALISTS
@@ -95,11 +95,14 @@ _BEGAN = re.compile(
     r"Its mission, if it has one, is there too\. Do not start on it by yourself\.")
 #: Where the prompt goes on in the same words for everybody.
 _GOES_ON = " Before you wait, once: "
-#: Earlier wordings of what it says there about the marks in a name, each with the one that took its place.
+#: Earlier wordings of what it says there, each with the one that took its place: about the marks in a name, and the
+#: greeting before it took up the team's mission.
 _SAID_THEN = (("If a name has an apostrophe or a quote mark, leave that mark out. ",
                "Write each name letter for letter, with every mark. "),
               (", with no apostrophes or quote marks inside it (write what is, not the short form). ",
-               ". Write an apostrophe inside it the way /fleet-ops shows, and leave none out. "))
+               ". Write an apostrophe inside it the way /fleet-ops shows, and leave none out. "),
+              ("in one or two short, plain sentences in your own words. Say who you are, name the team, and ask them "
+               "what they want ", GREETING))
 
 
 class Differs(ValueError):
