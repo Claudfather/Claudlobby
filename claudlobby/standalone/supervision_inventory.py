@@ -64,6 +64,12 @@ def private_socket_path(tmpdir: str, label: str) -> Path:
     return Path(tmpdir) / f"tmux-{os.getuid()}" / label
 
 
+def tmux_binary() -> str | None:
+    """Resolve tmux before invoking it, including from a minimal launchd or SSH PATH."""
+    return (os.environ.get("TMUX_BIN") or shutil.which("tmux")
+            or shutil.which("tmux", path="/usr/bin:/usr/local/bin:/opt/homebrew/bin"))
+
+
 class Adapter:
     """One selected-native invocation owner, also usable by activation controls.
 
@@ -187,16 +193,7 @@ class Adapter:
         # Stale sockets and failed or ambiguous reads need independent quiet proof.
         return None if process is None else "ready" if process else "unknown"
 
-    def _tmux(self):
-        tmux = os.environ.get("TMUX_BIN")
-        if not tmux and self._selected_gui_uid is not None:
-            # launchctl masks child lookup failures. Match lib-common.sh's
-            # fallback order before wrapping a minimal SSH environment.
-            tmux = shutil.which("tmux") or shutil.which(
-                "tmux", path="/usr/bin:/usr/local/bin:/opt/homebrew/bin")
-            if not tmux:
-                return None
-        return tmux or "tmux"
+    _tmux = staticmethod(tmux_binary)
 
     def native_session(self, bot_dir: Path, label: str, tmpdir: str | Path, *,
                        caller: int | None = None, process_start: bool = False) -> SessionPane | None:

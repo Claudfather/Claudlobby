@@ -8,11 +8,12 @@ an idle, held box is waiting for (#2105); it never sends the payload again.
 
 from __future__ import annotations
 
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
+import json
 import re
 import sqlite3
 import sys
@@ -455,7 +456,8 @@ def _held_for_restart(route: MessageRoute, result: NativeAttemptResult, *, reque
     if marker is None or stop_request.on_record(root, bot_dir) is not None:
         return False
     record = planned_restart.held_record(route, request_id=request_id, message_id=message_id, kind=kind,
-                                         parent_message_id=parent_message_id, body=body.text, marker=marker)
+                                         parent_message_id=parent_message_id, body=body.text, marker=marker,
+                                         transmission_event_id=result.event_id)
     try:
         path = planned_restart.hold(root, record)
     except (OSError, ValueError):
@@ -473,11 +475,12 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
                  parent_message_id: str | None = None,
                  require_durable_request: bool = False, replay_only: bool = False,
                  trusted_tiers: Mapping[str, str], repeatable: bool = False, idle_only: bool = False,
-                 held_copy: bool = False, keep: Callable[[str], None] | None = None, waiting: bool = False,
+                 keep: Callable[[str], None] | None = None, waiting: bool = False,
                  ended: str | None = None, transport: Callable = native_send,
                  notify: Callable = notify_recording_degraded,
                  clear: Callable = clear_recording_degraded,
                  _report: ReportPayload | None = None,
+                 _held_attempt: tuple[str, Path, dict, RequestStore] | None = None,
                  provenance: dict | None = None,
                  emitter: str = MESSAGE_EMITTER) -> MessageSendResult:
     """Send once under caller-held runtime admission; inspect or explicitly retry later.
@@ -496,7 +499,7 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
     With ``idle_only`` (a report's uncertain retry) the send types only into an idle pane
     (_idle_only), unless _refused_while_compacting.
     A message held for an update (_held_for_restart) goes out once, by the update's restore
-    (``held_copy``). While its copy waits, any other run of the request sends nothing, the
+    (``_held_attempt``). While its copy waits, any other run of the request sends nothing, the
     uncertain retry included, and answers ``held`` as the first one did.
     ``keep`` makes a new message wait until its recipient is free (#3578): it is called with the
     message's ID just before the message goes on record, so that a process killed in between leaves
@@ -576,6 +579,18 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
 
     def run(store):
         existing = store.load() if store is not None else None
+        if _held_attempt is not None:
+            # Under this same request lock, consume only the absence that created the hold.
+            # A later reservation is conclusive even if its outcome was never saved.
+            # The sender may have withdrawn a provisional copy while we waited for this lock.
+            attempt, path, held, _ = _held_attempt
+            if path.is_symlink() or json.loads(path.read_text(encoding="utf-8")) != held:
+                raise ReceiptConflict("held message changed before reservation")
+            prior = existing.message_attempts[-1] if existing and existing.message_attempts else None
+            if (not require_durable_request or not retry_uncertain or prior is None
+                    or prior.transmission_event_id != attempt or prior.observation is None
+                    or prior.observation.status != "failed" or prior.observation.reason not in (SESSION_ABSENT, COMPACTING)):
+                raise ReceiptConflict("held message no longer matches its failed attempt")
         if replay_only and (existing is None or retry_uncertain):
             raise ReceiptConflict("unresolved send requires an existing request and no new transmission")
         if existing is not None:
@@ -668,7 +683,7 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
                                      existing is not None, True, waiting_messages.CODE, 0)
 
         def copy_waits() -> bool:
-            return (existing is not None and not held_copy
+            return (existing is not None and _held_attempt is None
                     and message_id in planned_restart.held_message_ids(root))
 
         try:
@@ -743,7 +758,7 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
         # Only a fresh, clean, retained message send is held; a report never is. A replay answers so while its
         # copy waits. That is looked up again here, since the restore may have taken the copy meanwhile.
         if not degraded and delivery == "failed" and (copy_waits() or (
-                _report is None and not waiting and reservation.new and store is not None
+                _report is None and _held_attempt is None and not waiting and reservation.new and store is not None
                 and _held_for_restart(route, native_result, request_id=request_id, message_id=message_id,
                                       kind=kind, parent_message_id=parent_message_id, body=body,
                                       modes=modes))):
@@ -761,7 +776,16 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
     # Distinguish unavailable request persistence from an existing receipt.
     # A failed read after lock acquisition never becomes a fresh send.
     try:
-        lock = locked_request(root, route.selected_fleet_uid, request_id)
+        if _held_attempt is None:
+            lock = locked_request(root, route.selected_fleet_uid, request_id)
+        else:
+            # The drain already holds this request while deciding whether to send.
+            held_store = _held_attempt[3]
+            directory = root.resolve(strict=True) / "state/requests" / route.selected_fleet_uid
+            if held_store.path != directory / (request_id + ".json"):
+                raise ReceiptConflict("held request lock differs from the selected request")
+            held_store.assert_locked()
+            lock = nullcontext(held_store)
         store = lock.__enter__()
     except OSError as exc:
         if require_durable_request:

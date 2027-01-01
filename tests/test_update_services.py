@@ -855,15 +855,14 @@ def test_adopted_clear_after_checkpoint_refuses_before_native_stop(tmp_path, mon
     store, native = Store(tmp_path, row), Native()
     store.record["consumers"][row["target"]]["checkpoint"] = proof
     native.state, native.session = row["saved_native"], "ready"
-    adapter = SimpleNamespace(package=observation.package, call=native.call,
-                              native_session=observation.native_session, caller_status=native.caller_status,
-                              activation_snapshot=native.activation_snapshot)
+    native.package = observation.package
+    native.native_session = observation.native_session
     # The existing native ownership boundary is independent of session metadata.
     monkeypatch.setattr(services, "_darwin", lambda *_: None)
     provider_record(bot, account, observation, OTHER)
     original_receipt = (bot / "data" / native_session.NAME).read_bytes()
     with pytest.raises(native_session.NativeSessionError, match="session changed before stop"):
-        services.quiesce_consumer(store, row["target"], adapter)
+        services.quiesce_consumer(store, row["target"], native)
     progress = store.load()["consumers"][row["target"]]
     assert "stop" not in progress and "park" not in progress
     assert progress["checkpoint"] == proof

@@ -894,6 +894,7 @@ class TestReloadFailureReasonIsTheRealError:
         root = tmp_path / "root"
         libdir = root / "lib"
         libdir.mkdir(parents=True)
+        (root / "standalone").symlink_to(Path(LIB).parent / "standalone", target_is_directory=True)
         # supervisor.sh is a required sibling: lib-common.sh unconditionally
         # sources it from its own directory (#1573 task 6).
         for script in ("reload-fleet.sh", "lib-common.sh", "supervisor.sh", "cli-context.sh"):

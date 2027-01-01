@@ -469,8 +469,11 @@ def _times_given(notify) -> dict[str, float]:
     given = {}
 
     def run(command, *, input, env, timeout):
-        given[command[9]] = timeout
-        return SimpleNamespace(returncode=0, stdout=b"recording-alert-v1\tsubmitted\t1\n")
+        if str(message_transport._PANE_SEND) in command:
+            given["manager"] = timeout
+        elif command[0].endswith("/tg-post.sh"):
+            given["telegram"] = timeout
+        return message_transport._run(command, input=input, env=env, timeout=timeout)
     notify(run)
     return given
 

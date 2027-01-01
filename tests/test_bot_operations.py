@@ -50,7 +50,7 @@ fi"""))
     monkeypatch.setenv("CONTROL_LOG", str(log))
     monkeypatch.setenv("TMUX_BIN", str(tmux))
     adapter = bot_operations.Adapter()
-    monkeypatch.setattr(adapter, "call", lambda *_: subprocess.CompletedProcess([], 0, "ready\n"))
+    monkeypatch.setattr(adapter, "session_state", lambda *_: "ready")
 
     def run(control):
         return bot_operations._submit_control(tmp_path, spec, adapter, control)

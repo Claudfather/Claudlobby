@@ -1111,6 +1111,15 @@ def _stop_carried_out(adapter, row, key):
             in {("not-found", "not-found", "inactive"), ("unchanged", "unloaded", "inactive")})
 
 
+def check_delivery_recipient(progress, adapter):
+    """A completed restore can subsequently lose its session or be deliberately stopped."""
+    row = progress["intent"]
+    if _stop_carried_out(adapter, row, row["target"]):
+        progress["stop_asked"] = True
+    elif _session_state(adapter, row, Path(_file(row))) != "ready":
+        raise UpdateError("bot session is not ready for held delivery")
+
+
 def _end_note(bot_dir):
     """End a note to leave this bot alone (`bot leave-alone`). The session that it protected is gone, and the restore
     starts the bot. When that start fails before the bot has a new session, keepalive brings it back, which it would
