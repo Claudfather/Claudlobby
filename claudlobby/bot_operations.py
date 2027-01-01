@@ -493,9 +493,7 @@ def _fresh_self_handoff(bot_dir: Path, *, observed_capture: bool = False,
                         not_before: int | None = None, max_age_s: int = _HANDOFF_FRESH_S) -> float:
     """Require a fresh owned handoff; explicit capture already witnessed its write.
 
-    Returns the capture's age in seconds. bot handoff's pre-stop-handoff.sh
-    --explicit, its only mode, asks this check through the `_handoff-files
-    recent` door whether a handoff below the refresh envelope is recent (#2119).
+    Explicit handoff uses this same capture age below the refresh envelope (#2119).
     An optional request time in epoch nanoseconds also binds the verified
     file write and the capture's second-resolution timestamp to that request.
     Take that time with `_handoff_clock_ns`, never time.time_ns() (#2528).
@@ -647,21 +645,13 @@ def _new_handoff_request(bot_dir: Path, **fields) -> dict:
 _HANDOFF_STDERR_LINES = 20
 
 
-def _say_handoff_script_stderr(bot: str, stderr: str | None) -> None:
-    """Pass on what the explicit handoff script said on stderr, which the adapter captures (#2927).
-
-    It says there when its file list fell back to .claude/session.md (the CLI's
-    door gave no answer in 5 s, or refused) and why a receipt could not be read.
-    `bot handoff` printed none of it, so a wait that watched .claude/session.md
-    alone read as a slow save. At most _HANDOFF_STDERR_LINES lines, and how many
-    more there were. A stderr that cannot take them, closed or broken, loses
-    them and stops nothing: the script's result is recorded after this (#2927).
-    """
+def _say_handoff_stderr(bot: str, stderr: str | None) -> None:
+    """Bound worker diagnostics. A closed stderr must never prevent recording the result."""
     lines = [line for line in (stderr or "").splitlines() if line.strip()]
     said = [f"bot handoff {bot}: {line}" for line in lines[:_HANDOFF_STDERR_LINES]]
     if len(lines) > _HANDOFF_STDERR_LINES:
         said.append(f"bot handoff {bot}: {len(lines) - _HANDOFF_STDERR_LINES} more lines of the handoff "
-                    "script's stderr not shown")
+                    "worker's stderr not shown")
     if sys.stderr is None:  # Closed when Python started: print would write to stdout.
         return
     try:
@@ -671,14 +661,71 @@ def _say_handoff_script_stderr(bot: str, stderr: str | None) -> None:
         pass  # A closed or broken stderr: the lines are lost, and nothing else.
 
 
-def _record_native_handoff(bot_dir: Path, record: dict, outcome) -> list[str]:
-    marker = outcome.stdout.strip().splitlines()[-1:] if outcome.stdout else []
-    record["native_result"] = {"marker": marker[0] if marker else "unrecognized",
-                               "returncode": outcome.returncode}
+@dataclass(frozen=True)
+class _HandoffOutcome:
+    marker: str
+    returncode: int = 0
+    stderr: str = ""
+
+
+def _explicit_handoff(root: Path, spec, adapter: Adapter, command: str, account: Path,
+                      selected=None) -> _HandoffOutcome:
+    """Ask once. A changed file ends the wait, then the caller verifies the request-bound capture."""
+    from .standalone import session_command
+    from .standalone.supervisor_socket import private_server
+
+    bot_dir = spec.bot_dir
+    tmpdir = spec.environment["TMUX_TMPDIR"]
+    label, configured = private_server(bot_dir)
+    unavailable = _HandoffOutcome("handoff-unavailable", 3)
+    if (not bot_dir.is_absolute() or not Path(tmpdir).is_absolute() or any(c in tmpdir for c in "\n\t")
+            or not label or label != spec.label or configured and configured != tmpdir):
+        return unavailable
+    deadline = time.monotonic() + 45
+    try:
+        watched = handoff_file.watch(bot_dir)
+        before, written = handoff_file.snapshot(bot_dir, watched)
+        if time.time() - written < _HANDOFF_FRESH_S:
+            with suppress(BotLifecycleError):
+                _fresh_self_handoff(bot_dir)
+                return _HandoffOutcome("handoff-skipped:recent")
+        status = session_command.status(
+            command, account, bot_dir,
+            flags=" ".join(selected.extra_flags) if selected else "",
+            plugin_dirs=selected.env.get("CLAUDE_CODE_PLUGIN_DIRS", "") if selected else "",
+        )
+        if status not in {"available", "unverifiable"}:
+            return _HandoffOutcome("handoff-skipped:capability", 0,
+                                   f"HANDOFF SKIP — no session-handoff capability [{status}]")
+        tmux = adapter._tmux()
+        if not tmux:
+            return unavailable
+        worker = Path(__file__).with_name("standalone") / "pane_send.py"
+        done = adapter._invoke([sys.executable, "-I", "-S", "-X", "utf8", str(worker), "handoff",
+                                str(root), label, bot_dir.name, tmux], deadline - time.monotonic(),
+                               tmux_tmpdir=tmpdir, input=command.encode(), text=False)
+        detail = done.stderr.decode(errors="replace")
+        if not done.returncode and done.stdout == b"no-session\n":
+            return _HandoffOutcome("handoff-skipped:no-session", 0, detail)
+        if done.returncode or done.stdout != b"submitted\n":
+            return _HandoffOutcome("handoff-unavailable", 3, detail)
+        end = time.monotonic() + 30
+        while time.monotonic() < min(end, deadline):
+            after, written = handoff_file.snapshot(bot_dir, watched)
+            if time.time() - written < 60 and after != before:
+                return _HandoffOutcome("handoff-saved", 0, detail)
+            time.sleep(1)
+        return _HandoffOutcome("handoff-timeout" if end <= deadline else "handoff-unavailable", 3, detail)
+    except (handoff_file.HandoffFileError, OSError) as exc:
+        return _HandoffOutcome("handoff-unavailable", 3, str(exc))
+
+
+def _record_native_handoff(bot_dir: Path, record: dict, outcome: _HandoffOutcome) -> str:
+    record["native_result"] = {"marker": outcome.marker or "unrecognized", "returncode": outcome.returncode}
     if not _write_handoff_request(bot_dir, record):
         raise BotLifecycleError("cannot record handoff result; existing request is retained",
                                 unavailable=True)
-    return marker
+    return outcome.marker
 
 
 def save_planned_checkpoint(bot_dir: Path, label: str, tmpdir: str, adapter: Adapter, *,
@@ -1207,6 +1254,13 @@ def _bot_effect(operation, function, *args, timeout=30):
                                 stop_refused=bool(result.refusal))
 
 
+def _session_state(adapter: Adapter, spec, installed=None, target=None) -> str:
+    try:
+        return adapter.session_state(spec.bot_dir, spec.label, spec.environment["TMUX_TMPDIR"], installed, target)
+    except (InventoryError, OSError, subprocess.SubprocessError) as exc:
+        raise BotLifecycleError("private bot session observation is unavailable", unavailable=True) from exc
+
+
 def _native(adapter, function, *args, timeout=30):
     try:
         result = adapter.call(function, *args, timeout=timeout)
@@ -1235,6 +1289,13 @@ def handoff_bot(*, root: Path, fleet: str | None, bot: str,
                 raise BotLifecycleError("only the selected fleet manager may hand off another bot")
             if bot not in destination.fleet.bots:
                 raise BotLifecycleError("bot is not declared in the selected active fleet")
+            selected = destination.fleet.bots[bot]
+            if selected.agent_cli != "claude":
+                raise BotLifecycleError("explicit handoff is unavailable for this agent CLI", unavailable=True)
+            from .composer import account_settings_path
+            from .standalone.session_command import HANDOFF
+            account = account_settings_path(selected, destination.fleet, destination.paths).parent
+            command = selected.env.get("SESSION_HANDOFF_COMMAND", os.environ.get("SESSION_HANDOFF_COMMAND", HANDOFF))
             binding = _current_bot_binding(root, release, destination, bot, adapter)
             adapter, manager = binding.adapter, binding.manager
             declaration, entry, declarations, spec = (binding.declaration, binding.entry,
@@ -1243,8 +1304,7 @@ def handoff_bot(*, root: Path, fleet: str | None, bot: str,
             unit = _observed(root, declarations, adapter, entry["target"], Path(entry["installed"]))
             if not unit.installed:
                 raise BotLifecycleError("bot is not enrolled in its selected native unit")
-            session = _native(adapter, "svc_bot_session_observe", spec.bot_dir, spec.label,
-                              spec.environment["TMUX_TMPDIR"], entry["installed"], entry["target"])
+            session = _session_state(adapter, spec, entry["installed"], entry["target"])
             if session == "absent":
                 return _bot_result(BotHandoffResult, release, destination.fleet.name, bot, _release_id(release),
                                         entry["target"], "skipped", "no_session")
@@ -1273,25 +1333,23 @@ def handoff_bot(*, root: Path, fleet: str | None, bot: str,
                 _refuse_unusable_directory(bot, spec.bot_dir, ("bot", ".claude"), exc)
                 raise BotLifecycleError(str(exc), unavailable=True) from exc
             try:
-                outcome = adapter.call("svc_activation_handoff", spec.bot_dir, spec.label,
-                                       spec.environment["TMUX_TMPDIR"], "explicit", timeout=45)
+                outcome = _explicit_handoff(root, spec, adapter, command, account, selected)
             except (OSError, subprocess.SubprocessError) as exc:
                 raise BotLifecycleError("bot handoff outcome is unavailable", effect_attempted=True,
                                         unavailable=True, release_id=_release_id(release), **_provenance(release),
                                         target=entry["target"]) from exc
-            _say_handoff_script_stderr(bot, outcome.stderr)
+            _say_handoff_stderr(bot, outcome.stderr)
             marker = _record_native_handoff(spec.bot_dir, request, outcome)
-            skipped = (["handoff-skipped:recent"], ["handoff-skipped:capability"],
-                       ["handoff-skipped:no-session"])
-            if marker == ["handoff-timeout"]:
+            skipped = ("handoff-skipped:recent", "handoff-skipped:capability", "handoff-skipped:no-session")
+            if marker == "handoff-timeout":
                 raise BotLifecycleError("bot handoff timed out after 30 seconds", effect_attempted=True,
                                         unavailable=True, release_id=_release_id(release), **_provenance(release),
                                         target=entry["target"], handoff_reason="timeout")
-            if outcome.returncode or marker not in (["handoff-saved"], *skipped):
+            if outcome.returncode or marker not in ("handoff-saved", *skipped):
                 raise BotLifecycleError("bot handoff outcome is unavailable", effect_attempted=True,
                                         unavailable=True, release_id=_release_id(release), **_provenance(release),
                                         target=entry["target"])
-            if marker == ["handoff-saved"]:
+            if marker == "handoff-saved":
                 try:
                     wait_for_handoff(spec.bot_dir, requested=request["requested_ns"],
                                      native_result=request["native_result"], target=entry["target"])
@@ -1307,7 +1365,7 @@ def handoff_bot(*, root: Path, fleet: str | None, bot: str,
             # A definitive no-send result is not an outstanding request.
             (spec.bot_dir / "data" / _HANDOFF_REQUEST).unlink()
             return _bot_result(BotHandoffResult, release, destination.fleet.name, bot, _release_id(release),
-                                    entry["target"], "skipped", marker[0].split(":", 1)[1])
+                                    entry["target"], "skipped", marker.split(":", 1)[1])
 
 
 def check_handoff(*, root: Path, fleet: str | None, bot: str) -> BotHandoffCheck:
@@ -1361,6 +1419,21 @@ def _request_own_compaction(root: Path, identity, destination, origin, bot: str,
                            _release_id(release), "compact", outcome, request, recording)
 
 
+def _submit_control(root, spec, adapter, control):
+    """Recheck the selected binding immediately before invoking the bounded pane worker."""
+    if control not in {"interrupt", "compact"}:
+        return False
+    tmpdir = spec.environment["TMUX_TMPDIR"]
+    observed = _session_state(adapter, spec)
+    tmux = adapter._tmux()
+    if observed != "ready" or not tmux:
+        return False
+    worker = Path(__file__).with_name("standalone") / "pane_send.py"
+    done = adapter._invoke([sys.executable, "-I", "-S", "-X", "utf8", str(worker), "control", str(root),
+                            spec.label, spec.bot_dir.name, tmux, control], 45, tmux_tmpdir=tmpdir)
+    return done.returncode == 0 and done.stdout.strip() == "control-submitted"
+
+
 def control_bot(*, root: Path, fleet: str | None, bot: str, control: str,
                 identity: RuntimeIdentity | None = None,
                 adapter: Adapter | None = None, request_id: str | None = None,
@@ -1401,8 +1474,7 @@ def control_bot(*, root: Path, fleet: str | None, bot: str, control: str,
             unit = _observed(root, declarations, adapter, entry["target"], Path(entry["installed"]))
             if not unit.installed:
                 raise BotLifecycleError("bot is not enrolled in its selected native unit")
-            session = _native(adapter, "svc_bot_session_observe", spec.bot_dir, spec.label,
-                              spec.environment["TMUX_TMPDIR"], entry["installed"], entry["target"])
+            session = _session_state(adapter, spec, entry["installed"], entry["target"])
             if session != "ready":
                 raise BotLifecycleError("private bot session is not ready", unavailable=True)
             if control == "compact":  # an interrupt ends the step the stop waits for
@@ -1410,13 +1482,12 @@ def control_bot(*, root: Path, fleet: str | None, bot: str, control: str,
                 heed_note(spec.bot_dir, bot, done="compacted",
                           by=f"bot:{origin.fleet.name}/{origin.bot_id}" if origin is not None else "operator")
             try:
-                outcome = adapter.call("svc_bot_control_exact", spec.bot_dir, spec.label,
-                                       spec.environment["TMUX_TMPDIR"], control, timeout=45)
+                submitted = _submit_control(root, spec, adapter, control)
             except (OSError, subprocess.SubprocessError) as exc:
                 raise BotLifecycleError("bot control outcome is unknown", effect_attempted=True,
                                         unavailable=True, release_id=_release_id(release), **_provenance(release),
                                         target=entry["target"]) from exc
-            if outcome.returncode or outcome.stdout.strip() != "control-submitted":
+            if not submitted:
                 raise BotLifecycleError("bot control outcome is unknown", effect_attempted=True,
                                         unavailable=True, release_id=_release_id(release), **_provenance(release),
                                         target=entry["target"])
@@ -1677,7 +1748,78 @@ def _refuse_while_stopping(root: Path, bot_dir: Path, bot: str) -> None:
                                 f"bot status {bot} says what it waits for", skip_reason="stopping")
 
 
-def _begin_stop(root: Path, spec, adapter, request_id: str, *, look: bool):
+def _stop_look(root: Path, fleet: str, spec, adapter) -> tuple[str | None, str | None]:
+    """A recorded stop shares the sender's lock. Only a missing or idle session can stop."""
+    from .message_transport import TransportDestination, compaction_lease
+    from .paths import tmux_socket_for_bot
+    from .standalone import pane_state
+    from .standalone.pane_process import background_command, matches_pattern
+    from .standalone.pane_send import Pane, send_lock
+
+    bot_dir = spec.bot_dir
+    tmpdir = spec.environment["TMUX_TMPDIR"]
+    data = bot_dir / "data"
+    deadline = time.monotonic() + 45
+    unreadable = ("unreadable_screen", None)
+
+    try:
+        if not bot_dir.is_absolute() or tmux_socket_for_bot(bot_dir) != spec.label:
+            return unreadable
+        destination = TransportDestination(root, fleet, spec.label, bot_dir.name, Path(tmpdir))
+        pane = Pane(destination.socket, destination.session)
+        tmux = adapter._tmux()
+        if not tmux:
+            return unreadable
+
+        def read(action, target, *args):
+            return adapter._invoke([tmux, "-L", pane.socket, action, "-t", target, *args],
+                                   max(0, deadline - time.monotonic()), tmux_tmpdir=tmpdir)
+
+        def capture(*flags):
+            result = read("capture-pane", pane.target, "-p", *flags)
+            return None if result.returncode else result.stdout.encode()
+
+        session = read("has-session", f"={pane.session}")
+        if session.returncode:
+            if any(word in session.stderr for word in (
+                    "no server running", "can't find session", "No such file or directory")):
+                return None, None
+            return unreadable
+
+        # Let a queued turn open in the gap just after a turn ends.
+        opened = data / ".turn-open"
+        ended = data / ".turn-ended"
+        if ended.exists() and not opened.exists():
+            raw = os.environ.get("COMPACT_TURN_SETTLE_S", "")
+            settle = int(raw) if re.fullmatch("[0-9]+", raw) else 10
+            wait = int(ended.stat().st_mtime) + settle - int(time.time())
+            if 0 < wait <= settle:
+                if wait >= deadline - time.monotonic():
+                    return "step", None
+                time.sleep(wait)
+        with send_lock(root, pane, look=True) as acquired:
+            if not acquired:
+                return "unsent_message", None
+            if compaction_lease(adapter.package, destination) is not None:
+                return "compaction", None
+            if opened.exists():
+                return "step", None
+            frame = pane_state.read_frame(capture)
+            busy = matches_pattern(frame or "", os.environ.get("KEEPALIVE_BUSY_PATTERNS"))
+            reason = pane_state.stop_wait(frame, extra_busy=busy)
+            if reason != "background_command":
+                return reason, None
+            try:
+                owner = read("list-panes", pane.target, "-F", "#{pane_pid}")
+                name = None if owner.returncode else background_command(owner.stdout.strip())
+            except (OSError, ValueError, subprocess.SubprocessError):
+                name = None  # A missing name never cancels the wait.
+            return reason, name or None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return unreadable
+
+
+def _begin_stop(root: Path, fleet: str, spec, adapter, request_id: str, *, look: bool):
     """The stop on record, begun; or a pair of what it waits for, noted on it; or None when
     it was taken back. Under the lifecycle lock, just before the first effect."""
     while True:
@@ -1685,16 +1827,12 @@ def _begin_stop(root: Path, spec, adapter, request_id: str, *, look: bool):
         if standing is None or standing.request_id != request_id:
             return None
         if look and standing.mode == stop_request.AFTER_STEP and not standing.begun:
-            found = _native(adapter, "svc_stop_look", spec.bot_dir, spec.label,
-                            spec.environment["TMUX_TMPDIR"], timeout=45).split("\t")
-            if found[0] != "none":
-                if found[0] not in stop_request.WAITS_FOR:
-                    raise BotLifecycleError("what the bot is doing cannot be told", unavailable=True)
-                on = found[1] if len(found) > 1 and found[1] else None
-                noted = stop_request.looked(root, spec.label, request_id=request_id, waits_for=found[0],
+            reason, on = _stop_look(root, fleet, spec, adapter)
+            if reason is not None:
+                noted = stop_request.looked(root, spec.label, request_id=request_id, waits_for=reason,
                                             waits_on=on)
                 if noted is not None and noted.mode == stop_request.AFTER_STEP:
-                    return found[0], on
+                    return reason, on
                 continue  # taken back, or changed to --now, during the look
         begun = stop_request.begin(root, spec.label, request_id=request_id, mode=standing.mode)
         if begun is not None:
@@ -1899,7 +2037,8 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                 resumed = standing is not None and standing.begun
                 # With no unit nothing of ours runs the bot: this only records the stop,
                 # and never waits.
-                begun = _begin_stop(root, spec, adapter, _request_id, look=bool(unit.installed))
+                begun = _begin_stop(root, destination.fleet.name, spec, adapter, _request_id,
+                                    look=bool(unit.installed))
                 if not isinstance(begun, stop_request.StopRequest):
                     waits_for, waits_on = begun or (None, None)
                     return _bot_result(BotLifecycleResult, release, destination.fleet.name, bot,
@@ -2021,8 +2160,7 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
             handoff = "fresh_session" if fresh else "not_applicable"
             restart_checkpoint = None
             if restart:
-                session = _native(adapter, "svc_bot_session_observe", spec.bot_dir,
-                                  spec.label, spec.environment["TMUX_TMPDIR"])
+                session = _session_state(adapter, spec)
                 if session not in {"ready", "absent"}:
                     raise BotLifecycleError("current bot session observation is indeterminate",
                                             unavailable=True)
@@ -2059,8 +2197,7 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                 props = dict(unit.properties)
                 if (props.get("ActiveState") == "active"
                         or manager == "Darwin" and props.get("ActiveState") == "inactive"):
-                    session = _native(adapter, "svc_bot_session_observe", spec.bot_dir,
-                                      spec.label, spec.environment["TMUX_TMPDIR"])
+                    session = _session_state(adapter, spec)
                     # A bot that waits at one of Claude's first-use screens has started no session, and its
                     # process never learns that a person has been past them since. So this start replaces it.
                     waits = session != "absent" and first_use.waiting(adapter, spec.bot_dir) is not None
@@ -2105,8 +2242,7 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                 # Only the manager must be quiet here. The private session is
                 # the orphan we will preserve and bring under supervision.
                 _confirm_stopped(adapter, installed, entry["target"], None)
-                session = _native(adapter, "svc_bot_session_observe", spec.bot_dir, spec.label,
-                                  spec.environment["TMUX_TMPDIR"], installed, entry["target"])
+                session = _session_state(adapter, spec, installed, entry["target"])
                 if session != "ready":
                     raise BotLifecycleError("--adopt requires a ready private session")
             elif not unit.installed:
@@ -2228,8 +2364,7 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                 readiness = _ready(root, adapter, release, bot, spec, entry["target"], int(fence[0]), fence[1])
                 session_ready = False
                 if manager == "Darwin":
-                    session_ready = _native(adapter, "svc_bot_session_observe", spec.bot_dir,
-                                            spec.label, spec.environment["TMUX_TMPDIR"]) == "ready"
+                    session_ready = _session_state(adapter, spec) == "ready"
                     if not session_ready:
                         raise BotLifecycleError("current bot session readiness is indeterminate",
                                                 effect_attempted=True, unavailable=True)

@@ -106,7 +106,7 @@ def _native_inventory(worker, monkeypatch, failure=None):
                      "ExecStart": "{ path=/bin/true ; argv[]=/bin/true ; }"}
             return subprocess.CompletedProcess(
                 [function], 0, "".join(f"{key}={value}\n" for key, value in props.items()), "")
-        if function == "svc_bot_session_observe" and failure == "session":
+        if function == "session_state" and failure == "session":
             native.calls.append(function)
             return subprocess.CompletedProcess([function], 1, "", "")
         return serve(function, *args, timeout=timeout)

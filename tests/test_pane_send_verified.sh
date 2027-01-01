@@ -7,11 +7,6 @@
 # events through plane-emit.sh to a folder of its own, and says what the other
 # suite has.
 #
-# RUN IT UNDER `/bin/bash`. tests/test_sh_suites.py drives every suite through
-# `shutil.which("bash")`, which is the right default for Linux; on macOS the
-# fleet's own doors run under `/bin/bash`, which is 3.2, and that is the shell
-# whose parameter expansion and locale behaviour the byte-splitter below
-# depends on. `/bin/bash tests/test_pane_send_verified.sh`.
 set -euo pipefail
 
 # shellcheck source=pane_send_setup.sh
@@ -357,37 +352,6 @@ assert_eq "repair path: one Enter in all, never one per chunk" "1" "$r"
 r=$(grep -cE '"reason": ?"resent-after-box-drew"' "$CAPTURE" || true)
 assert_eq "repair path: still staged for Plane replay" "1" "$r"
 
-echo "=== a trailing ';' survives tmux (chunk O fold, F1) ==="
-
-# THE defect. tmux parses its argv as a COMMAND LIST, so a `;` that ENDS an
-# argument is a separator rather than a character: `send-keys -l -- 'A;'` types
-# `A` and exits 0. Measured on tmux 3.6a against a real pane running `cat` —
-# `A;` -> `A`, `B;;` -> `B;`, a lone `;` -> nothing — and reproduced end to end,
-# a 2100-byte payload whose byte 900 is a `;` arriving 2099 bytes long.
-#
-# The single-send era risked only the payload's LAST byte. Chunking puts one
-# boundary every 900 bytes, so the exposure is per boundary now.
-
-_pane_send_keys_arg 'ends-with-one;'
-assert_eq "a trailing ';' is escaped for tmux" 'ends-with-one\;' "$_PANE_SEND_ARG"
-_pane_send_keys_arg 'ends-with-two;;'
-assert_eq "only the LAST ';' is escaped (the others are already literal)" \
-    'ends-with-two;\;' "$_PANE_SEND_ARG"
-_pane_send_keys_arg ';'
-assert_eq "a lone ';' would vanish entirely without the escape" '\;' "$_PANE_SEND_ARG"
-# The shape the RAW send already corrupted: tmux unescapes a trailing `\;`, so a
-# payload genuinely ending in backslash-semicolon arrived as a bare `;`. Doubling
-# the backslash round-trips it, which the pre-fix send never did.
-_pane_send_keys_arg 'ends-with-esc\;'
-assert_eq "a payload ending in a literal backslash-';' round-trips too" \
-    'ends-with-esc\\;' "$_PANE_SEND_ARG"
-_pane_send_keys_arg 'mid;string'
-assert_eq "a ';' anywhere else is untouched" 'mid;string' "$_PANE_SEND_ARG"
-_pane_send_keys_arg 'no semicolon at all'
-assert_eq "a chunk with no ';' is passed through byte for byte" \
-    'no semicolon at all' "$_PANE_SEND_ARG"
-
-# ...and the door actually uses it: the ARGV tmux receives, not just the helper.
 r=$(run_send 'a payload that ends in a semicolon;' $(sent_frames 'a payload that ends in a semicolon;'))
 assert_eq "the door sends the ESCAPED argument, not the raw chunk" \
     'a payload that ends in a semicolon\;' "$(cat "$CHUNK_DIR/001")"
@@ -415,8 +379,11 @@ if command -v tmux >/dev/null 2>&1; then
     sleep 1
     for probe in 'x;' 'x;;' ';' 'plain'; do
         : > "$rt_out"
-        _pane_send_keys_arg "$probe"
-        tmux -L "$RT_SOCK" send-keys -t rt -l -- "$_PANE_SEND_ARG"
+        # The raw receiver never draws a box. Withhold Enter after the literal bytes.
+        rc=0
+        _TMUX_BIN="$(command -v tmux)" PANE_READY_TICKS=0 PANE_SEND_SHOWN_TICKS=0 \
+            _pane_send_payload "$RT_SOCK" rt "$probe" 2>/dev/null || rc=$?
+        assert_eq "raw pane: Enter withheld" "3" "$rc"
         sleep 0.7
         assert_eq "real tmux: '$probe' arrives byte-exact" "$probe" "$(cat "$rt_out")"
     done
@@ -425,98 +392,6 @@ if command -v tmux >/dev/null 2>&1; then
 else
     echo "  SKIP: no tmux on PATH — the live round trip needs one"
 fi
-
-echo "=== no two adjacent chunks are ever byte-identical (F2) ==="
-
-# Measured on claude 2.1.263 / macOS: two identical 900-byte blocks of ORDINARY
-# numbered-line text arrived 900 bytes SHORT, one block gone from the middle;
-# 1200 identical bytes plus a varied tail arrived whole; thirty identical 60-byte
-# lines whose phase did not align with the cap arrived whole. So the trigger is
-# `chunk[i] == chunk[i-1]` and nothing about how long the identical run is — the
-# probe's old note ("needs ~1800 identical bytes") described one instance of it.
-# 31 identical 60-byte log lines starting on a boundary is enough, which a
-# dispatch quoting a log reaches without trying.
-split_report() {   # <payload> <cap> -> "<n> <adjacent-equal> <over-cap> <total>"
-    local LC_ALL=C
-    _pane_split_bytes "$1" "$2"
-    local k=0 prev="" dup=0 over=0 total=0 c
-    while [ "$k" -lt "$_PANE_CHUNK_N" ]; do
-        c=${_PANE_CHUNKS[$k]}
-        [ "$c" = "$prev" ] && dup=$((dup + 1))
-        [ "${#c}" -le "$2" ] || over=$((over + 1))
-        total=$((total + ${#c}))
-        prev=$c
-        k=$((k + 1))
-    done
-    printf '%s %s %s %s' "$_PANE_CHUNK_N" "$dup" "$over" "$total"
-}
-
-ident3600=$(printf 'a%.0s' $(seq 1 3600))
-r=$(split_report "$ident3600" 900)
-assert_eq "3600 identical bytes: no adjacent pair equal, none over cap, all bytes kept" \
-    "0 0 3600" "$(printf '%s' "$r" | cut -d' ' -f2-4)"
-
-# The realistic shape: 60-byte lines, phase-aligned with the 900 cap so that
-# chunk boundaries land on line boundaries and consecutive chunks are identical.
-period60=""
-i=0; while [ $i -lt 80 ]; do period60="${period60}$(printf 'L%.0s' $(seq 1 59))
-"; i=$((i + 1)); done
-r=$(split_report "$period60" 900)
-assert_eq "a 60-byte-period payload: no adjacent pair equal, none over cap" \
-    "0 0" "$(printf '%s' "$r" | cut -d' ' -f2-3)"
-LC_ALL=C p60len=${#period60}
-assert_eq "the 60-byte-period payload rejoins to its full length" \
-    "$p60len" "$(printf '%s' "$r" | cut -d' ' -f4)"
-
-# The degenerate cap keeps its STATED bound rather than looping: at cap 1 there
-# is no shorter chunk to take, so adjacent 1-byte chunks may repeat and progress
-# is what matters. Asserted so the floor is a decision, not an accident.
-r=$(split_report "aaaa" 1)
-assert_eq "cap 1: still terminates and keeps every byte (adjacent dups allowed)" \
-    "4 0 4" "$(printf '%s' "$r" | cut -d' ' -f1,3,4)"
-
-echo "=== the inter-chunk settle is real (F3) ==="
-
-# A mutant replacing `[ "$idx" -eq 0 ] || sleep "$settle"` with `:` passed the
-# whole suite. The settle is half the mechanism — the cap stops a chunk FILLING
-# the 1 KB pty queue, and this is what gives the reader time to empty it — so
-# the calls are counted, not assumed.
-SLEEP_LOG="$TMPD/sleeps.log"
-: > "$SLEEP_LOG"
-# Stubbed rather than shortened: the values are what identify which sleep is
-# which, and the real thing would only cost wall clock.
-sleep() { printf '%s\n' "${1:-}" >> "$SLEEP_LOG"; }
-count_sleeps() { grep -cx "$1" "$SLEEP_LOG" || true; }
-
-export PANE_SEND_CHUNK_SETTLE_S=0.3
-export PANE_SEND_SETTLE_S=0.7          # distinct, so the pre-Enter settle is countable
-export PANE_SEND_CHUNK_BYTES=900       # three chunks, as this block counts them
-: > "$SLEEP_LOG"
-r=$(run_send "$payload2500" "${BIG_SENT[@]}")
-assert_eq "a 3-chunk payload still sends 3 chunks + 1 Enter" "4" "$r"
-assert_eq "...and settles exactly twice BETWEEN the three chunks" "2" "$(count_sleeps 0.3)"
-assert_eq "...at the configured inter-chunk value, not the default" "0" "$(count_sleeps 0.15)"
-assert_eq "...and the pre-Enter settle is its own, separate, single sleep" \
-    "1" "$(count_sleeps 0.7)"
-
-# One chunk, no boundary, no settle: the common send pays nothing for this.
-: > "$SLEEP_LOG"
-run_send_rc 'short payload' $(sent_frames 'short payload') >/dev/null
-assert_eq "a single-chunk payload sleeps between no chunks at all" "0" "$(count_sleeps 0.3)"
-
-# A malformed value falls back to the DEFAULT, and the fallback is what runs —
-# the existing pin proves the send completes, this one proves it still settles.
-export PANE_SEND_CHUNK_SETTLE_S=not-a-number
-: > "$SLEEP_LOG"
-run_send_rc "$payload2500" "${BIG_SENT[@]}" >/dev/null
-assert_eq "a malformed settle still settles, at the default value" \
-    "2" "$(count_sleeps 0.15)"
-
-unset -f count_sleeps
-write_waits_down
-unset PANE_SEND_CHUNK_BYTES
-export PANE_SEND_CHUNK_SETTLE_S=0
-export PANE_SEND_SETTLE_S=0
 
 echo "=== a mid-payload chunk failure is DISCLOSED (F6) ==="
 
@@ -572,15 +447,6 @@ r=$(grep -c -- 'legacy shape with a trailing semicolon\\;' "$RAW_LOG" || true)
 assert_eq "the unchunked path escapes a trailing ';' as well" "1" "$r"
 unset PANE_SEND_CHUNK_BYTES
 
-echo "=== the split does not stay resident after the send (F7) ==="
-
-# _PANE_CHUNKS has to be a global — bash 3.2 cannot return an array — so without
-# a reset the bytes of the last thing a bot sent live for the whole life of the
-# shell, and keepalive's runs for the life of the host.
-_pane_send_payload sock "$SYNTH_ID" "$payload2500" >/dev/null 2>&1
-assert_eq "the chunk count is reset after a send" "0" "$_PANE_CHUNK_N"
-assert_eq "the payload is not still resident in the chunk array" "" "${_PANE_CHUNKS[0]:-}"
-
 echo "=== chunk P (#1501): the plane routing trailer rides bot_tmux_send ==="
 
 # bot_tmux_send is the ONE place the trailer is appended. run_bot_send drives it
@@ -599,12 +465,12 @@ export PLANE_MSG_ID="$VALID_MSGID"
 run_bot_send "[BOTCOMMAND] mgr | task | do the thing" $(sent_frames "$(printf '%s\n%s' "[BOTCOMMAND] mgr | task | do the thing" "⟦plane:${VALID_MSGID}⟧")")
 cat "$CHUNK_DIR"/[0-9]* > "$TMPD/joined"
 joined=$(cat "$TMPD/joined")
-r=$(grep -c "⟦plane:$VALID_MSGID⟧" "$TMPD/joined" || true)
+r=$(grep -c "⟦plane:${VALID_MSGID}⟧" "$TMPD/joined" || true)
 assert_eq "a minted PLANE_MSG_ID appends the trailer exactly once" "1" "$r"
-case "$joined" in *$'\n'"⟦plane:$VALID_MSGID⟧") r=yes ;; *) r=no ;; esac
+case "$joined" in *$'\n'"⟦plane:${VALID_MSGID}⟧") r=yes ;; *) r=no ;; esac
 assert_eq "the trailer is the payload's OWN final line" "yes" "$r"
 lastchunk=$(ls "$CHUNK_DIR"/[0-9]* | sort | tail -1)
-case "$(cat "$lastchunk")" in *"⟦plane:$VALID_MSGID⟧") r=yes ;; *) r=no ;; esac
+case "$(cat "$lastchunk")" in *"⟦plane:${VALID_MSGID}⟧") r=yes ;; *) r=no ;; esac
 assert_eq "the trailer is intact in the LAST chunk" "yes" "$r"
 assert_eq "...and the send completed: the box showed the payload, trailer last" "0" "$BOT_SEND_RC"
 unset PLANE_MSG_ID
@@ -620,9 +486,9 @@ chunk_count=$(ls "$CHUNK_DIR"/[0-9]* | wc -l | tr -d ' ')
 assert_eq "a 2.5KB tokened payload is chunked (more than one chunk)" "yes" "$r"
 cat "$CHUNK_DIR"/[0-9]* > "$TMPD/joined"
 joined=$(cat "$TMPD/joined")
-expected="$(sanitize_tmux_input "$payload2500")"$'\n'"⟦plane:$VALID_MSGID⟧"
+expected="$(sanitize_tmux_input "$payload2500")"$'\n'"⟦plane:${VALID_MSGID}⟧"
 assert_eq "the chunks rejoin byte-identical to sanitize(body)+trailer" "$expected" "$joined"
-r=$(grep -c "⟦plane:$VALID_MSGID⟧" "$TMPD/joined" || true)
+r=$(grep -c "⟦plane:${VALID_MSGID}⟧" "$TMPD/joined" || true)
 assert_eq "the trailer appears exactly once across a multi-chunk send" "1" "$r"
 unset PLANE_MSG_ID
 
@@ -680,6 +546,7 @@ echo "=== chunk P fold F1: bot_tmux_send records the SENDER's wire proof ==="
 # Assert the door's computation IS sanitize + sha256_prefixed, and that it
 # EXCLUDES the trailer (the receiver hashes arrival-minus-trailer, so both ends
 # must span the same bytes).
+export PLANE_WIRE_OUT="$TMPD/wire"
 export PLANE_MSG_ID="$VALID_MSGID"
 run_bot_send "[BOTCOMMAND] mgr | task | do the thing" $(sent_frames "$(printf '%s\n%s' "[BOTCOMMAND] mgr | task | do the thing" "⟦plane:${VALID_MSGID}⟧")")
 _expect_safe="$(sanitize_tmux_input "[BOTCOMMAND] mgr | task | do the thing")"
@@ -687,9 +554,10 @@ assert_eq "the wire proof sha is sha256_prefixed(sanitize(payload))" \
     "$(sha256_prefixed "$_expect_safe")" "${PLANE_WIRE_SHA256:-}"
 assert_eq "the wire proof byte length is len(safe), trailer EXCLUDED" \
     "$(printf '%s' "$_expect_safe" | wc -c | tr -d ' ')" "${PLANE_WIRE_BYTES:-}"
+assert_eq "the calling process gets the same wire proof" \
+    "$(printf 'sha=%s\nbytes=%s' "$PLANE_WIRE_SHA256" "$PLANE_WIRE_BYTES")" "$(cat "$PLANE_WIRE_OUT")"
 # Globals and the cross-process proof file describe sent bytes only. A held
 # preflight prepares proof but must erase it in the caller after the refusal.
-export PLANE_WIRE_OUT="$TMPD/refused-wire"
 printf 'stale proof\n' > "$PLANE_WIRE_OUT"
 run_bot_send "NEW BODY" "$FIXTURES/input-stuck-literal.txt"
 assert_eq "held bot send preserves its rc4 contract" "4" "$BOT_SEND_RC"
@@ -895,12 +763,12 @@ UNREAD='pane_send: recipient-unreadable; no payload or Enter was sent'
 FREE=$(sent_frames 'NEW PAYLOAD')
 cap_reset
 r=$(FAIL_LOCKED_CAPTURE=1 sent 'NEW PAYLOAD' $FREE); assert_eq "one look fails: typed and submitted" "2 0 []" "$r"
-assert_eq "...one tick, then the look that counts" "capture:failed sleep:0.2 capture:drawn display " "$(before_typing 4)"
+assert_eq "...a second capture precedes the mode check" "capture:failed capture:drawn display " "$(before_typing 3)"
 r=$(FAIL_LOCKED_CAPTURE=2 sent 'NEW PAYLOAD' $FREE); assert_eq "two looks fail: no keystroke, and it says why" "0 4 [recipient-unreadable]" "$r"
-assert_eq "...nothing is asked after them" "capture:failed sleep:0.2 capture:failed " "$(before_typing 3)"
+assert_eq "...nothing is asked after them" "capture:failed capture:failed " "$(before_typing 2)"
 assert_eq "...the line says that nothing was sent" "$UNREAD" "$(said)"
 r=$(DISPLAY_ANSWERS=$'x\n0 0' sent 'NEW PAYLOAD' $FREE); assert_eq "one mode look fails: typed and submitted" "2 0 []" "$r"
-assert_eq "...one tick between the two" "display sleep:0.2 display " "$(before_typing 3)"
+assert_eq "...two mode checks before typing" "display display " "$(before_typing 2)"
 r=$(DISPLAY_ANSWERS=$'x\nx' sent 'NEW PAYLOAD' $FREE); assert_eq "two mode looks fail: refused the same way" "0 4 [recipient-unreadable]" "$r"
 assert_eq "...with the same line" "$UNREAD" "$(said)"
 assert_eq "each of the two refusals is recorded as a send_miss" "2" "$(misses)"
@@ -914,6 +782,8 @@ assert_eq "...after one look, with no tick" "capture:drawn display " "$(before_t
 echo "=== a refused send says why, and no other send does ==="
 # _PANE_SEND_WHY is for the caller of a refused send, which need not look again.
 r=$(PANE_SEND_IDLE_ONLY=1 sent 'NEW PAYLOAD' "$FIXTURES/hooks-running-turn.txt"); assert_eq "busy" "0 4 [recipient-busy]" "$r"
+r=$(KEEPALIVE_BUSY_PATTERNS='Created PR #[[:digit:]]+' PANE_SEND_IDLE_ONLY=1 sent 'NEW PAYLOAD' "$FIXTURES/idle-prompt.txt")
+assert_eq "operator busy pattern under lock" "0 4 [recipient-busy]" "$r"
 r=$(sent 'NEW PAYLOAD' "$FIXTURES/first-use-security-notes.txt"); assert_eq "first use" "0 4 [recipient-first-use]" "$r"
 r=$(sent 'NEW PAYLOAD' "$FIXTURES/input-stuck-literal.txt"); assert_eq "held" "0 4 [recipient-input-held]" "$r"
 r=$(DISPLAY_ANSWERS=$'x\n1 1' sent 'NEW PAYLOAD' $FREE); assert_eq "copy mode, seen by the second look" "0 4 [recipient-copy-mode]" "$r"

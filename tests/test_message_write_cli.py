@@ -103,24 +103,37 @@ def _facts(root):
 def test_send_is_submitted_once_and_replay_waits_for_final_integrity(active, monkeypatch, capsys):
     root, host = active
     _generated(monkeypatch, root, host.installation)
-    calls = []
-    _native(monkeypatch, calls)
-    request_id = str(uuid4())
-    argv = ("--to", "worker", "--text", "Private SECRET message", "--request-id", request_id)
-    first = _call(capsys, root, *argv, expected=5)
-    assert first["release_id"] == None
-    assert first["error"]["code"] == "delivery_unknown"
-    assert first["data"]["recording"] == "committed"
-    assert first["data"]["transport"] == first["data"]["delivery"] == "submitted"
-    assert first["data"]["request_persisted"] and not first["data"]["replayed"]
-    assert _facts(root) == (1, 1) and len(calls) == 1
-    assert "Private SECRET message" not in json.dumps(first)
-    receipt_file = next((root / "state/requests").glob(f"*/{request_id}.json"))
-    assert b"Private SECRET message" not in receipt_file.read_bytes()
+    from claudlobby import message_context
+    from tests.test_message_transport import _private_recipient, _read_submissions
 
-    replay = _call(capsys, root, *argv, expected=5)
-    assert replay["data"]["message_id"] == first["data"]["message_id"]
-    assert replay["data"]["replayed"] and len(calls) == 1 and _facts(root) == (1, 1)
+    with _private_recipient("cli-send") as (_, _, log, private, _):
+        # The real command and Plane use a private tmux input box in place of the worker.
+        original = message_context._transport
+
+        def recipient(ctx, bot):
+            destination = original(ctx, bot)
+            return replace(destination, socket=private.socket, tmux_tmpdir=private.tmux_tmpdir)
+
+        monkeypatch.setattr(message_context, "_transport", recipient)
+        request_id = str(uuid4())
+        argv = ("--to", "worker", "--text", "Private SECRET message", "--request-id", request_id)
+        first = _call(capsys, root, *argv, expected=5)
+        assert first["release_id"] is None
+        assert first["error"]["code"] == "delivery_unknown"
+        assert first["data"]["recording"] == "committed"
+        assert first["data"]["transport"] == first["data"]["delivery"] == "submitted"
+        assert first["data"]["request_persisted"] and not first["data"]["replayed"]
+        assert _facts(root) == (1, 1)
+        assert "Private SECRET message" not in json.dumps(first)
+        receipt_file = next((root / "state/requests").glob(f"*/{request_id}.json"))
+        assert b"Private SECRET message" not in receipt_file.read_bytes()
+
+        replay = _call(capsys, root, *argv, expected=5)
+        assert replay["data"]["message_id"] == first["data"]["message_id"]
+        assert replay["data"]["replayed"] and _facts(root) == (1, 1)
+        text = _read_submissions(log).decode()
+        assert text.count("Private SECRET message") == 1
+        assert text.endswith(f"⟦plane:{first['data']['message_id']}⟧\n") and len(text.splitlines()) == 1
 
 
 def test_final_receipt_is_required_for_success_and_mismatch_fails(active, monkeypatch, capsys):
@@ -232,11 +245,11 @@ def _compacting(monkeypatch):
     monkeypatch.setattr(message_transport, "compaction_lease", lambda *_: lease[0])
 
     def run(command, *, input, **_):
-        if message_transport._SCRIPT in command:
+        if len(command) == 8 and command[5].endswith("/pane_send.py"):
             typed.append(input)
             answer = b"transport-v1\tinvoked\ntransport-v1\tresult\t0\tsha256:" + b"a" * 64 + b"\t99\n"
         else:  # a look at the pane: a turn runs in it, the compaction or the next one, and its box is empty
-            answer = b"box-v1\tbusy\n" if command[-1] == "busy" else b"box-v1\tempty\n"
+            answer = b"esc to interrupt\n> \n"
         return subprocess.CompletedProcess(command, 0, answer, b"")
     monkeypatch.setattr(message_transport, "_run", run)
     return lease, typed

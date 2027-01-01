@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from claudlobby.standalone.pane_process import SessionPane
 from claudlobby import bot_operations, native_session as native
 from claudlobby.isolation import transcript_slug
 from tests.plane_setup import initialize_plane
@@ -57,13 +58,11 @@ class Observation:
         self.kernel_start = "Darwin:Wed Nov  4 12:20:00 2026"
         self.calls, self.reject_caller = [], False
 
-    def call(self, function, *args, **kwargs):
-        assert function == "svc_bot_native_session", "continuation must not send a model request"
-        self.calls.append((function, args))
-        rc = 3 if self.reject_caller and len(args) == 4 else 0
-        start = "\t" + self.kernel_start if args[3:] == ("", "start") else ""
-        return subprocess.CompletedProcess([function], rc,
-            f"{self.pid}\t{self.generation}\t{'idle' if self.idle else 'unready'}{start}\n", "")
+    def native_session(self, bot_dir, label, tmpdir, *, caller=None, process_start=False):
+        self.calls.append(("native_session", (bot_dir, label, tmpdir, caller, process_start)))
+        if self.reject_caller and caller is not None:
+            return None
+        return SessionPane(self.pid, self.generation, self.idle, self.kernel_start if process_start else None)
 
 
 @pytest.fixture
@@ -135,8 +134,8 @@ def test_exact_session_continues_despite_newer_decoy_and_requires_matching_captu
     confirmed = native.confirm(b.bot, expected=proof["session"])
     assert confirmed["process"] != proof["session"]["process"]
     assert confirmed["session_id"] == b.receipt["session_id"]
-    assert all(name == "svc_bot_native_session" for name, _ in b.adapter.calls)
-    assert all(args[3:] != ("", "start") for _, args in b.adapter.calls)
+    assert all(name == "native_session" for name, _ in b.adapter.calls)
+    assert all(not args[4] for _, args in b.adapter.calls)
 
 
 @pytest.mark.parametrize("source", ["clear", "resume", "fork"])
@@ -148,7 +147,7 @@ def test_clear_resume_or_fork_rotates_identity_only_inside_the_recorded_process(
     Path(payload["transcript_path"]).write_bytes(b"the conversation now on screen\n")
     native.capture(b.bot, b.label, b.tmpdir, b.account, b.adapter, payload, caller=123)
     assert native.read(b.bot)["session_id"] == OTHER
-    assert b.adapter.calls[-1][1][-1] == "123"
+    assert b.adapter.calls[-1][1][3] == 123
     before = (b.bot / "data" / native.NAME).read_bytes()
     b.adapter.pid += 1
     with pytest.raises(native.NativeSessionError, match="recorded native process"):
@@ -423,7 +422,7 @@ def test_absent_receipt_adopts_exact_pane_pid_despite_newer_decoy_and_optional_h
     assert proof["session"]["process"] == f"{b.adapter.generation}:{b.adapter.pid}"
     assert proof["session"]["provider_start"] == b.adapter.kernel_start
     assert native.read(b.bot) == proof["session"] and not proof["session"]["pending"]
-    assert all(args[3:] == ("", "start") for _, args in b.adapter.calls)
+    assert all(args[3:] == (None, True) for _, args in b.adapter.calls)
     bot_operations.verify_checkpoint_after_stop(b.bot, proof)
     assert native.launch(b.bot, b.label, b.tmpdir, b.account) == ("resume", b.receipt["session_id"])
     assert native.read(b.bot)["provider_start"] == b.adapter.kernel_start
@@ -434,7 +433,7 @@ def test_absent_receipt_adopts_exact_pane_pid_despite_newer_decoy_and_optional_h
     assert "provider_start" not in native.read(b.bot)
     assert (optional.read_bytes(), optional.stat().st_ino) == original_optional
     assert b.provider.read_bytes() == provider_bytes
-    assert all(name == "svc_bot_native_session" for name, _ in b.adapter.calls)
+    assert all(name == "native_session" for name, _ in b.adapter.calls)
 
 
 def test_linux_adoption_matches_exact_pid_start_machine_and_namespace_then_resumes(older_linux):
@@ -453,7 +452,7 @@ def test_linux_adoption_matches_exact_pid_start_machine_and_namespace_then_resum
     native.capture(b.bot, b.label, b.tmpdir, b.account, b.adapter,
                    session_start(b.bot, b.account, b.receipt["session_id"], source="resume"), caller=123)
     assert "provider_start" not in native.confirm(b.bot, expected=proof["session"])
-    assert all(name == "svc_bot_native_session" for name, _ in b.adapter.calls)
+    assert all(name == "native_session" for name, _ in b.adapter.calls)
 
 
 @pytest.mark.parametrize("drift", ["machine-id", "pid-namespace", "start-ticks"])
@@ -472,7 +471,7 @@ def test_linux_adoption_refuses_mismatched_provider_kernel_binding_without_recei
         native.checkpoint(b.bot, b.label, b.tmpdir, b.adapter, operation_id="original-linux")
     assert not (b.bot / "data" / native.NAME).exists()
     assert b.provider.read_bytes() == before and (b.bot / "data/.spawn").exists()
-    assert all(name == "svc_bot_native_session" for name, _ in b.adapter.calls)
+    assert all(name == "native_session" for name, _ in b.adapter.calls)
 
 
 @pytest.mark.parametrize("drift", ["stale-start", "cwd", "account", "pid"])
@@ -495,7 +494,7 @@ def test_absent_receipt_refuses_provider_drift_without_publishing_or_waiting(old
         bot_operations.save_planned_checkpoint(b.bot, b.label, str(b.tmpdir), b.adapter, operation_id="original")
     assert not (b.bot / "data" / native.NAME).exists()
     assert (b.bot / "data/.spawn").exists()
-    assert all(name == "svc_bot_native_session" for name, _ in b.adapter.calls)
+    assert all(name == "native_session" for name, _ in b.adapter.calls)
 
 
 @pytest.mark.parametrize("invalid", ["malformed-receipt", "wrong-account-receipt", "symlink-provider", "oversize-provider"])
@@ -556,7 +555,7 @@ def test_adopted_legacy_process_tracks_clear_until_new_hook_confirms_resume(olde
     b.adapter.calls.clear()
     hooked = native.checkpoint(b.bot, b.label, b.tmpdir, b.adapter, operation_id="later")
     assert hooked["session"]["session_id"] == OTHER
-    assert all(args[3:] == () for _, args in b.adapter.calls)
+    assert all(args[3:] == (None, False) for _, args in b.adapter.calls)
 
 
 @pytest.mark.parametrize("drift", ["process", "account"])
@@ -588,47 +587,54 @@ def test_absent_receipt_waits_for_idle_then_adopts_in_same_operation(older, monk
                                                   operation_id="original")
     assert len(waits) == 1 and proof["operation_id"] == "original"
     assert proof["session"]["session_id"] == b.receipt["session_id"]
-    assert all(name == "svc_bot_native_session" for name, _ in b.adapter.calls)
+    assert all(name == "native_session" for name, _ in b.adapter.calls)
 
 
-def test_native_observer_reports_actual_kernel_start_without_starting_processes(tmp_path):
-    import sys
-    from tests.conftest import constructed_env
+def test_native_observation_refuses_a_second_window_on_the_private_session():
+    from claudlobby.supervision_inventory import Adapter
+    from tests.test_message_transport import _private_recipient
+
+    with _private_recipient("native-window") as (tmux, _, _, peer, _):
+        bot = peer.root / peer.session
+        bot.mkdir()
+        (bot / "bot.conf").write_text(f"BOT_SERVICE={peer.socket}\nTMUX_TMPDIR={peer.tmux_tmpdir}\n")
+        args = (Adapter(), bot, peer.socket, peer.tmux_tmpdir)
+        original = native.observe(*args, process_start=True)
+        tmux("new-window", "-d", "-t", "=worker:", "-n", "other", "cat")
+        with pytest.raises(native.NativeSessionError, match="observation is unavailable"):
+            native.observe(*args, process_start=True)
+        tmux("kill-window", "-t", "=worker:other")
+        assert native.observe(*args, process_start=True) == original
+
+
+def test_native_observer_reports_actual_kernel_start_without_starting_processes(tmp_path, monkeypatch):
+    from claudlobby.standalone.supervision_inventory import Adapter
 
     bot, tmpdir = tmp_path / "worker", tmp_path / "tmux"
     bot.mkdir(); tmpdir.mkdir()
     (bot / "bot.conf").write_text(f'BOT_SERVICE="example.worker"\nTMUX_TMPDIR="{tmpdir}"\n')
-    scripts = Path(__file__).resolve().parents[1] / "claudlobby/_runtime_scripts"
-    # Only tmux queries are substituted; the kernel observation reads this
-    # already-running pytest process. No session, service or provider starts.
-    snippet = r'''
-fixture_tmux() {
-    case "$3" in
-        list-panes) printf '%s\n' "$FIXTURE_PID" ;;
-        display-message) printf '1700000000\n' ;;
-        capture-pane) printf '\n❯ \n' ;;
-        *) return 3 ;;
-    esac
-}
-export TMUX_BIN=fixture_tmux
-. "$1/supervisor.sh"
-svc_bot_native_session "$2" example.worker "$3" '' start
-'''
-    env = constructed_env(FIXTURE_PID=str(os.getpid()), LC_ALL="C", TZ="Pacific/Honolulu",
-                          CLAUDLOBBY_NATIVE_PYTHON=sys.executable)
-    result = subprocess.run(["/bin/bash", "-c", snippet, "observer-fixture", str(scripts), str(bot), str(tmpdir)],
-                            env=env, capture_output=True, text=True, timeout=10)
-    assert result.returncode == 0, result.stderr
-    pid, generation, _idle, kernel_start = result.stdout.strip().split("\t")
+    # Only tmux queries are substituted. Read this pytest process's real kernel start.
+    tmux = tmp_path / "tmux-bin"
+    tmux.write_text(f"""#!/bin/sh
+case "$3" in
+    list-panes) echo '0:{os.getpid()}:1700000000:%7' ;;
+    capture-pane) [ "$5" = %7 ] || exit 3; echo 'working' ;;
+    *) exit 3 ;;
+esac
+""")
+    tmux.chmod(0o700)
+    monkeypatch.setenv("TMUX_BIN", str(tmux))
+    monkeypatch.setenv("TZ", "Pacific/Honolulu")
+    result = native.observe(Adapter(), bot, "example.worker", tmpdir, process_start=True)
     if os.uname().sysname == "Linux":
         process = Path("/proc") / str(os.getpid())
         ticks = (process / "stat").read_text().rsplit(")", 1)[1].split()[19]
         expected = ticks + ":linux:" + Path("/etc/machine-id").read_text().strip() + ":" + os.readlink(process / "ns/pid")
     else:
         expected = subprocess.check_output(["ps", "-p", str(os.getpid()), "-o", "lstart="],
-                                          env={**env, "TZ": "UTC"}, text=True).strip()
-    assert pid == str(os.getpid()) and generation == "1700000000"
-    assert kernel_start == os.uname().sysname + ":" + expected
+                                          env={**os.environ, "LC_ALL": "C", "TZ": "UTC"}, text=True).strip()
+    assert result == {"process": f"1700000000:{os.getpid()}", "idle": False,
+                      "process_start": os.uname().sysname + ":" + expected}
 
 
 def test_busy_then_idle_completes_one_checkpoint_without_model_send(bound, monkeypatch):
@@ -642,7 +648,7 @@ def test_busy_then_idle_completes_one_checkpoint_without_model_send(bound, monke
                                                  operation_id="original")
     assert sleeps and proof["operation_id"] == "original"
     assert proof["session"]["session_id"] == b.receipt["session_id"]
-    assert all(name == "svc_bot_native_session" for name, _ in b.adapter.calls)
+    assert all(name == "native_session" for name, _ in b.adapter.calls)
 
 
 def test_permanent_identity_error_does_not_wait_or_replace_receipt(bound, monkeypatch):
@@ -1057,10 +1063,10 @@ def test_the_readiness_confirm_waits_until_the_provider_proves_the_launch(bound,
         def undo():
             b.adapter.kernel_start = "Linux:" + LINUX_START + ":" + LINUX_DOMAIN
     elif unproven == "pane unobservable":
-        call = b.adapter.call
-        b.adapter.call = lambda function, *args, **kwargs: subprocess.CompletedProcess([function], 3, "", "")
+        call = b.adapter.native_session
+        b.adapter.native_session = lambda *args, **kwargs: None
         def undo():
-            b.adapter.call = call
+            b.adapter.native_session = call
     elif unproven == "pane restarted":
         changed(lambda current: {**current, "process": f"{b.adapter.generation + 1}:{b.adapter.pid}"})
         def undo():
@@ -1219,4 +1225,4 @@ def test_busy_update_progress_does_not_repeat_the_native_checkpoint(older, monke
     assert sum("wait" in row["runner_progress"] for row in store.history) == int(busy)
     assert _frame(store.load(), second=90 + clock)["state"] == "running"
     assert store.record["consumers"][key]["checkpoint"]["operation_id"] == SID
-    assert all(name == "svc_bot_native_session" for name, _args in b.adapter.calls)
+    assert all(name == "native_session" for name, _args in b.adapter.calls)

@@ -41,7 +41,7 @@ def _lib_scripts() -> list[Path]:
 
 # claudlobby/_runtime_scripts/ only. Kept as its own set because tests/test_no_dead_session_command.py
 # imports it for a guard that is deliberately lib/-scoped (it is about the
-# slash commands start-bot.sh and pre-stop-handoff.sh inject as keystrokes).
+# slash commands start-bot.sh injects as keystrokes).
 # Widening the parse gate below must not silently widen that guard.
 LIB_SCRIPTS = _lib_scripts()
 

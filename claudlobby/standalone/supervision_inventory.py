@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -14,8 +15,10 @@ import stat
 import subprocess
 import sys
 import time
+from typing import Literal
 from xml.parsers.expat import ExpatError
 
+from .pane_process import SessionPane, observe_session, sole_pane
 from .resources import PackageResources, get_resources
 from .unit_owner import Ownership, owner_status, read_owner
 
@@ -61,6 +64,12 @@ def private_socket_path(tmpdir: str, label: str) -> Path:
     return Path(tmpdir) / f"tmux-{os.getuid()}" / label
 
 
+def tmux_binary() -> str | None:
+    """Resolve tmux before invoking it, including from a minimal launchd or SSH PATH."""
+    return (os.environ.get("TMUX_BIN") or shutil.which("tmux")
+            or shutil.which("tmux", path="/usr/bin:/usr/local/bin:/opt/homebrew/bin"))
+
+
 class Adapter:
     """One selected-native invocation owner, also usable by activation controls.
 
@@ -72,9 +81,9 @@ class Adapter:
 
     _FUNCTIONS = frozenset({
         "svc_activation_bot_fence",
-        "svc_activation_bot_ready", "svc_activation_handoff", "svc_bot_native_session",
-        "svc_bot_session_observe", "svc_bot_first_use",
-        "svc_bot_control_exact", "svc_stop_look", "svc_bot_fresh_handoff",
+        "svc_activation_bot_ready",
+        "svc_bot_bridge_ready",
+        "svc_bot_fresh_handoff",
     })
 
     def __init__(self, package: PackageResources | None = None, *, runner=None,
@@ -104,13 +113,14 @@ class Adapter:
         return self._runner(command, timeout=timeout, **kwargs)
 
     @staticmethod
-    def _run(command, *, timeout, env, capture_output, text):
+    def _run(command, *, timeout, env, capture_output, text, input=None):
         # A timed-out Bash must not leave its readiness poll/native child behind.
         # This never signals supervisor-owned services that the manager started.
-        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        with subprocess.Popen(command, stdin=subprocess.PIPE if input is not None else None,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               text=text, env=env, start_new_session=True) as process:
             try:
-                stdout, stderr = process.communicate(timeout=timeout)
+                stdout, stderr = process.communicate(input, timeout=timeout)
             except BaseException:
                 try:
                     os.killpg(process.pid, signal.SIGKILL)
@@ -132,11 +142,76 @@ class Adapter:
                 str(native), function, *(str(arg) for arg in args)]
         return self._invoke(argv, timeout)
 
+    def session_state(self, bot_dir: Path | str, label: str, tmpdir: str, installed=None,
+                      target=None) -> Literal["ready", "absent", "unknown"]:
+        """A missing socket alone never licenses a restart. A live bridge must belong to this pane."""
+        from .supervisor_socket import plain_session_config, private_server
+
+        bot_dir = Path(bot_dir)
+        if (not bot_dir.is_absolute() or not Path(tmpdir).is_absolute() or bool(installed) != bool(target)
+                or not re.fullmatch(r"[a-zA-Z0-9_.-]+", label)):
+            raise InventoryError("invalid private session binding")
+        config = (bot_dir / "bot.conf").read_bytes()
+        configured, directory = private_server(bot_dir, config=config)
+        if configured != label or directory and directory != tmpdir:
+            raise InventoryError("private session binding differs from bot configuration")
+        deadline = time.monotonic() + 30
+        try:
+            private_socket_path(tmpdir, label).lstat()
+        except FileNotFoundError:
+            try:
+                if installed:
+                    inactive = self.unit_state(installed, target).active == "inactive"
+                elif sys.platform.startswith("linux"):
+                    # An active/running start can still be creating the socket.
+                    state = self.service_status(label)
+                    inactive = state.active and state.substate == "exited"
+                else:
+                    inactive = False
+            except (InventoryError, OSError, subprocess.SubprocessError):
+                return "unknown"
+            return "absent" if inactive else "unknown"
+        pid = self.session_process(bot_dir, label, tmpdir)
+        if not pid:
+            return "unknown"
+        if plain_session_config(config, label, tmpdir):
+            return "ready"
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return "unknown"
+        return self._session_bridge(bot_dir, label, tmpdir, pid, remaining)
+
+    def _session_bridge(self, bot_dir, label, tmpdir, pid, timeout) -> Literal["ready", "unknown"]:
+        bridge = self.call("svc_bot_bridge_ready", bot_dir, label, tmpdir, str(pid), timeout=timeout)
+        if bridge.returncode not in (0, 1):
+            raise InventoryError("private session bridge check did not finish")
+        return "ready" if not bridge.returncode else "unknown"
+
     def plain_session(self, bot_dir: Path, label: str, tmpdir: str) -> str | None:
         """Observe an exact unbridged session. Missing sockets need the full observer."""
         process = self.session_process(bot_dir, label, tmpdir)
         # Stale sockets and failed or ambiguous reads need independent quiet proof.
         return None if process is None else "ready" if process else "unknown"
+
+    _tmux = staticmethod(tmux_binary)
+
+    def native_session(self, bot_dir: Path, label: str, tmpdir: str | Path, *,
+                       caller: int | None = None, process_start: bool = False) -> SessionPane | None:
+        read = self._reader("native session", timeout=30, utc=True)
+        return observe_session(read.run, self._tmux(), Path(bot_dir), label, str(tmpdir),
+                               caller=caller, process_start=process_start)
+
+    def session_screen(self, bot_dir: Path, label: str, tmpdir: str) -> str | None:
+        """Capture the exact private bot window in the launch's own tmux namespace."""
+        if not (bot_dir.is_absolute() and Path(tmpdir).is_absolute()
+                and re.fullmatch(r"[a-zA-Z0-9_.-]+", label) and re.fullmatch(r"[a-zA-Z0-9_-]+", bot_dir.name)):
+            return None
+        tmux = self._tmux()
+        if not tmux:
+            return None
+        result = self._invoke([tmux, "-L", label, "capture-pane", "-t", f"={bot_dir.name}:", "-p"],
+                              30, tmux_tmpdir=tmpdir)
+        return None if result.returncode else result.stdout
 
     def session_process(self, bot_dir: Path, label: str, tmpdir: str) -> int | None:
         """The process in the only pane of the bot's exact session: 0 when tmux names no one live pane, and
@@ -152,25 +227,16 @@ class Adapter:
             return None
         if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
             return None
-        tmux = os.environ.get("TMUX_BIN")
-        if not tmux and self._selected_gui_uid is not None:
-            # launchctl masks child lookup failures. Match lib-common.sh's
-            # fallback order before wrapping a minimal SSH environment.
-            tmux = shutil.which("tmux") or shutil.which(
-                "tmux", path="/usr/bin:/usr/local/bin:/opt/homebrew/bin")
-            if not tmux:
-                return None
-        # The colon makes the session selector exact across all its windows.
-        argv = [tmux or "tmux", "-L", label,
-                "list-panes", "-s", "-t", f"={bot_dir.name}:", "-F", "#{pane_dead}:#{pane_pid}"]
+        tmux = self._tmux()
+        if not tmux:
+            return None
         try:
-            result = self._invoke(argv, 30, tmux_tmpdir=tmpdir)
+            pane = sole_pane(partial(self._invoke, timeout=30), tmux, label, bot_dir.name, tmpdir)
         except FileNotFoundError:
             return None
-        found = re.fullmatch(r"0:([1-9][0-9]*)\n?", result.stdout)
-        return int(found[1]) if found and not result.returncode else 0
+        return pane[0] if pane else 0
 
-    def _invoke(self, argv, timeout, *, tmux_tmpdir=None, text=True, utc=False):
+    def _invoke(self, argv, timeout, *, tmux_tmpdir=None, text=True, utc=False, input=None):
         # Inherited shell functions must not replace uname or the manager.
         env = {key: value for key, value in os.environ.items()
                if key not in ("BASH_ENV", "ENV") and not key.startswith("BASH_FUNC_")}
@@ -187,7 +253,8 @@ class Adapter:
             from .supervisor_launchd import as_user
             argv = as_user(self._selected_gui_uid, argv)
         return self.runner(argv,
-                           capture_output=True, text=text, timeout=timeout, env=env)
+                           capture_output=True, text=text, timeout=timeout, env=env,
+                           **({"input": input} if input is not None else {}))
 
     def read(self, function, *args) -> str:
         result = self.call(function, *args)

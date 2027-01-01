@@ -67,7 +67,7 @@ class Native(RecordedQuiet):
         output = self.state if function in {"svc_activation_snapshot", "svc_inventory_state"} else ""
         if function == "svc_activation_quiet":
             output = "inactive\tcgroup-empty" if self.state.endswith(" inactive") else "unknown"
-        if function == "svc_bot_session_observe":
+        if function == "session_state":
             output = self.session
         return SimpleNamespace(returncode=0, stdout=output, stderr="")
 
@@ -240,7 +240,7 @@ class UnknownSessionNative(Native):
 
     def call(self, function, *args, timeout=30):
         result = super().call(function, *args, timeout=timeout)
-        if function == "svc_bot_session_observe":
+        if function == "session_state":
             result.stdout = "unknown"
         return result
 
@@ -257,7 +257,7 @@ def _gone_bot(tmp_path, monkeypatch, **progress):
 def test_a_marked_bot_is_stopped_without_reading_its_session_again(tmp_path, monkeypatch):
     row, store, native = _gone_bot(tmp_path, monkeypatch, session_gone=True)
     services.quiesce_consumer(store, row["target"], native)
-    assert not any(call[0] == "svc_bot_session_observe" for call in native.calls)
+    assert not any(call[0] == "session_state" for call in native.calls)
     pauses = [call for call in native.calls if call[0] == "svc_activation_pause"]
     assert len(pauses) == 1 and pauses[0][1][-4:] == ("bot-owned", *row["bot_binding"])
     assert store.record["consumers"][row["target"]]["stop"] == "done"
@@ -855,16 +855,14 @@ def test_adopted_clear_after_checkpoint_refuses_before_native_stop(tmp_path, mon
     store, native = Store(tmp_path, row), Native()
     store.record["consumers"][row["target"]]["checkpoint"] = proof
     native.state, native.session = row["saved_native"], "ready"
-    def call(function, *args, **kwargs):
-        return (observation if function == "svc_bot_native_session" else native).call(function, *args, **kwargs)
-    adapter = SimpleNamespace(package=observation.package, call=call, caller_status=native.caller_status,
-                              activation_snapshot=native.activation_snapshot)
+    native.package = observation.package
+    native.native_session = observation.native_session
     # The existing native ownership boundary is independent of session metadata.
     monkeypatch.setattr(services, "_darwin", lambda *_: None)
     provider_record(bot, account, observation, OTHER)
     original_receipt = (bot / "data" / native_session.NAME).read_bytes()
     with pytest.raises(native_session.NativeSessionError, match="session changed before stop"):
-        services.quiesce_consumer(store, row["target"], adapter)
+        services.quiesce_consumer(store, row["target"], native)
     progress = store.load()["consumers"][row["target"]]
     assert "stop" not in progress and "park" not in progress
     assert progress["checkpoint"] == proof
@@ -2125,7 +2123,7 @@ class UnitStates(Native):
     def call(self, function, *args, timeout=30):
         self.calls.append((function, args))
         output = ""
-        if function == "svc_bot_session_observe":
+        if function == "session_state":
             output = self.session
         elif function == "svc_activation_pause":
             self.states[args[1]] = "masked-runtime masked inactive"

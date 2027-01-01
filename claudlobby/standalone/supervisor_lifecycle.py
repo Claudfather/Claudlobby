@@ -1,13 +1,12 @@
 """Shared definition and private-server operations for both native managers."""
 
 from dataclasses import dataclass
-import os
 from pathlib import Path
 import re
 import shutil
 
 from .supervisor_socket import tmux_socket_for_bot
-from .supervision_inventory import private_socket_path
+from .supervision_inventory import private_socket_path, tmux_binary
 from .supervision_runtime import RuntimeEvidenceError, assert_private_endpoint_quiet
 from .supervisor import ActivationResult, Read, SupervisorRefused, UnitRef
 
@@ -51,8 +50,7 @@ class PrivateServer:
             raise SupervisorRefused("unknown bot socket") from exc
         if configured != self.label:
             raise SupervisorRefused("private server binding differs from bot configuration")
-        tmux = (os.environ.get("TMUX_BIN") or shutil.which("tmux")
-                or shutil.which("tmux", path="/usr/bin:/usr/local/bin:/opt/homebrew/bin") or "/usr/bin/tmux")
+        tmux = tmux_binary() or "/usr/bin/tmux"
         command = [tmux, "-L", self.label]
         result = read.run([*command, "list-sessions", "-F", "#{session_name}"], tmux_tmpdir=self.tmpdir)
         if result.returncode:

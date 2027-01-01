@@ -2,7 +2,7 @@
 
 The public message operation owns when to call this adapter.  This module does
 not inspect Plane, record a message, retry one, or discover an authoring fleet.
-The selected native package owns target pairing, debounce and the carriers.
+It shares the pane worker with ordinary delivery and never emits its own Plane event.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import errno
 import fcntl
+import hashlib
 import os
 import re
 import stat
@@ -22,7 +23,7 @@ from uuid import UUID
 
 from .config import AlertSender, manager_alert_target
 from .context import Context
-from .message_transport import TransportDestination, _StartedFailure, _run
+from .message_transport import TransportDestination, _StartedFailure, _run, _submit
 from .standalone.resources import PackageResources
 
 
@@ -40,7 +41,7 @@ _PATH = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
 @dataclass(frozen=True)
 class ChannelOutcome:
     status: ChannelStatus
-    debounce_available: bool | None  # None means the bounded child never proved availability.
+    debounce_available: bool | None  # None when the attempt could not establish availability.
     reason: str | None = None
 
 
@@ -54,103 +55,6 @@ class RecordingAlertOutcome:
 class RecordingAlertClear:
     manager: bool
     telegram: bool
-
-
-# The only stdout is a deliberately small protocol line, so what the two
-# senders below print is thrown away.
-# A failed persistence probe never blocks the alert: the selected carrier is
-# attempted once without a debounce marker, and the result reports that no
-# durable suppression window was available. Python holds the episode lock.
-_NOTIFY = r'''
-set -u
-umask 077
-. "$1" >/dev/null 2>&1 || exit 4
-state="$2"; fleet="$3"; channel="$4"; bots="$5"; socket="$6"; session="$7"
-renotify="$8"; tg_post="$9"
-episode="${10:-recording_degraded}"
-message=''; IFS= read -r -d '' message || :
-_send_manager() { bot_tmux_send "$socket" "=$session:" "$1" >/dev/null 2>&1; }
-_send_telegram() {
-    TELEGRAM_GROUP_CHAT_ID="$_alert_chat_id" TELEGRAM_STATE_DIR="$_alert_state_dir" \
-        TELEGRAM_BOT_TOKEN="$_alert_token" "$tg_post" "$1" >/dev/null 2>&1
-}
-recipient=''; sender=''
-if [ "$channel" = manager ]; then
-    instance=$(bot_tmux "$socket" display-message -p -t "=$session:" \
-        '#{session_created}-#{pane_pid}' 2>/dev/null) || instance=''
-    if [[ "$instance" =~ ^[0-9]+-[0-9]+$ ]]; then
-        recipient="${socket}:${session}:${instance}"
-        sender=_send_manager
-    else
-        printf 'recording-alert-v1\tfailed\t?\n'
-        exit 0
-    fi
-else
-    # Only explicit complete pairs reach the resolver.  Its fallback scans
-    # mutable bot.conf/fleet.yaml, which is not an active Context input.  A
-    # fleet that declares no pair is handed its manager's own, which Python
-    # takes from the active Context (#2654).
-    if { [ -n "${FLEET_PULSE_ESCALATION_CHAT_ID:-}" ] &&
-         [ -n "${FLEET_PULSE_ESCALATION_STATE_DIR:-}" ]; } ||
-       { [ -z "${FLEET_PULSE_ESCALATION_CHAT_ID:-}" ] &&
-         [ -n "${TELEGRAM_GROUP_CHAT_ID:-}" ] &&
-         [ -n "${TELEGRAM_STATE_DIR:-}" ]; }; then
-        resolve_alert_target "$bots" fleet >/dev/null 2>&1
-        if [ -n "$_alert_chat_id" ] && [ -n "$_alert_state_dir" ]; then
-            recipient=$(sha256_prefixed "${_alert_chat_id}|${_alert_state_dir}" 2>/dev/null) || recipient=''
-            if [ -n "$recipient" ]; then sender=_send_telegram; fi
-        fi
-    fi
-fi
-if [ -z "$sender" ]; then
-    printf 'recording-alert-v1\tunconfigured\t?\n'
-    exit 0
-fi
-send_rc=1
-_notify() {
-    if "$sender" "$1"; then send_rc=0; return 0; fi
-    send_rc=1; return 1
-}
-available=0
-if [ "${ALERT_DEBOUNCE_DISABLED:-0}" != 1 ] && mkdir -p "$state" 2>/dev/null &&
-   probe=$(mktemp "$state/.probe.XXXXXXXX" 2>/dev/null); then
-    rm -f "$probe"; available=1
-    # Only this episode ends (_CLEAR), so only its repeats say how often and since when.
-    if [ "$episode" = recording_degraded ]; then set -- ""; else set --; fi
-    debounce_notify "$state" "$fleet" "${episode}_${channel}" _notify \
-        "$message" "$recipient" "$renotify" "$@" >/dev/null 2>&1 || :
-    marker="$state/${fleet}.${episode}_${channel}"
-    if [ "${_DEBOUNCE_FIRED:-0}" = 1 ] && [ "$send_rc" -eq 0 ] && [ ! -f "$marker" ]; then
-        available=0
-    fi
-    if [ "${_DEBOUNCE_FIRED:-0}" = 0 ]; then
-        verdict=suppressed
-    elif [ "$send_rc" -eq 0 ]; then
-        if [ "$channel" = manager ]; then verdict=submitted; else verdict=carrier_accepted; fi
-    else
-        verdict=failed
-    fi
-else
-    # Lock/state unavailable: no unsynchronized marker read or write.
-    if _notify "$message"; then
-        if [ "$channel" = manager ]; then verdict=submitted; else verdict=carrier_accepted; fi
-    else
-        verdict=failed
-    fi
-fi
-printf 'recording-alert-v1\t%s\t%s\n' "$verdict" "$available"
-'''
-
-_CLEAR = r'''
-set -u
-. "$1" >/dev/null 2>&1 || exit 4
-state="$2"; fleet="$3"; channel="$4"
-if debounce_clear "$state" "$fleet" "recording_degraded_${channel}" >/dev/null 2>&1; then
-    printf 'recording-alert-clear-v1\t0\n'
-else
-    printf 'recording-alert-clear-v1\t1\n'
-fi
-'''
 
 
 def _validate(context: Context, package: PackageResources, manager: TransportDestination) -> None:
@@ -179,7 +83,7 @@ def _environment(context: Context, manager: TransportDestination,
     env = {"PATH": _PATH, "LC_ALL": "C", "CLAUDLOBBY_ROOT": str(manager.root),
            "FLEET_NAME": manager.fleet, "TMUX_TMPDIR": str(manager.tmux_tmpdir),
            "TMPDIR": str(manager.tmux_tmpdir), "HOME": str(manager.root / "state/recording-alert-home"),
-           "PLANE_EMIT_DISABLED": "1", "PLANE_MSG_ID": "", "PANE_SEND_VERIFY_TICKS": "0"}
+           "PLANE_EMIT_DISABLED": "1", "PLANE_MSG_ID": ""}
     env.update(trusted_tiers)
     pulse = context.fleet.fleet_pulse.env() if context.fleet.fleet_pulse is not None else {}
     env.update({key: pulse[key] for key in _FLEET_PULSE_KEYS if key in pulse})
@@ -240,23 +144,114 @@ def _acquire_episode_lock(state, fleet: str, channel: str, deadline: float,
         return None, "unavailable"
 
 
-def _run_channel(command: list[str], *, env: dict[str, str], timeout: float,
-                 payload: bytes, runner) -> ChannelOutcome:
-    try:
-        result = (runner or _run)(command, input=payload, env=env, timeout=timeout)
-    except _StartedFailure:
-        return ChannelOutcome("failed", None, "outcome_unverified")
-    except (OSError, subprocess.SubprocessError):
-        return ChannelOutcome("failed", None)
-    if result.returncode != 0:
-        return ChannelOutcome("failed", None)
-    match = re.fullmatch(rb"recording-alert-v1\t"
-                         rb"(submitted|carrier_accepted|suppressed|failed|unconfigured)\t([01?])\n?",
-                         result.stdout)
-    if match is None:
-        return ChannelOutcome("failed", None)
-    available = {b"1": True, b"0": False, b"?": None}[match.group(2)]
-    return ChannelOutcome(match.group(1).decode(), available)
+def _repeat_words(seconds: int, notice: int) -> str:
+    """The same repeat wording that brief recognizes from the fleet sweep."""
+    if notice < 2 or seconds < 60:
+        return ""
+    minutes = seconds // 60
+    hours, minutes = divmod(minutes, 60)
+    days, hours = divmod(hours, 24)
+    elapsed = " ".join(f"{n} {unit}" for n, unit in
+                       [(days, "d"), (hours, "h"), (0 if days else minutes, "min")] if n)
+    suffix = "th" if 11 <= notice % 100 <= 13 else {1: "st", 2: "nd", 3: "rd"}.get(notice % 10, "th")
+    return f"Still true after {elapsed}, {notice}{suffix} notice."
+
+
+def _mark(path, text):
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "w") as stream:
+        stream.write(text)
+
+
+def _episode(marker, recipient, renotify, window, *, count):
+    """Read the existing recipient|rearm and since|count records under the episode lock."""
+    now = int(time.time())
+    exists = marker.is_file()
+    rearm = 0
+    if exists:
+        seen, _, last = marker.read_text().rstrip("\n").partition("|")
+        if re.fullmatch("[0-9]+", last):
+            rearm = int(last)
+        if recipient != seen:
+            if window and now - rearm <= window:
+                return None
+            rearm = now
+        elif not renotify or now - int(marker.stat().st_mtime) <= renotify:
+            return None
+    if not count:
+        return rearm, None
+    history = marker.with_name(marker.name + ".since")
+    if history.exists():
+        match = re.fullmatch(r"([0-9]{1,10})\|([0-9]{1,9})\n?", history.read_text())
+        if not match:
+            return rearm, None
+        since, sent = map(int, match.groups())
+        if exists or not sent:
+            return rearm, (since, sent)
+    elif exists:
+        return rearm, None  # Older marker without a known start.
+    _mark(history, f"{now}|0\n")
+    return rearm, (now, 0)
+
+
+def _run_channel(package, manager, channel, message, env, marker, episode, renotify, rearm, deadline, runner):
+    """One bounded attempt. Only success buys silence for this recipient."""
+    def run(command):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(command, 0)
+        return (runner or _run)(command, input=b"", env=env, timeout=remaining)
+
+    if channel == "manager":
+        env = {key: value for key, value in env.items() if key not in _ALERT_KEYS}
+        frame = run(["tmux", "-L", manager.socket, "display-message", "-p", "-t",
+                     f"={manager.session}:", "#{session_created}-#{pane_pid}"])
+        if frame.returncode or not re.fullmatch(rb"[0-9]+-[0-9]+\n?", frame.stdout):
+            return ChannelOutcome("failed", None)
+        recipient = f"{manager.socket}:{manager.session}:{frame.stdout.decode().strip()}"
+    else:
+        # Never fall back to another bot or borrow the normal token for escalation.
+        if env.get("FLEET_PULSE_ESCALATION_CHAT_ID"):
+            env["TELEGRAM_GROUP_CHAT_ID"] = env["FLEET_PULSE_ESCALATION_CHAT_ID"]
+            env["TELEGRAM_STATE_DIR"] = env.get("FLEET_PULSE_ESCALATION_STATE_DIR", "")
+            env.pop("TELEGRAM_BOT_TOKEN", None)
+        chat, directory = env.get("TELEGRAM_GROUP_CHAT_ID"), env.get("TELEGRAM_STATE_DIR")
+        if not chat or not directory:
+            return ChannelOutcome("unconfigured", None)
+        recipient = "sha256:" + hashlib.sha256(f"{chat}|{directory}".encode()).hexdigest()
+
+    saved = None
+    if marker is not None:
+        try:
+            decision = _episode(marker, recipient, renotify, rearm, count=episode == "recording_degraded")
+        except (OSError, ValueError):
+            marker = None
+        else:
+            if decision is None:
+                return ChannelOutcome("suppressed", True)
+            rearm, saved = decision
+            if saved:
+                since, sent = saved
+                if words := _repeat_words(int(time.time()) - since, sent + 1):
+                    message += (" " if message.endswith(".") else ". ") + words
+
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return ChannelOutcome("failed", None, "deadline")
+    if channel == "manager":
+        result = _submit(manager, message.encode(), env, timeout=remaining, runner=runner)
+        status = "submitted" if result.status == "submitted" else "failed"
+    else:
+        result = run([str(package.native / "tg-post.sh"), message])
+        status = "carrier_accepted" if result.returncode == 0 else "failed"
+
+    if marker is not None and status != "failed":
+        try:
+            _mark(marker, f"{recipient}|{rearm}")
+            if saved:
+                _mark(marker.with_name(marker.name + ".since"), f"{since}|{sent + 1}\n")
+        except OSError:
+            marker = None
+    return ChannelOutcome(status, marker is not None)
 
 
 def notify_recording_degraded(
@@ -319,14 +314,7 @@ def _send_channels(context: Context, package: PackageResources,
                   f"status={outcome.status} debounce_available="
                   f"{int(outcome.debounce_available) if outcome.debounce_available is not None else 'unknown'}"
                   f" reason={outcome.reason or 'none'}", file=sys.stderr)
-    if not (package.native / "lib-common.sh").is_file():
-        failed = ChannelOutcome("failed", None)
-        disclose("manager", failed)
-        disclose("telegram", failed)
-        return RecordingAlertOutcome(failed, failed)
     state = manager.root / "state/recording-alerts"
-    base = ["/bin/bash", "--noprofile", "--norc", "-c", _NOTIFY, "recording-alert",
-            str(package.native / "lib-common.sh"), str(state), context.fleet.name]
     outcomes = []
     for channel in ("manager", "telegram"):
         if channel not in channels:
@@ -340,23 +328,19 @@ def _send_channels(context: Context, package: PackageResources,
             disclose(channel, outcome)
             outcomes.append(outcome)
             continue
-        command = [*base, channel, str(context.paths.runtime_bots), manager.socket,
-                   manager.session, raw_renotify, str(package.native / "tg-post.sh"), episode]
-        channel_env = dict(env)
-        if lock_state == "unavailable":
-            channel_env["ALERT_DEBOUNCE_DISABLED"] = "1"
+        marker = None if fd is None else state / f"{context.fleet.name}.{episode}_{channel}"
         try:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                outcome = ChannelOutcome("failed", None, "deadline")
-            else:
-                outcome = _run_channel(command, env=channel_env, timeout=remaining,
-                                       payload=message.encode() + b"\0", runner=runner)
-                if lock_state == "unavailable":
-                    outcome = ChannelOutcome(outcome.status, False, "state_unavailable")
+            outcome = _run_channel(package, manager, channel, message, dict(env), marker, episode,
+                                   int(raw_renotify), int(raw_rearm), deadline, runner)
+        except _StartedFailure:
+            outcome = ChannelOutcome("failed", None, "outcome_unverified")
+        except (OSError, subprocess.SubprocessError):
+            outcome = ChannelOutcome("failed", None)
         finally:
             if fd is not None:
                 os.close(fd)
+        if lock_state == "unavailable":
+            outcome = ChannelOutcome(outcome.status, False, "state_unavailable")
         disclose(channel, outcome)
         outcomes.append(outcome)
     return RecordingAlertOutcome(*outcomes)
@@ -375,8 +359,6 @@ def send_fleet_notification(context: Context, package: PackageResources,
                             channels: tuple[str, ...] = ("manager", "telegram")) -> RecordingAlertOutcome:
     """Public fleet signal through the same recording-independent carriers; ``channels``
     narrows it to the manager's pane for a notice the owner need not hear."""
-    import hashlib
-
     _validate(context, package, manager)
     if not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", event):
         raise ValueError("literal event required")
@@ -409,13 +391,11 @@ def clear_recording_degraded(context: Context, package: PackageResources,
               f"time={at.astimezone(timezone.utc).isoformat(timespec='seconds')} "
               f"component={component} request={request_id} channel={channel} "
               f"reason={reason}", file=sys.stderr)
-    native = package.native / "lib-common.sh"
-    if not native.is_file() or isinstance(timeout, bool) or not 0 < timeout <= 30:
-        disclose("manager", "native_unavailable")
-        disclose("telegram", "native_unavailable")
+    if isinstance(timeout, bool) or not 0 < timeout <= 30:
+        disclose("manager", "deadline")
+        disclose("telegram", "deadline")
         return RecordingAlertClear(False, False)
     state = manager.root / "state/recording-alerts"
-    env, _sender = _environment(context, manager, {})
     cleared = []
     for channel in ("manager", "telegram"):
         deadline = time.monotonic() + timeout
@@ -425,20 +405,13 @@ def clear_recording_degraded(context: Context, package: PackageResources,
             cleared.append(False)
             continue
         try:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                success = False
-            else:
-                command = ["/bin/bash", "--noprofile", "--norc", "-c", _CLEAR,
-                           "recording-alert-clear", str(native), str(state),
-                           context.fleet.name, channel]
-                try:
-                    result = (runner or _run)(command, input=b"", env=env, timeout=remaining)
-                except (OSError, subprocess.SubprocessError, _StartedFailure):
-                    success = False
-                else:
-                    success = (result.returncode == 0 and
-                               re.fullmatch(rb"recording-alert-clear-v1\t0\n?", result.stdout) is not None)
+            success = time.monotonic() < deadline
+            if success:
+                marker = state / f"{context.fleet.name}.recording_degraded_{channel}"
+                marker.unlink(missing_ok=True)
+                marker.with_name(marker.name + ".since").unlink(missing_ok=True)
+        except OSError:
+            success = False
         finally:
             os.close(fd)
         if not success:

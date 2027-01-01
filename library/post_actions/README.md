@@ -4,14 +4,14 @@ Composable lifecycle hooks — actions to take when the bot's session ends, rest
 
 ## What belongs here
 
-- **Pre-stop handoff** — "before this session ends, write a handoff note for the next session" (see `claudlobby/_runtime_scripts/pre-stop-handoff.sh`)
+- **Pre-stop handoff** — "before this session ends, write a handoff note for the next session" (see `claudlobby bot handoff BOT`)
 - **Post-restart announce** — "when you come back from a restart, briefly summarize what state you're in"
 - **Session retrospective** — "every N hours, log a one-line activity summary to state/fleet-state.json"
 - **Daily wrap-up** — "at end-of-day, post a Telegram summary of the day's work"
 
 ## What does NOT belong here
 
-- **Imperative scripts** — those go in `claudlobby/_runtime_scripts/` (e.g., `claudlobby/_runtime_scripts/pre-stop-handoff.sh`); a post_action references them in prose
+- **Imperative scripts** — those go in `claudlobby/_runtime_scripts/`; a post_action references them in prose
 - **Rules** — guardrails
 - **Capability** — expertise
 
@@ -43,11 +43,8 @@ Keep it to one line. This is a presence signal, not a status report — if there
 news, send that as a separate message.
 ```
 
-Note that `claudlobby/_runtime_scripts/pre-stop-handoff.sh` — the script a `pre-stop-handoff.md` post_action would
-naturally wrap — already exists and runs today when a manager requests `claudlobby bot handoff BOT`;
-no bot unit runs it at `ExecStop`, and a plain restart reads no handoff. A `post_actions/pre-stop-handoff.md`
-file would add bot-facing prose on top of that existing mechanism; it just hasn't been
-written yet.
+A manager can already request an explicit save with `claudlobby bot handoff BOT`.
+A routine restart resumes the same session. No bot unit requests a save at stop.
 
 ## Naming
 

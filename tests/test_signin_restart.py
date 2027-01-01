@@ -153,7 +153,7 @@ def test_the_bots_own_settings_file_counts_too(rig):
     assert rig.kicks() == ["watchdog"]
 
 
-@pytest.mark.parametrize("case", ["no new sign-in", "not signed out", "a turn open", "working", "a shell in the background",
+@pytest.mark.parametrize("case", ["no new sign-in", "not signed out", "a turn open", "working", "configured busy", "a shell in the background",
                                   "text in the box", "a draft that starts with an empty line", "a menu", "a tool call just now", "a tool call since"])
 def test_a_bot_is_left_alone(rig, case):
     if case == "no new sign-in":
@@ -164,6 +164,9 @@ def test_a_bot_is_left_alone(rig, case):
         (rig.data / ".turn-open").touch()
     elif case == "working":
         rig.show("running-turn")
+    elif case == "configured busy":
+        rig.conf["KEEPALIVE_BUSY_PATTERNS"] = "'^Building [[:digit:]]+$'"
+        rig.show("idle-before-turn", text="Building 42\n" + FRAME)
     elif case == "a shell in the background":
         assert FOOTER in FRAME
         rig.show("idle-before-turn", text=FRAME.replace(FOOTER, "bypass permissions on · 1 shell · ↓ to manage"))
@@ -288,28 +291,24 @@ def test_the_file_a_link_leads_to_counts(rig, tmp_path):
     assert rig.kicks() == ["watchdog"]
 
 
-# supervisor.sh's idle answer, which bot restart and updates wait for.
+# The same native observation bot restart and managed updates wait for.
 def _idle(tmp_path, frame, marks):
-    lib = tmp_path / "lib"
-    lib.mkdir()
-    (lib / "lib-common.sh").write_text(f'''. "{LIB}/lib-common.sh"
-tmux_socket_for_bot() {{ printf s; }}
-bot_conf_get_path() {{ printf /t; }}
-tmux_session_name() {{ printf b; }}
-pane_capture() {{ cat "$FRAME"; }}
-bot_tmux() {{ case "$2" in list-panes) echo 42 ;; *) echo 1700000000 ;; esac; }}
-''')
+    from claudlobby.native_session import observe
+    from claudlobby.standalone.supervision_inventory import Adapter
+
+    def run(argv, **kwargs):
+        assert argv[1:3] == ["-L", "s"]
+        assert argv[argv.index("-t") + 1] == ("=bot:" if argv[3] == "list-panes" else "%7")
+        assert kwargs["env"]["TMUX_TMPDIR"] == "/t"
+        return subprocess.CompletedProcess(argv, 0, {"list-panes": "0:42:1700000000:%7\n", "capture-pane": frame}[argv[3]])
+
     bot = tmp_path / "bot"
     (bot / "data").mkdir(parents=True)
+    (bot / "bot.conf").write_text("BOT_SERVICE=s\nTMUX_TMPDIR=/t\n")
     for mark in marks.split():
         (bot / "data" / mark).touch()
-    (tmp_path / "frame").write_text(frame, encoding="utf-8")
-    result = subprocess.run(
-        ["bash", "-c", f'. "{LIB}/supervisor.sh"; _SUPERVISOR_LIB_DIR="{lib}"; svc_bot_native_session "{bot}" s /t'],
-        capture_output=True, text=True, timeout=60,
-        env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "LANG": "en_US.UTF-8", "FRAME": str(tmp_path / "frame")})
-    assert result.returncode == 0, result.stderr
-    return result.stdout.strip().split("\t")[2]
+    result = observe(Adapter(runner=run), bot, "s", "/t")
+    return "idle" if result["idle"] else "unready"
 
 
 ENDED = ".signed-out .turn-ended"

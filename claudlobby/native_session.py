@@ -211,21 +211,12 @@ def _is_still(value, saved):
 
 
 def observe(adapter, bot_dir, label, tmpdir, *, caller=None, process_start=False):
-    args = ((str(caller) if caller is not None else "", "start") if process_start
-            else (str(caller),) if caller is not None else ())
-    result = adapter.call("svc_bot_native_session", bot_dir, label, tmpdir, *args)
-    try:
-        fields = result.stdout.strip().split("\t")
-        if len(fields) != (4 if process_start else 3):
-            raise ValueError()
-        pid, generation, idle = fields[:3]
-        if result.returncode or not pid.isdigit() or int(pid) <= 1 or not generation.isdigit() or idle not in {"idle", "unready"}:
-            raise ValueError()
-    except (ValueError, AttributeError) as exc:
-        raise NativeSessionError("native process/session observation is unavailable") from exc
-    value = {"process": generation + ":" + pid, "idle": idle == "idle"}
+    pane = adapter.native_session(bot_dir, label, tmpdir, caller=caller, process_start=process_start)
+    if pane is None or (process_start and not pane.start):
+        raise NativeSessionError("native process/session observation is unavailable")
+    value = {"process": f"{pane.created}:{pane.pid}", "idle": pane.idle}
     if process_start:
-        value["process_start"] = fields[3]
+        value["process_start"] = pane.start
     return value
 
 

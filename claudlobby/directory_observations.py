@@ -50,7 +50,7 @@ def _adapter(package, deadline, gui=None):
         remaining = deadline - monotonic()
         if remaining <= 0:
             raise TimeoutError("directory observation expired")
-        if "svc_bot_session_observe" in command:
+        if "svc_bot_bridge_ready" in command:
             # A timeout kills the native process group before its EXIT trap runs.
             with TemporaryDirectory(prefix="session-") as scratch:
                 kwargs["env"] = {**kwargs["env"], "TMPDIR": scratch}

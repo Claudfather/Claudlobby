@@ -112,6 +112,10 @@ class Native(RecordedQuiet):
         self.states = {}
         self.calls = []
 
+    def native_session(self, bot_dir, label, tmpdir, **kwargs):
+        # This installation has a unit table and no tmux process to checkpoint.
+        return None
+
     def properties(self, *names, timeout=30):
         from claudlobby.standalone.supervisor import PropertyRead
         if len(names) == 1 and names[0].startswith("com.claudlobby.update.restart."):
@@ -182,7 +186,7 @@ class Native(RecordedQuiet):
             output = "30\tfixture-fence"
         elif function == "svc_activation_bot_ready":
             output = "session-ready"
-        elif function == "svc_bot_session_observe":
+        elif function == "session_state":
             # The socket-only probe sees no tmux server in this stand-in.
             if len(args) == 3:
                 output = "absent"

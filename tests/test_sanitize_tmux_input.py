@@ -9,11 +9,14 @@ word boundaries ("do x\nthen" must not become "do xthen").
 
 from __future__ import annotations
 
+from claudlobby.standalone.pane_send import sanitize
 from tests.conftest import call_lib_fn
 
 
 def _sanitized(value: str) -> str:
-    return call_lib_fn("sanitize_tmux_input", value)
+    safe = sanitize(value)
+    assert safe == call_lib_fn("sanitize_tmux_input", value)
+    return safe
 
 
 def test_csi_sequences_stripped_whole_no_residue():

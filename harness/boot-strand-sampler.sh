@@ -1081,7 +1081,7 @@ YAML
     # start-bot's payload construction; if that prefix changes, stranded boots
     # reclassify as other:no_evidence (loudly counted, never silently clean) —
     # a pane_send_probe SSOT beside pane_send_verified is a named follow-up.
-    # The FULL sent payload, not a prefix (#1082). pane_shows_payload reverses the
+    # The FULL sent payload, not a prefix (#1082). The pane reader reverses the
     # containment — it asks whether the rendering is part of what we sent — so a
     # truncated probe would silently reintroduce the interior-window half of the
     # bug here even after lib-common was fixed.

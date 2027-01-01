@@ -448,7 +448,7 @@ def freeze_service_intent(current_snapshot, adapter, install_directory, *, candi
                     observed = observe(adapter, Path(binding[0]), binding[1], binding[2])
                     row["disposition"] = "running"
                 else:
-                    observed = _native(adapter, row, "svc_bot_session_observe", *binding, _file(row), row["target"])
+                    observed = _session_state(adapter, row, _file(row))
                     row["disposition"] = {"ready": "running", "absent": "stopped", "dead": "stopped"}.get(observed, "unknown")
                 if manager == "Darwin" and not row["scheduled"]:
                     row["defer_native_load"] = (observed != "ready"
@@ -518,6 +518,15 @@ def freeze_service_intent(current_snapshot, adapter, install_directory, *, candi
 
 def _file(row):
     return row["installed"][0]["path"]
+
+
+def _session_state(adapter, row, installed=None):
+    try:
+        if installed is None:
+            return adapter.session_state(*row["bot_binding"])
+        return adapter.session_state(*row["bot_binding"], installed, row["target"])
+    except (InventoryError, OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeEvidenceError("session_state", row["target"], "private session unverified") from exc
 
 
 def _native(adapter, row, function, *args, timeout=30):
@@ -685,7 +694,7 @@ def _wait_bot_readiness(progress, row, adapter, root, installed):
         raise WaitsAtFirstUse(seen)
     if readiness not in {"bridge-ready", "session-ready"}:
         raise UpdateError("bot readiness outcome is unknown; original start remains pending")
-    return _native(adapter, row, "svc_bot_session_observe", *row["bot_binding"], installed, row["target"]) == "ready"
+    return _session_state(adapter, row, installed) == "ready"
 
 
 def _row(store, key):
@@ -921,7 +930,7 @@ def _bot_runs(adapter, row, installed, key):
     if (state.load, state.active) != ("loaded", "active") and not (
             row["manager"] == "Darwin" and state == ("unchanged", "loaded", "inactive")):
         return False, str(state)
-    session = _native(adapter, row, "svc_bot_session_observe", *row["bot_binding"], installed, key)
+    session = _session_state(adapter, row, installed)
     return session == "ready", f"{state}, session {session}"
 
 
@@ -1048,7 +1057,7 @@ def session_gone(row, key, adapter):
     also checks the bot's binding, must not read it ready. A socket that still accepts, or a read that fails, is no
     proof."""
     binding = row["bot_binding"]
-    if _native(adapter, row, "svc_bot_session_observe", *binding) == "ready":
+    if _session_state(adapter, row) == "ready":
         return False
     try:
         assert_private_endpoint_quiet(Path(binding[2]) / f"tmux-{os.getuid()}" / binding[1], target=key)
@@ -1221,7 +1230,7 @@ def quiesce_consumer(store, key, adapter):
         if not native_state_matches(row, observed, stopping=True):
             raise _drifted("native state", key, row["saved_native"], observed, _drift_remedy(row, key, observed))
         if row["bot_binding"] and not row.get("legacy_parked") and not progress.get("session_gone"):
-            session = _native(adapter, row, "svc_bot_session_observe", *row["bot_binding"], _file(row), key)
+            session = _session_state(adapter, row, _file(row))
             if session not in {"ready", "absent", "dead"}:
                 raise UpdateError("bot session disposition is unknown before stop")
             disposition = "running" if session == "ready" else "stopped"
