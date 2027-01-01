@@ -298,7 +298,7 @@ def _send_channels(context: Context, package: PackageResources,
                    at: datetime, component: str, request_id: str,
                    pane_s: float, chat_s: float, runner=None,
                    label: str = "fleet-notify", incident: str | None = None,
-                   channels: tuple[str, ...] = ("manager", "telegram")) -> RecordingAlertOutcome:
+                   channels: tuple[str, ...] = ("manager", "telegram"), until: float | None = None) -> RecordingAlertOutcome:
     """One exact, independent manager/Telegram carrier path for fleet alerts."""
     env, sender = _environment(context, manager, trusted_tiers)
     if sender is not None and sender.manager_why:
@@ -325,7 +325,11 @@ def _send_channels(context: Context, package: PackageResources,
         if channel not in channels:
             outcomes.append(ChannelOutcome("unconfigured", None, "not_requested"))
             continue
-        deadline = time.monotonic() + (pane_s if channel == "manager" else chat_s)
+        now = time.monotonic()
+        deadline = now + (pane_s if channel == "manager" else chat_s)
+        if until is not None:
+            # Reserve half of this bot's remaining time for its other channel.
+            deadline = min(deadline, (now + until) / 2 if channel == "manager" else until)
         fd, lock_state = _acquire_episode_lock(state, context.fleet.name, channel, deadline,
                                                 episode)
         if lock_state == "contended":
@@ -357,7 +361,8 @@ _PANE_S = 30
 _CHAT_S = 8
 
 
-def page_start_failure(context: Context, bot: str, incident: str, message: str) -> RecordingAlertOutcome:
+def page_start_failure(context: Context, bot: str, incident: str, message: str, *,
+                       until: float) -> RecordingAlertOutcome:
     """Page each configured channel once for this bot's current failure."""
     from .env_tiers import read_tiers
     from .message_context import _transport
@@ -371,7 +376,7 @@ def page_start_failure(context: Context, bot: str, incident: str, message: str) 
     return _send_channels(context, context.paths.package, manager, message=message,
                           trusted_tiers=trusted, episode=f"start_env_{bot}", incident=incident,
                           at=datetime.now(timezone.utc), component="start_env_skipped", request_id=incident,
-                          pane_s=_PANE_S, chat_s=_CHAT_S)
+                          pane_s=_PANE_S, chat_s=_CHAT_S, until=until)
 
 
 def send_fleet_notification(context: Context, package: PackageResources,

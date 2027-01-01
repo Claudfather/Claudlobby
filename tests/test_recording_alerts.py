@@ -269,7 +269,7 @@ def test_startup_skips_bad_rows_and_only_rearms_the_page_after_recovery(private_
     def start_and_pulse(failed):
         source.write_text(("BAD=$(secret-token)\n" if failed else "") + "OK=present\n")
         assert startup_environment(root / "home", root, None, bot) == {"OK": "present"}
-        _start_alerts(context, ["manager"])
+        _start_alerts(context, ["manager"], time.monotonic() + 30)
 
     start_and_pulse(True)
     assert "channel=telegram status=failed" in capsys.readouterr().err
@@ -284,3 +284,22 @@ def test_startup_skips_bad_rows_and_only_rearms_the_page_after_recovery(private_
     for page in (pane, chat):
         assert page.read_text().count("bot line 1") == 2
         assert "secret-token" not in page.read_text()
+
+    # A manager timeout on each bot must still leave both chat attempts
+    # inside the same 30-second scheduled pulse.
+    start_and_pulse(False)
+    other = context.paths.bot_runtime("worker")
+    other.mkdir(parents=True, exist_ok=True)
+    for directory in (bot, other):
+        (directory / ".env").write_text("BAD=$(secret-token)\n")
+        startup_environment(root / "home", root, None, directory)
+    waits = []
+
+    def stalled(*args, timeout, **kwargs):
+        waits.append(timeout)
+        raise TimeoutError
+
+    monkeypatch.setattr(alerts, "_submit", stalled)
+    _start_alerts(context, ["manager", "worker"], time.monotonic() + 30)
+    assert len(waits) == 2 and 0 < waits[0] <= 7.5 and 0 < waits[1] <= 15
+    assert chat.read_text().count("bot line 1") == 4

@@ -127,6 +127,10 @@ the running session to see which settings actually reached the bot.
 
 ## Keys that are files
 
+In a `.env` file, give the literal absolute path, for example `APP_KEY_PATH='/keys/app.pem'`.
+Startup skips unquoted `~/`, `$HOME/` and `${HOME}/` shortcuts. Key checks report an unknown
+result for those paths without opening the expanded file or testing a key from an earlier level.
+
 Some services give a file instead of a value, such as a GitHub App's private key. `connector keys set
 NAME --file PATH` saves a copy of it under the data root, 0600 in 0700 folders:
 

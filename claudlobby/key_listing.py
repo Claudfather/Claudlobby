@@ -266,7 +266,8 @@ def _source(context, plan, bot: str, name: str, values, target=None) -> Source:
     value, unclear = _bot_value(plan.session, values, name), None
     if isinstance(value, Answer):
         unclear = None if value.result == "missing" else value.detail
-        value = found.value if unclear and found is not None else ""
+        # The diagnostic spelling of a skipped path cannot establish which key a bot will get.
+        value = found.value if unclear and found is not None and not name.endswith("_PATH") else ""
     if first is None:
         return Source("", value=value, unclear=unclear)
     return Source(first.level, first.file, first.owner, value, unclear, empty)

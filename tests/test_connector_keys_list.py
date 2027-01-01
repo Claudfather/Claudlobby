@@ -369,10 +369,14 @@ def test_why_a_value_is_not_certain_is_said_whatever_the_bots_run_with(crew, lis
             in listed(as_json=False)[KEY].splitlines())
 
 
-def test_a_path_that_begins_at_home_is_the_one_a_bot_runs_with(crew, listed):  # noqa: F811
+def test_a_path_that_begins_at_home_needs_a_literal_absolute_path(crew, listed):  # noqa: F811
     crew.needs["writer"] = [decl("ACME_KEY_PATH", "mcp/acme")]
     crew.level.write_text("ACME_KEY_PATH=$HOME/acme.pem\n")
     crew.started("writer", ACME_KEY_PATH=str(crew.home / "acme.pem"))
+    row = listed("--bot", "writer")["keys"][0]
+    assert row["set"] is None and "literal absolute path" in row["problem"]
+    assert row["bots"][0]["runs_with"] == "not_known" and row["bots"][0]["restart"] is None
+    crew.level.write_text(f"ACME_KEY_PATH='{crew.home}'/acme.pem\n")
     assert listed("--bot", "writer")["keys"][0]["bots"][0]["runs_with"] == "current"
     assert "  Value      the path of a file\n" in listed("--bot", "writer", as_json=False)["ACME_KEY_PATH"]
     crew.level.write_text("true; ACME_KEY_PATH=/made/up.pem\n")  # and one that may not be there is no path yet

@@ -819,6 +819,8 @@ def test_a_key_the_shell_would_read_otherwise_is_never_sent(sourced, fake, case,
     """What the bot has is not known, so nothing is said of the key."""
     found = one(sourced(case, **{case.key: written}, OTHER="not-a-real-key"), case.key)
     assert (found.result, found.failing) == ("unknown", False), found.detail
+    if case.key.endswith("_PATH"):
+        says = "literal absolute path"
     assert found.detail.startswith(f"{case.key} ") and says in found.detail
     assert fake.seen == []
 
@@ -921,30 +923,31 @@ def test_an_inline_key_written_over_several_lines_is_never_sent(sourced, fake, p
 
 @pytest.mark.parametrize("key", ["GA4_SA_KEY_PATH", "GSC_SA_KEY_PATH", "SNOWFLAKE_PRIVATE_KEY_PATH"])
 @pytest.mark.parametrize("written", ["~/keys/key", '"$HOME/keys/key"', "${HOME}/keys/key", "$HOME/keys/key"])
-def test_a_key_files_path_from_home_is_found_as_the_shell_finds_it(
+def test_a_key_files_path_from_home_is_not_expanded(
         sourced, estate, fake, google_file, pem, key, written):  # noqa: F811
     case = BY_KEY[key]
     (estate.home / "keys").mkdir()
     shutil.copy(pem if key.startswith("SNOWFLAKE") else google_file, estate.home / "keys/key")
     play(fake, case, 200, case.works)
     found = one(sourced(case, **{key: written}), key)
-    assert found.result == "works", found.detail
+    assert found.result == "unknown" and "literal absolute path" in found.detail
+    assert "keys/key" not in found.detail and fake.seen == []
 
 
-@pytest.mark.parametrize("written,levels,says", [
-    ("$KEYS/key", {"KEYS": "/keys"}, "names another value"),
-    ("~/keys/key", {"HOME": "/elsewhere"}, "begins with ~ or $HOME, which a level sets"),
-    ("$HOME/keys/key", {"HOME": "/elsewhere"}, "begins with ~ or $HOME, which a level sets"),
-    ("~someone/key", {}, "in a form a shell may read otherwise"),
-    ('"~/keys/key"', {}, "is a relative path"),
-    ("~/'keys'/key", {}, "in a form a shell may read otherwise"),
-    ("keys/key", {}, "is a relative path"),
-    ("'~/keys/key'", {}, "is a relative path"),
+@pytest.mark.parametrize("written,levels", [
+    ("$KEYS/key", {"KEYS": "/keys"}),
+    ("~/keys/key", {"HOME": "/elsewhere"}),
+    ("$HOME/keys/key", {"HOME": "/elsewhere"}),
+    ("~someone/key", {}),
+    ('"~/keys/key"', {}),
+    ("~/'keys'/key", {}),
+    ("keys/key", {}),
+    ("'~/keys/key'", {}),
 ])
-def test_a_key_files_path_the_check_cannot_follow_is_unknown(sourced, fake, written, levels, says):  # noqa: F811
-    """Where the bot's shell could find another file, none is read."""
+def test_a_key_files_path_the_check_cannot_follow_is_unknown(sourced, fake, written, levels):  # noqa: F811
+    """An expansion or relative path cannot establish which file the bot gets."""
     case = BY_KEY["GA4_SA_KEY_PATH"]
     found = one(sourced(case, GA4_SA_KEY_PATH=written, **levels), case.key)
     assert (found.result, found.failing) == ("unknown", False), found.detail
-    assert says in found.detail
+    assert "literal absolute path" in found.detail
     assert fake.seen == []

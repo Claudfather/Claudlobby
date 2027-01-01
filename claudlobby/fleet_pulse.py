@@ -219,11 +219,12 @@ def _remind(installation, roster) -> None:
         print(f"fleet-pulse: the daily reminder of an unfinished update failed: {type(exc).__name__}", file=sys.stderr)
 
 
-def _start_alerts(context, bots) -> None:
+def _start_alerts(context, bots, deadline: float) -> None:
     """Consume only admitted bots' redacted observations, never text supplied by a bot."""
     from .recording_alerts import page_start_failure
     from .standalone.start_env import SKIPPED
 
+    pending = []
     for bot in bots:
         try:
             marker = context.paths.bot_runtime(bot) / "data" / SKIPPED
@@ -233,17 +234,31 @@ def _start_alerts(context, bots) -> None:
             if (str(UUID(incident)) != incident or not re.fullmatch(r"(host|root|fleet|bot):[1-9][0-9]*", source)
                     or not re.fullmatch(r"[1-9][0-9]*", count)):
                 raise ValueError("invalid start observation")
-            tier, line = source.split(":")
+            pending.append((bot, incident, source, count))
+        except (OSError, ValueError) as exc:
+            print(f"fleet-pulse: {bot} startup alert unreadable ({type(exc).__name__})", file=sys.stderr)
+
+    # Share the scheduled run across active failures. Unused time passes to
+    # later bots, but a stalled manager cannot consume the Telegram budget.
+    for index, (bot, incident, source, count) in enumerate(pending):
+        now = time.monotonic()
+        if now >= deadline:
+            print(f"fleet-pulse: {len(pending) - index} startup alerts pending at deadline", file=sys.stderr)
+            break
+        until = now + (deadline - now) / (len(pending) - index)
+        tier, line = source.split(":")
+        try:
             page_start_failure(context, bot, incident,
                                f"FLEET ALERT [{context.fleet.name}] {bot} skipped {count} unsupported "
-                               f".env line(s) at startup, first at {tier} line {line}. Run config validate.")
+                               f".env line(s) at startup, first at {tier} line {line}. Run config validate.",
+                               until=until)
         except Exception as exc:
             print(f"fleet-pulse: {bot} startup alert unresolved ({type(exc).__name__})", file=sys.stderr)
 
 
-def _pulse_notices(installation, roster, context):
+def _pulse_notices(installation, roster, context, deadline):
     _remind(installation, roster)
-    _start_alerts(context, roster.teams[context.fleet.name][1])
+    _start_alerts(context, roster.teams[context.fleet.name][1], deadline)
 
 
 def pulse_fleet(*, root: Path, fleet: str | None) -> FleetPulseResult:
@@ -273,7 +288,9 @@ def pulse_fleet(*, root: Path, fleet: str | None) -> FleetPulseResult:
                         f"{destination.fleet.name}.pulse-summary.txt")
         pulse = destination.fleet.fleet_pulse
         # Beside the sweep: a carrier that does not answer takes nothing of the sweep's time.
-        reminder = threading.Thread(target=_pulse_notices, args=(release.installation, roster, destination), daemon=True)
+        deadline = _run_started() + largest_cap(pulse.timeout_s if pulse else None)
+        reminder = threading.Thread(target=_pulse_notices, args=(release.installation, roster, destination, deadline),
+                                    daemon=True)
         reminder.start()
         try:
             summary, stderr_tail, returncode = _sweep([str(native), destination.fleet.name], env,
@@ -282,7 +299,9 @@ def pulse_fleet(*, root: Path, fleet: str | None) -> FleetPulseResult:
         except OSError as exc:
             raise FleetPulseError("private fleet pulse could not start", effect_attempted=False) from exc
         finally:
-            reminder.join()
+            reminder.join(max(0, deadline + TERM_GRACE_S + REAP_WAIT_S - time.monotonic()))
+            if reminder.is_alive():
+                print("fleet-pulse: notices still pending at exit", file=sys.stderr)
         if returncode:
             if "published supervision roster" in stderr_tail:
                 raise FleetPulseError("published supervision roster changed or unavailable", effect_attempted=True)

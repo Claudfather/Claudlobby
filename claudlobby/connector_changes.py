@@ -66,8 +66,8 @@ from . import connectors, dotenv, env_tiers, key_addresses, key_problems, leave_
 from .command_result import CommandFailure
 from .config import TELEGRAM_PLUGIN_TOKEN_VAR, telegram_channel_rel, telegram_handle
 from .credentials import DeclarationsUnreadable, declared_and_resolved, shown_address, shown_ending, unset
-from .key_checks import (_ALIKE, _HOME, CHANNEL_TOKEN_FILE, Answer, FleetCheck, FleetPlan, _gh_token, _may_set,
-                         _may_set_at_all, _openssl, _set_unseen, ask, channel_token, plan_fleet)
+from .key_checks import (_ALIKE, CHANNEL_TOKEN_FILE, Answer, FleetCheck, FleetPlan, _gh_token, _may_set,
+                         _may_set_at_all, _openssl, _plain_path, _set_unseen, ask, channel_token, plan_fleet)
 from .operation_context import resolve_operation_scope
 from .paths import managed_settings_path
 from .reference_hints import APPLY_SETTINGS
@@ -1883,15 +1883,6 @@ def _plainly(line: str) -> str | None:
     """What ``line`` gives its name, or None when shells may read it in more than one way."""
     alike = _ALIKE.fullmatch(line.partition("=")[2])
     return next((one for one in alike.groups() if one is not None), None) if alike else None
-
-
-def _plain_path(line: str) -> str | None:
-    """The same for the path of a key's file, which may begin with the home folder, as in ``_bot_value``."""
-    raw = line.partition("=")[2]
-    if not (home := _HOME.match(raw)):
-        return _plainly(line)
-    rest = _plainly(f"={home[1] or ''}{raw[home.end():]}")
-    return None if rest is None else str(Path.home() / rest)
 
 
 def _own_line(context, bot: str, name: str, found, level: str) -> tuple[str, str, str | None] | None:
