@@ -380,7 +380,8 @@ def test_the_card_says_what_the_file_holds(made):
     it, _, _ = made(value, taken=("tea-shop",))
     card = it.card
     assert set(card) == {"team", "mission", "lead", "bots", "project", "can", "asks_first", "connected", "nobody_checks",
-                         "nobody_changes", "gaps"}
+                         "nobody_changes", "gaps", "runs_as"}
+    assert card["runs_as"] == {"account": "example", "team_account": False, "administrator": "not_seen"}
     assert (card["team"], card["project"], card["mission"]) == ({"name": "tea-shop-2", "shown": "Tea shop"}, "tea-shop-2", "Sell tea.")
     assert card["bots"][1] == {"name": "pat1", "shown": "Pat1", "from": "online-store.seo", "own_job": False, "model": "opus",
                                "job": "Helps people find your pages when they search.", "voice": "deadpan-wit", "does": "changes"}
@@ -390,7 +391,7 @@ def test_the_card_says_what_the_file_holds(made):
         "Is told to change no files in the project.", "Looks after open work from time to time, without being asked."]}
     assert card["connected"] == "No inbox, calendar, shop or account is connected for them."
     assert card["can"] == [
-        "Run commands on this computer under your account.", "Look things up on the web.",
+        "Run commands on this computer as example.", "Look things up on the web.",
         "Change files in their own copies of the project, on branches of their own.",
         "Install what the project needs, and run its tests and build.", "Write to each other and hand work on.",
         "Send you one first message, asking what to do first."]

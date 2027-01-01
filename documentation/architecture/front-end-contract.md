@@ -849,6 +849,14 @@ and every code the choices can be refused with.
 - **Offer Start only while `state` has `team.choices`,** and it is at least the `form` you send. A computer that leaves it
   out is older: offer its update instead. The number is the highest form it can start, so it can start every form up to
   that one, and a later form needs no new key.
+- **`runs_as` says which account the bots' commands run in:** `account` is its name. `team_account` is true only when the
+  root step of the website's setup notes that it prepared this account as the bots' own; a computer set up by hand has
+  false, whatever the account is called. `administrator` is `free` when the account acts as administrator without a
+  password, so a bot could; `password` when it is in an administrator group and needs its password; `not_seen` when neither
+  shows. The computer can't see without root that no rule gives an account such rights, so it never says "none". Where
+  `team_account` is true and `administrator` is `not_seen`, a page may say that the account was set up without administrator
+  rights: the root step checked that once, at setup. The first line of `can` says the same in a sentence that is true on
+  every computer. The card of [one more bot](#one-more-bot-for-a-team) has `runs_as` too. An older computer has none.
 - **Form 2 asks for answers too.** It is form 1 with `"answers": true`, and no other value. The card then has `answers:
   true`: say before the yes that the person can write to the team's bots and answer their questions from here. The one yes
   allows both under the card's name, or neither. It approves nothing: a merge or another request keeps its own card. Form

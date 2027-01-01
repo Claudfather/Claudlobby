@@ -242,6 +242,14 @@ def _path_is_left_as_found():
 
 
 @pytest.fixture(autouse=True)
+def _cards_name_the_same_account(monkeypatch):
+    """A card says which account the bots run in, and what it has of administrator rights. That is the account of whoever
+    runs the tests, so every test gets the same one. A test of the look itself calls what is behind ``facts``."""
+    from claudlobby import runs_as
+    monkeypatch.setattr(runs_as, "facts", lambda: {"account": "example", "team_account": False, "administrator": "not_seen"})
+
+
+@pytest.fixture(autouse=True)
 def _umask_is_put_back():
     """The product's own jobs and installers set umask 077 for good, which is right for a process of
     their own. A test that calls one in this process would leave it to every later test, whose files
