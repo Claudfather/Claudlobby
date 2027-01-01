@@ -186,8 +186,8 @@ def register_task_write_subparsers(task_children, assignment_children):
     escalating.add_argument("task_id", metavar="TASK_ID")
     escalating.add_argument("--question", required=True, metavar="TEXT")
     escalating.add_argument("--choice", action="append", nargs="+", metavar=("NAME", "LINE"),
-                            help="One way to answer: what its button says, and one line about it. Give it two to "
-                                 "four times. The person can always answer in their own words")
+                            help="One way to answer: its name (what a button says), then at most one line about it. "
+                                 "Give it two to four times. The person can always answer in their own words")
     escalating.add_argument("--recommended", type=int, metavar="N",
                             help="The number of the choice you would take, counted from 1")
     escalating.add_argument("--by", metavar="ACTOR", help="Provenance, never caller authority")
