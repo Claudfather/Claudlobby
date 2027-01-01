@@ -59,7 +59,7 @@ def test_anything_else_is_refused_with_what_to_change(given, recommended, why):
 
 
 def test_the_longest_choices_fit_the_record():
-    longest = questions.question_choices([["é" * 40 if number else "👩" * 40, "é" * 120] for number in range(4)], 4)
+    longest = questions.question_choices([["👩" * 39 + str(number), "👩" * 120] for number in range(4)], 4)
     text = questions.choices_text(longest)
     assert len(text.encode("utf-8")) <= 4096 and questions.read_choices(text) == longest
 
