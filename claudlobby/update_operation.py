@@ -921,36 +921,47 @@ def _mark_restarting(record):
                   file=sys.stderr, flush=True)
 
 
+def _delivery_pending(store, record):
+    """A plain restart has no held sends to protect, even when one unit is down."""
+    from .planned_restart import held
+    return not record.get("restarted_notified") and (
+        "restart_drain" in record or "restart_notices" in record or bool(held(store.root, strict=True)))
+
+
+def _clear_restart_markers(record):
+    from .planned_restart import clear_marker
+    for bot_dir in _restarting(record):
+        clear_marker(bot_dir)
+
+
 def _resume_restarted(store, record, package):
-    """Drain in order only after recovery. Persist counts before removing any held copy."""
-    from contextlib import suppress
-    from .planned_restart import clear_marker, deliver_held, lead_notice, remove_consumed, restart_reason
+    """Persist the counts from a held drain before removing the copies."""
+    from .planned_restart import deliver_held, lead_notice, remove_consumed, restart_reason
     contexts = _fleets(store.root, record, package)
-    if "restart_notices" not in record:
-        for bot_dir in _restarting(record):
-            with suppress(OSError):
-                clear_marker(bot_dir)
-        consumed = record.setdefault("restart_drain", {})
-        report = deliver_held(store.root, package, consumed, lambda: store.save(record))
-        # The roster includes teams that could not be resolved on this pass.
-        restarting = {(record["consumers"][key]["intent"].get("declaration") or {}).get("fleet")
-                      for key in _restarting_units(record)} - {None}
-        record["restart_notices"] = {}
-        for fleet in restarting | contexts.keys():
+    notices = record.get("restart_notices")
+    if notices is None:
+        notices, report, fleets = {}, {}, set(contexts)
+        if "restart_drain" in record:
+            report = deliver_held(store.root, package, record["restart_drain"], lambda: store.save(record))
+            # A temporarily unresolved team must not lose its count or its notice.
+            fleets.update((record["consumers"][key]["intent"].get("declaration") or {}).get("fleet")
+                          for key in _restarting_units(record))
+            fleets.discard(None)
+            record["restart_notices"] = notices
+        for fleet in fleets:
             outcome = report.get(fleet, {"delivered": [], "undelivered": []})
             bots, down = _restarts_of(record, fleet), " ".join(failed_words(record, team=fleet))
             if bots == [] and not down and not outcome["undelivered"]:
                 continue
-            record["restart_notices"][fleet] = {
+            notices[fleet] = {
                 "delivered": len(outcome["delivered"]), "undelivered": len(outcome["undelivered"]), "status": "pending"}
-        if consumed:
+        if "restart_drain" in record:
             store.save(record)
-        else:
-            del record["restart_drain"]
     if "restart_drain" in record:
-        remove_consumed(store.root, record["restart_drain"])
+        if record["restart_drain"]:
+            remove_consumed(store.root, record["restart_drain"])
         del record["restart_drain"]
-    for fleet, notice in sorted(record["restart_notices"].items()):
+    for fleet, notice in sorted(notices.items()):
         if notice["status"] != "pending":
             continue
         if fleet not in contexts:
@@ -963,7 +974,8 @@ def _resume_restarted(store, record, package):
             message = f"{_new_lead(store, record, led, context.fleet)} {message}"
         # Reserve before sending. A crash here cannot authorize another automatic send.
         notice.update(message=message, status="unknown")
-        store.save(record)
+        if "restart_notices" in record:
+            store.save(record)
         try:
             notice["status"] = _notify_lead(context, package, message, record["request_id"])
         except Exception as exc:
@@ -2158,6 +2170,18 @@ def _ask_bots(store, adapter, current, keys):
     return asked
 
 
+def _check_delivery_group(record, adapter):
+    """A session can disappear while another member of the team starts."""
+    for key in _restarting_units(record):
+        item = record["consumers"][key]
+        if "restore_error" not in item and not item.get("stop_asked"):
+            try:
+                if not bot_session_ready(item["intent"], adapter):
+                    raise UpdateError("bot session is not ready for held delivery")
+            except (OSError, ValueError, RuntimeError) as exc:
+                item["restore_error"] = str(exc)
+
+
 def restore_operation(store, adapter):
     """Record per-consumer health without revoking the committed cutover."""
     record = _operation(store, "restore", "done")
@@ -2167,7 +2191,7 @@ def restore_operation(store, adapter):
     if record["phase"] == "done" and not record.get("health_errors"):
         return record
     if record["phase"] == "done":
-        if record.get("update_intent") or not record.get("restarted_notified") and _restarting_units(record):
+        if record.get("update_intent") or _delivery_pending(store, record):
             # A cut after the last successful restore must still allow the held drain to continue.
             record["phase"] = "restore"
             store.save(record)
@@ -2194,22 +2218,26 @@ def restore_operation(store, adapter):
                 _restore_one(store, key, adapter, current, progress, asked=asked.get(key))
     _ask_first_services(store, adapter, current)
     record = store.load()
-    restarting = _restarting_units(record)
     if not record.get("restarted_notified"):
-        # Earlier sessions can exit while the rest of the group is starting.
-        for key in restarting:
-            item = record["consumers"][key]
-            if "restore_error" not in item and not item.get("stop_asked"):
-                try:
-                    if not bot_session_ready(item["intent"], adapter):
-                        raise UpdateError("bot session is not ready for held delivery")
-                except (OSError, ValueError, RuntimeError) as exc:
-                    item["restore_error"] = str(exc)
-    record["health_errors"] = _restore_errors(record)
-    if not record.get("restarted_notified") and not record["health_errors"].keys() & set(restarting):
-        _resume_restarted(store, record, getattr(adapter, "package", None))
-        record["restarted_notified"] = True
-        store.save(record)  # the step below can be cut off as well, and they are told once
+        # Close admission before concluding the queue is empty. A racing send
+        # checks its marker again after writing its copy.
+        pending = _delivery_pending(store, record)
+        if not pending:
+            _clear_restart_markers(record)
+            pending = _delivery_pending(store, record)
+        if pending:
+            _check_delivery_group(record, adapter)
+        record["health_errors"] = _restore_errors(record)
+        if not pending or not record["health_errors"].keys() & set(_restarting_units(record)):
+            if pending:
+                _clear_restart_markers(record)
+                if "restart_notices" not in record:
+                    record.setdefault("restart_drain", {})
+            _resume_restarted(store, record, getattr(adapter, "package", None))
+            record["restarted_notified"] = True
+            store.save(record)
+    else:
+        record["health_errors"] = _restore_errors(record)
     if record.get("leaves") is not None:
         _end_with_the_bot(store, record, getattr(adapter, "package", None))
     _record_changed_teams(store, record, current)

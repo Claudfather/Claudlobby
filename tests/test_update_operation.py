@@ -797,7 +797,6 @@ def test_an_ended_stage_first_finishes_the_unit_it_is_at(monkeypatch, ended, fie
 def _with_owner_and_view():
     """The record with the host's owner and view services, declared as the composer writes them."""
     data = record()
-    data["consumers"]["bot"]["intent"]["installed"] = [{"path": "/data/units/bot.service"}]
     for key, stem in (("owner", "claudlobby-plane-owner"), ("view", "claudlobby-plane-view")):
         data["consumers"][key] = {"intent": {
             "target": stem + ".service", "scheduled": False, "phase": "producers", "manager": "Linux",
@@ -836,7 +835,7 @@ def test_the_owner_service_starts_first_after_the_recorder(monkeypatch):
         current["consumers"][key]["restore"] = "done"
         store.save(current)
     monkeypatch.setattr(operation, "restore_consumer", restore)
-    operation.restore_operation(store, SessionAdapter())
+    operation.restore_operation(store, None)
     assert events == ["recorder", "owner", "job", "view", "bot", "timer"]
 
 
@@ -875,7 +874,7 @@ def test_only_the_timers_and_the_services_go_in_one_call(monkeypatch):
     events.clear()
     store.record.update(phase="restore", config_committed=True)
     monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: data["candidate_config"])
-    operation.restore_operation(store, SessionAdapter())
+    operation.restore_operation(store, None)
     assert events == ["recorder", "owner", ["job", "view"], "job", "view", "bot",
                       ["team-timer", "timer"], "team-timer", "timer"]
 
@@ -3120,6 +3119,10 @@ def test_restore_clears_markers_delivers_held_and_tells_the_lead_once(tmp_path, 
     for bot in ("lead", "worker"):
         planned_restart.write_marker(tmp_path / bot, request_id="original", reason="projects change")
     store = Store(data)
+    store.root = tmp_path
+    queue = tmp_path / planned_restart.HELD
+    queue.mkdir(parents=True, mode=0o700)
+    (queue / "held.json").write_text("{}")
     monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: data["candidate_config"])
     lost = failed_bot == "lost-during-restore"
     blocked = {failed_bot, "timer"} if failed_bot and not lost else set()
@@ -3196,6 +3199,10 @@ def test_interrupted_notice_keeps_original_counts_and_reserves_only_its_fleet(tm
         item["restore"] = "pending" if key == "bot" else "done"
     data["consumers"]["bot"]["restore_error"] = data["health_errors"]["bot"]
     store = Store(data)
+    store.root = tmp_path
+    queue = tmp_path / planned_restart.HELD
+    queue.mkdir(parents=True, mode=0o700)
+    (queue / "held.json").write_text("{}")
     monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: data["candidate_config"])
     def team(name):
         return SimpleNamespace(fleet=SimpleNamespace(name=name, manager="lead"))
