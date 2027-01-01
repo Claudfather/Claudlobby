@@ -286,7 +286,7 @@ def deliver_held(root: Path, package, consumed=None, checkpoint=None, *, resolve
                 result = send(route, package, MessageBody.from_input(item["body"]),
                               request_id=item["request_id"], kind=item["kind"],
                               parent_message_id=item.get("parent_message_id"),
-                              retry_uncertain=True, require_durable_request=True, _held_attempt=attempt,
+                              retry_uncertain=True, require_durable_request=True, _held_attempt=(attempt, path, item),
                               trusted_tiers=tiers)
                 delivered = result.delivery == "submitted"
                 if delivered and not result.request_persisted:

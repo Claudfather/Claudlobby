@@ -13,6 +13,7 @@ from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
+import json
 import re
 import sqlite3
 import sys
@@ -474,7 +475,7 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
                  notify: Callable = notify_recording_degraded,
                  clear: Callable = clear_recording_degraded,
                  _report: ReportPayload | None = None,
-                 _held_attempt: str | None = None,
+                 _held_attempt: tuple[str, Path, dict] | None = None,
                  provenance: dict | None = None,
                  emitter: str = MESSAGE_EMITTER) -> MessageSendResult:
     """Send once under caller-held runtime admission; inspect or explicitly retry later.
@@ -576,9 +577,13 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
         if _held_attempt is not None:
             # Under this same request lock, consume only the absence that created the hold.
             # A later reservation is conclusive even if its outcome was never saved.
+            # The sender may have withdrawn a provisional copy while we waited for this lock.
+            attempt, path, held = _held_attempt
+            if path.is_symlink() or json.loads(path.read_text(encoding="utf-8")) != held:
+                raise ReceiptConflict("held message changed before reservation")
             prior = existing.message_attempts[-1] if existing and existing.message_attempts else None
             if (not require_durable_request or not retry_uncertain or prior is None
-                    or prior.transmission_event_id != _held_attempt or prior.observation is None
+                    or prior.transmission_event_id != attempt or prior.observation is None
                     or prior.observation.status != "failed" or prior.observation.reason not in (SESSION_ABSENT, COMPACTING)):
                 raise ReceiptConflict("held message no longer matches its failed attempt")
         if replay_only and (existing is None or retry_uncertain):

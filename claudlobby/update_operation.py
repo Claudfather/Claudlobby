@@ -987,7 +987,7 @@ def _resume_restarted(store, record, package):
             notice["status"] = _notify_lead(context, package, message, record["request_id"])
         except Exception as exc:
             print(f"held-messages: lead notice outcome unknown ({type(exc).__name__})", file=sys.stderr, flush=True)
-    _tell_the_one_that_led(store, record, package)
+    _tell_the_one_that_led(store, record, package, contexts)
 
 
 def _led_from_now(record):
@@ -1017,7 +1017,7 @@ def _new_lead(store, record, led, fleet):
         return says(was, None)
 
 
-def _tell_the_one_that_led(store, record, package):
+def _tell_the_one_that_led(store, record, package, contexts):
     """One line to the bot that led a team until this update, if it restarted: its old conversation says that it leads."""
     from .planned_restart import called, led_until_now, worked_alone
     led = _led_from_now(record)
@@ -1026,13 +1026,24 @@ def _tell_the_one_that_led(store, record, package):
     restarted = [record["consumers"][key]["intent"].get("declaration") or {} for key in _restarting_units(record)]
     if (led["fleet"], led["was"]) not in {(row.get("fleet"), row.get("bot")) for row in restarted}:
         return
+    # A lead change sends two separate notices. Reserve the former lead independently.
+    notice = record.get("restart_notices", {}).get(led["fleet"])
+    if notice is not None:
+        if "former_lead_status" in notice:
+            return
+        if led["fleet"] not in contexts:
+            raise UpdateError("pending former lead notice requires its original fleet")
+        notice["former_lead_status"] = "unknown"
+        store.save(record)
     try:
-        context = _fleets(store.root, record, package)[led["fleet"]]
+        context = contexts[led["fleet"]]
         team = copy(context.fleet)
         team.manager = led["was"]  # a line of this kind goes to the bot that the team's configuration names
         says = worked_alone if led["joined"] else led_until_now
         line = says(led["lead"], called(context.fleet, led["lead"]))
-        _notify_lead(replace(context, fleet=team), package, line, record["request_id"])
+        status = _notify_lead(replace(context, fleet=team), package, line, record["request_id"])
+        if notice is not None:
+            notice["former_lead_status"] = status
     except Exception as exc:
         print(f"held-messages: the notice to the earlier lead was not sent ({type(exc).__name__})", file=sys.stderr, flush=True)
 

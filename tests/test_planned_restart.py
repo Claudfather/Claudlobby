@@ -430,13 +430,47 @@ def test_a_hold_written_as_the_restore_finishes_is_withdrawn(estate, monkeypatch
     _update(root, update)
     planned_restart.write_marker(_worker_dir(route), request_id=update, reason="update")
     real = planned_restart.hold
+    snapshot = []
     def hold_then_restore_finishes(*args):
         path = real(*args)
+        # Restore has read this provisional copy, but the sender still owns the request lock.
+        planned_restart.clear_marker(_worker_dir(route))
+        snapshot.extend(planned_restart.held(root))
         _update(root, update, phase="done")
         return path
     monkeypatch.setattr(planned_restart, "hold", hold_then_restore_finishes)
-    failed = _call(route, package, str(uuid4()), transport=_gone)
+    request = str(uuid4())
+    failed = _call(route, package, request, transport=_gone)
     assert failed.code == "transport_failed" and planned_restart.held(root) == []
+    assert len(snapshot) == 1
+    monkeypatch.setattr(planned_restart, "held", lambda *args, **kwargs: snapshot)
+    send = partial(messages.send_message, transport=lambda *a, **kw: pytest.fail("sent a withdrawn message"))
+    planned_restart.deliver_held(root, package, resolve=lambda *a, **kw: route, send=send)
+    assert len(_receipt(route, request).message_attempts) == 1
+
+
+def test_interrupted_former_lead_notice_is_not_repeated(estate, monkeypatch):
+    from claudlobby import update_operation
+    from tests.test_update_operation import Store, _two_bots
+
+    route, package, _ = estate
+    data = _two_bots(route.selected.paths.root)
+    data["mission_edit"] = {"kind": "lead", "fleet": "example", "lead": "manager", "was": "worker"}
+    data["restart_notices"] = {"example": {"status": "submitted"}}
+    store = Store(data)
+    store.root = route.selected.paths.root
+    monkeypatch.setattr(update_operation, "_fleets", lambda *_: {"example": route.selected})
+    sent = []
+
+    def interrupted(context, package, body, request):
+        sent.append(context.fleet.manager)
+        raise SystemExit("cut after submission")
+
+    monkeypatch.setattr(update_operation, "_notify_lead", interrupted)
+    with pytest.raises(SystemExit):
+        update_operation._resume_restarted(store, store.load(), package)
+    update_operation._resume_restarted(store, store.load(), package)
+    assert sent == ["worker"]
 
 
 def test_a_stranded_copy_stops_saying_its_message_waits(tmp_path):
