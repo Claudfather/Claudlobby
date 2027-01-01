@@ -265,7 +265,8 @@ def test_on_a_computer_with_a_team_a_program_of_a_bots_unit_is_refused(computer,
     _gate_stand_ins(monkeypatch, computer.root, [None])
     package = context.resolve_paths().package
     monkeypatch.setattr(context, "resolve_paths", lambda **_: SimpleNamespace(root=computer.root, package=package))
-    monkeypatch.setattr(supervision_inventory.Adapter, "call", lambda *_a, **_k: SimpleNamespace(returncode=0, stdout="1\n"))
+    # Every unit's answer says that it hosts the caller.
+    monkeypatch.setattr(supervision_inventory.Adapter, "caller_statuses", lambda _self, _pid, pairs, **_k: (1,) * len(pairs))
     (computer.root / "state").mkdir()
     (computer.root / "state/config.json").write_text("{}")
     monkeypatch.setattr(github_computer, "saved", lambda _root: pytest.fail("read"))
