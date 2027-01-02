@@ -565,7 +565,13 @@ def _finish(directory: Path, journal: dict, row: dict) -> None:
     _sync(target.parent)
     _sync(workspace)
     row["status"] = "applied"
-    _save(directory, journal)
+    if row["ensure"] or row.get("authored") or row.get("shared") or row.get("rewritten"):
+        # Keep the existing checkpoint for concurrent edits, and for a folder: once it is in place, something may
+        # write into it, and only a folder on record as applied is taken with what is in it.
+        _save(directory, journal)
+    # For generated files, "installing" already covers an interrupted rename.
+    # _cleanup verifies the workspace and saves both the result and the cleanup
+    # intent before removing anything.
     _cleanup(directory, journal, row)
 
 
