@@ -189,8 +189,42 @@ def test_gh_and_git_sign_in_with_the_login_that_the_line_names(signs, line, want
     goes[f"{GIST}abc.git"] = f"{GIST if alone else 'https://gist.github.com/'}abc.git"
     goes["git@github-work:OneOrg/x"] = "git@github-work:OneOrg/x"  # a host name from the person's SSH settings
     assert bot.goes(*goes) == goes
-    bot.person.write_text(SSH_FOR_HTTPS)
-    assert alone or bot.goes(*goes) == goes
+    assert alone or signs(line=line, persons=SSH_FOR_HTTPS).goes(*goes) == goes
+
+
+#: A person's git settings, and whether a push then goes to that address of a remote whose other one is at GitHub.
+PUSHES = {
+    "nothing of it": ("", True),
+    "SSH for HTTPS, a push's too": (SSH_FOR_HTTPS, False),
+    "that other place alone": ('[url "git@git.example:"]\n\tpushInsteadOf = https://git.example/\n', True),
+    "a third one alone": ('[url "git@third.example:"]\n\tpushInsteadOf = https://third.example/\n', False),
+    "a part for some checkouts": ('[includeIf "gitdir:~/work/"]\n\tpath = work.gitconfig\n', False),
+}
+
+
+def test_a_push_goes_to_each_place_of_a_remote(signs, tmp_path, monkeypatch):
+    """Git pushes to no place that a ``pushInsteadOf`` says nothing of, once one fits another. So the bot's settings have one
+    only where the person's may have one, whose key would sign in there. A remote that names its places for a push has them all."""
+    computers = tmp_path / "computer.gitconfig"  # the computer's system-wide settings, none at first
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", str(computers))
+    found = {}
+    for name, (persons, _too) in PUSHES.items():
+        bot = signs(line={"login": "app"}, persons=persons)
+        found[name] = bot.run(
+            'git init -q at && cat >> at/.git/config && for remote in both named; do '
+            'git -C at remote get-url --push --all "$remote" | cut -d/ -f3 | cut -d: -f1 | xargs; done',
+            f'[remote "both"]\n\turl = {HTTPS}OneOrg/x\n\turl = https://git.example/x\n'
+            f'[remote "named"]\n\turl = {HTTPS}OneOrg/x\n\tpushurl = {SSH[0]}OneOrg/x\n\tpushurl = https://git.example/x\n'
+        ).stdout.splitlines()
+    other = {name: "git.example" for name in PUSHES} | {"that other place alone": "git@git.example"}
+    assert found == {name: [f"github.com {other[name]}" if too else "github.com", "github.com git.example"]
+                     for name, (_persons, too) in PUSHES.items()}
+    bot.person.write_text("[url")  # git can't read it
+    assert composer._push_addresses_set()
+    bot.person.unlink()
+    assert not composer._push_addresses_set()
+    computers.write_text(PUSHES["a third one alone"][0])
+    assert composer._push_addresses_set()
 
 
 def test_a_line_with_this_computers_login_leaves_the_persons_git_as_it_is(signs):
