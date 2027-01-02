@@ -90,11 +90,14 @@ def _alert_tiers(route):
 
 
 def waits_answer(route, data) -> ApplicationOutcome:
-    """What the sender of a message, or of an assignment's instructions, reads while it waits for its recipient (#3578)."""
+    """What the sender of a message, or of an assignment's instructions, reads while it waits for its recipient (#3578),
+    or for its recipient's input box, which refused it just now (#2842)."""
     from .planned_restart import bot_of
-    from .waiting_messages import FOLDER, standing
+    from .waiting_messages import FOLDER, UNTIL, standing
 
-    data = {**data, "transport": "not_attempted", "delivery": "held", "held_for": "idle"}
+    refused = data["transport"] == "failed"
+    data = {**data, "delivery": "held", "held_for": "box" if refused else "idle",
+            **({} if refused else {"transport": "not_attempted"})}
     team, bot = route.peer_context.fleet.name, bot_of(route.peer.alias)
     waits = standing(route.selected.paths.root, data["message_id"])
     if waits is None:  # the framework took it up just now
@@ -102,7 +105,8 @@ def waits_answer(route, data) -> ApplicationOutcome:
     else:
         data.update(waits)
         latest = waits["held_until"] + (" or its assignment's deadline" if "assignment_id" in data else "")
-        note = (f"this message waits until {bot} is free, at the latest until {latest}, "
+        why = f"{data.get('transport_reason') or data.get('reason')}, so " if refused else ""
+        note = (f"{why}this message waits until {UNTIL[data['held_for']].format(bot)}, at the latest until {latest}, "
                 f"with {waits['waiting_before']} before it; if it does not go in, the framework tries for a day to tell you why")
         if "replaces" in data:
             note += f". It takes the place of {data['replaces']}, which waited with older instructions"
@@ -213,7 +217,7 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
                           kind="chat", parent_message_id=None,
                           retry_uncertain=False, caller_context=None,
                           require_durable_request=False, provenance=None, replay_only=False,
-                          emitter=None, keep=None, waiting=False, ended=None) -> ApplicationOutcome:
+                          emitter=None, keep=None, waiting=None, ended=None) -> ApplicationOutcome:
     """Send and observe an authorized, frozen route under the caller's runtime admission.
 
     The caller must already hold runtime mutation admission and authorize the
@@ -226,8 +230,10 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
     ``provenance`` is the connected session's record for a new message receipt;
     a report never carries one.
     ``keep``, ``waiting`` and ``ended`` are send_message's, for a message that waits until its
-    recipient is free (application_waiting).
+    recipient is free (application_waiting). A bot's message that the recipient's input box refuses
+    waits there too, until the box takes it, and is no failure.
     """
+    from .application_waiting import behind_its_own, keep_refused
     from .message_operations import (read_recipient_box, repair_held_delivery,
                                       send_message, send_unlinked_report)
     from .message_queries import MessageQueryError, receipt
@@ -249,6 +255,11 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
         raise CommandFailure("conflict", "durable message admission does not accept a report",
                              release_id=release_id)
 
+    kind = "answer" if parent_message_id is not None else kind
+    own = None  # what a copy of a message that the command sends now would hold
+    if report is None and keep is None and waiting is None and ended is None:
+        own = {"body": body, "request_id": request_id, "kind": kind, "parent_message_id": parent_message_id}
+        keep = behind_its_own(route, **own)
     trusted_tiers, tiers_available = _alert_tiers(route)
     # The box just before the send, for the chip repair (#2105).
     with phase("box read"):
@@ -262,7 +273,7 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
         with phase("record and submit"):
             outcome = send_message(route, package, body,
                                    request_id=request_id,
-                                   kind="answer" if parent_message_id is not None else kind,
+                                   kind=kind,
                                    parent_message_id=parent_message_id,
                                    retry_uncertain=retry_uncertain,
                                    require_durable_request=require_durable_request, replay_only=replay_only,
@@ -303,6 +314,9 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
     unconfirmed = typed_unconfirmed(outcome.delivery, native_code)
     sent = _sent("message", unconfirmed, native_code, outcome.transport_reason)
     if outcome.delivery != "submitted" and not unconfirmed:
+        if (own and outcome.delivery == "failed" and not outcome.replayed
+                and keep_refused(route, outcome.transport_reason, message_id=outcome.message_id, **own)):
+            return waits_answer(route, data)
         code = "delivery_failed" if outcome.delivery == "failed" else "delivery_unknown"
         raise _effect_failure(code, "message transport was not confirmed; inspect the request",
                              data=data, request_id=request_id, release_id=release_id)

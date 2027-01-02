@@ -272,6 +272,10 @@ _REFUSALS = {
     b"pane_send: recipient-unreadable; no payload or Enter was sent\n": NOT_IDLE["unknown"],
 }
 
+# The refusals that pass by themselves: once the recipient's input box is empty, the same message goes in
+# (application_waiting.keep_refused). A stop, a missing session and a first-use screen need somebody to act.
+PASSING = frozenset({COMPACTING, BOX_HELD, _MENU_OPEN, _COPY_MODE, _MODE_NOT_LEFT, NOT_IDLE["unknown"]})
+
 # The native helper's rc 3 after it typed the payload and kept the Enter back:
 # its stderr line, and what the unknown outcome names. Either the end of the
 # payload was never seen in the box (#1236; the key leaves out the start of that
