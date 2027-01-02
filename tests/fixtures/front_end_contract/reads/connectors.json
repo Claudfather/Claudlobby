@@ -999,6 +999,7 @@
           "cannot_tell": [
             {
               "bot": "writer",
+              "service": null,
               "tool": "report",
               "what": "tool",
               "why": "unreadable"

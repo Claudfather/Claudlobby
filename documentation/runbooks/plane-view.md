@@ -183,8 +183,9 @@ kinds and times only. What a row says and how to read "all is well" from them is
 `/api/connectors?fleet=NAME` is one team's connectors and keys as they are now: what
 `claudlobby --fleet NAME connector keys list` says, without where a value is kept. The daemon never
 reads a key file itself. For each answer it starts that command of its own installation, in a form
-for a screen, and passes on what it printed. When the command fails or takes longer than 10 seconds,
-the answer's `state` is `unavailable`, never an empty list.
+for a screen, and passes on what it printed. It makes one list at a time. When the command fails, takes
+longer than 10 seconds or more than two others wait, the answer's `state` is `unavailable`, never an
+empty list.
 
 `/api/finished?since=TIME` is what the teams finished at or after a moment the caller names, newest
 first, 50 at a time, with each result's own words. TIME needs its zone; the host never works out

@@ -13,6 +13,7 @@ from itertools import takewhile
 import sys
 
 from ..command_result import CommandFailure, CommandOutput
+from ..shown_text import shown_key
 from ..reference_hints import APPLY_SETTINGS
 from .connector_keys import _names, _s, _tested, reading
 
@@ -322,25 +323,57 @@ _OF_GITHUB = ("github_login", "git_credentials")
 _CONNECTORS = ("mcp", "integration")
 
 
+#: How long a screen's list waits for the bots' sessions. The read that asks for it has 10 seconds for everything
+#: (``plane/connectors_read.SECONDS``), and one session that hangs is a bot that was not seen, not a list that fails.
+_LOOK_FOR_A_SCREEN = 4.0
+
+
+def _is_a_key(name) -> bool:
+    """Whether ``name`` can go into an answer, and into the command in it, as the name of a key. A team's own file and a
+    record can hold anything there."""
+    from ..known_values import SHELL_IDENT_RE
+    return isinstance(name, str) and bool(SHELL_IDENT_RE.fullmatch(name)) and shown_key(name) == name
+
+
+def _is_a_name(name) -> bool:
+    """The same for a connector or a tool, ``dir/name`` too: never a path of this computer, and nothing that looks like a
+    key somebody pasted in the place of a name."""
+    return isinstance(name, str) and all(shown_key(part) == part for part in name.split("/"))
+
+
 def _service(origin: str) -> str | None:
     """The connector that an origin of a key is of, by its name in the catalog, or None for what is none."""
     kind, _, what = origin.partition("/")
     return what if kind in _CONNECTORS else "github" if kind in _OF_GITHUB else None
 
 
+def _unusable(paths, name: str) -> bool:
+    """Whether the file of the connector ``name`` can't be used, so that which keys it needs is not known. The walk over
+    what a bot needs skips such a file, and "no keys" would be the same answer as for one that needs none."""
+    from .. import connectors
+
+    try:
+        _ = [found.keys for found in (connectors.find_server(paths, name), connectors.find_guide(paths, name)) if found]
+    except ValueError:
+        return True
+    return False
+
+
 def _would_need(paths, name: str) -> list[str] | None:
-    """The keys that a bot with the connector ``name`` would need, by the names they are saved under. None when its folder
+    """The keys that a bot with the connector ``name`` would need, by the names they are saved under. None when its file
     can't be used."""
     from types import SimpleNamespace
 
     from ..config import ConnectorEntry
     from ..mcp_resolve import required_vars
 
+    if _unusable(paths, name):
+        return None
     try:
-        needs = required_vars(SimpleNamespace(connectors=[ConnectorEntry(name)]), paths)
+        needs = {need.name for need in required_vars(SimpleNamespace(connectors=[ConnectorEntry(name)]), paths) if need.secret}
     except Exception:  # noqa: BLE001 - one folder that can't be used is said to be, beside the rest
         return None
-    return sorted({need.name for need in needs if need.secret})
+    return sorted(needs) if all(map(_is_a_key, needs)) else None
 
 
 def _screen(listing) -> dict:
@@ -359,18 +392,30 @@ def _screen(listing) -> dict:
 
     fleet, paths, settings = listing.fleet, listing.context.paths, listing.context.fleet.bots
     answers = [(group, "") for group in group_results(listing.last.results)] if listing.last else []
-    out_of_shape: list[str] = []
+    cannot_tell: list[dict] = []
 
-    def named(name: str, source, test, has: bool | None) -> dict:
+    def unknown(what: str, why: str, *, bot: str | None = None, tool: str | None = None, service: str | None = None) -> None:
+        """Say once that ``what`` can't be told. Everything here is a code, or a name that was looked at first."""
+        said = {"what": what, "why": why, "bot": bot, "tool": tool, "service": service}
+        if said not in cannot_tell:
+            cannot_tell.append(said)
+
+    def named(name: str, source, test, has: bool | None, users) -> dict:
         """What names a key in one place and says how it stands there: whether it ``has`` a value, its last test, what
-        puts it right, and what is wrong while a problem is open."""
+        puts it right, and what is wrong while a problem is open for one of its ``users``. The Telegram tokens of a team's
+        bots are one problem, so a token that works can stand beside another one's."""
         level, owner = source.level, source.owner or None
         record, opened = (listing.problems or {}).get(KeyResult(owner, name, "", level, "", "").problem), None
         if record is not None:
             try:
                 opened = keys_read._problem(fleet, keys_read._now(record, answers))
+                if not {user.bot for user in users} & set(record["bots"]):
+                    opened = None
             except (KeyError, TypeError, ValueError):  # a record in another shape, of which nothing is passed on
-                out_of_shape.append(name)
+                unknown("problems", "not_in_shape")
+        if test is not None and not (test.at_fault is None or _is_a_key(test.at_fault)):
+            unknown("last_tests", "not_in_shape")
+            test = None
         at_fault = test.at_fault if test is not None and test.state == "failing" else None
         return {"id": opened["id"] if opened else keys_read._id(name, level, at_fault, owner, fleet),
                 "place": _PLACES.get(level), "place_bot": owner, "set": has,
@@ -386,13 +431,13 @@ def _screen(listing) -> dict:
                 for user in row.users]
 
     def key(row) -> dict:
-        about = named(row.key, row.source, row.test, row.source.set)
+        about = named(row.key, row.source, row.test, row.source.set, row.users)
         return {"id": about.pop("id"), "key": row.key, **about,
                 "bots": [{**one, "instead": user.instead} for one, user in zip(bots(row), row.users)]}
 
     def sign_in(one) -> dict:
         # Of the two, the key check tests this computer's GitHub sign-in, which the ``keys`` read has as a row of its own.
-        about = named(SIGN_IN, one.source, one.test, None) if one.service == "github" else {
+        about = named(SIGN_IN, one.source, one.test, None, one.users) if one.service == "github" else {
             "id": None, "place": _PLACES.get(one.source.level), "place_bot": one.source.owner or None,
             "set": one.source.set if one.key else None,  # whether an account is signed in is not known
             "state": None, "checked_at": None, "since": None, "why": None, "fix_key": None, "help": None}
@@ -400,41 +445,61 @@ def _screen(listing) -> dict:
                 "refused": [{"bot": bot, "since": refusal.since, "sign_in": refusal.sign_in}
                             for bot, refusal in one.refused.items()]}
 
-    lists = {bot: {entry.name for entry in its.connectors} for bot, its in settings.items()}
+    def lists_of(bot: str, its) -> set[str]:
+        """The connectors that ``bot`` has: each by the file that its settings name, and none for a name without one."""
+        names: set[str] = set()
+        for entry in its.connectors:
+            found = {server.name for _, server in connectors.wired(paths, [entry])} | {
+                guide.name for guide in connectors.guides(paths, [entry.name])}
+            if not found:  # the name stays out: a key that was pasted there has no file either
+                unknown("connector", "not_found", bot=bot)
+            if not all(map(_is_a_name, found)):
+                unknown("connector", "not_a_name", bot=bot)
+            names |= set(filter(_is_a_name, found))
+        return names
+
+    lists = {bot: lists_of(bot, its) for bot, its in settings.items()}
+    nameable = [row for row in listing.rows if _is_a_key(row.key)]
+    if len(nameable) < len(listing.rows):
+        unknown("key", "not_a_name")
     rows: dict[str, list] = {}
-    for row in listing.rows:
+    for row in nameable:
         for service in {_service(origin) for origin in row.origins} - {None}:
-            rows.setdefault(service, []).append(row)
+            if _is_a_name(service):  # of one that isn't, its bot is named above
+                rows.setdefault(service, []).append(row)
     has = sorted({name for names in lists.values() for name in names} | set(rows))
+    for name in has:
+        if _unusable(paths, name):
+            unknown("connector", "unreadable", service=name)
     services = [{"id": name, "name": connectors.title(paths, name),
                  "bots": sorted({bot for bot, names in lists.items() if name in names}
                                 | {user.bot for row in rows.get(name, ()) for user in row.users}),
                  "keys": [key(row) for row in rows.get(name, ())]} for name in has]
-    other_keys = [{**key(row), "used_for": sorted(
-        ({"kind": origin.partition("/")[0], "name": origin.partition("/")[2]} for origin in row.origins),
-        key=lambda use: (use["kind"], use["name"]))}
-        for row in listing.rows if not any(_service(origin) for origin in row.origins)]
+    def used_for(origin: str) -> dict:
+        kind, _, what = origin.partition("/")
+        return {"kind": kind, "name": what if _is_a_name(what) else None}
+
+    other_keys = [{**key(row), "used_for": sorted(map(used_for, row.origins), key=lambda use: (use["kind"], use["name"] or ""))}
+                  for row in nameable if not any(_service(origin) for origin in row.origins)]
     sign_ins = [sign_in(one) for one in listing.sign_ins]
 
-    as_app = sorted(one.bot for one in listing.github if one.gh.has(APP) or one.git.has(APP) or APP in one.servers)
     app, linked = listing.app, None
+    # By its settings a bot signs in as an App, and only its values say which: one with values of its own has another.
+    as_app = sorted(one.bot for one in listing.github if app is not None and (app.number or app.key or app.installation)
+                    and one.bot in app.bots and (one.gh.has(APP) or one.git.has(APP) or APP in one.servers))
     if app is not None and app.number and app.key:
         linked = ("in_use" if as_app else "linked_unused") if app.installation else "waits"
     elif app is not None and not (app.number or app.key or app.installation):
         linked = "not_linked"
 
-    def unknown(what: str, why: str, bot: str | None = None, tool: str | None = None) -> dict:
-        return {"what": what, "why": why, "bot": bot, "tool": tool}
-
-    cannot_tell = [unknown("tool", "unreadable", bot, tool) for bot, tool in sorted(listing.unread)]
+    for bot, tool in sorted(listing.unread):
+        unknown("tool", "unreadable", bot=bot, tool=tool if _is_a_name(tool) else None)
     if listing.unrecorded:
-        cannot_tell.append(unknown("last_tests", "unreadable"))
+        unknown("last_tests", "unreadable")
     elif listing.problems is None:
-        cannot_tell.append(unknown("problems", "unreadable"))
-    if out_of_shape:
-        cannot_tell.append(unknown("problems", "not_in_shape"))
+        unknown("problems", "unreadable")
     if linked is None:
-        cannot_tell.append(unknown("github", "not_read" if app is None else "partly_saved"))
+        unknown("github", "unreadable" if app is None else "partly_saved")
     return {
         "fleet": fleet, "services": services, "other_keys": other_keys, "github": {"state": linked, "bots": as_app},
         "sign_ins": sign_ins,
@@ -452,7 +517,8 @@ def list_keys(args) -> CommandOutput:
     if for_screen and args.bot:
         raise CommandFailure("invalid_argument", "a screen's form of the list is of a whole team, so it takes no --bot")
     with reading("which keys the bots use cannot be told"):
-        listing = read_listing(root=resolve_paths(root=args.root).root, fleet=args.fleet, bot=args.bot)
+        listing = read_listing(root=resolve_paths(root=args.root).root, fleet=args.fleet, bot=args.bot,
+                               look_s=_LOOK_FOR_A_SCREEN if for_screen else None)
     if for_screen:
         return CommandOutput(_screen(listing))
     by_bot = is_generated_caller()

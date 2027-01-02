@@ -517,7 +517,7 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
         crew.paths = crew.contexts[0].paths = replace(crew.paths, package=replace(crew.paths.package, library=catalog))
         staged.setattr(problems_read, "_teams", lambda *_: {CREW: True})
 
-        def listed(root, _package, fleet):
+        def listed(root, _package, fleet, until):
             printed = io.StringIO()
             with redirect_stdout(printed):
                 failed = cli(["--root", str(root), "--fleet", fleet, "connector", "keys", "list", "--json", "--for-screen"])

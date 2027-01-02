@@ -168,11 +168,13 @@ class OnGithub:
 
 @dataclass(frozen=True)
 class OwnApp:
-    """What the team's own level has of a GitHub App: whether each of its three values is there."""
+    """What the team's own level has of a GitHub App: whether each of its three values is there, and the ``bots`` that
+    have none of the three from anywhere else, so that whoever signs in as an App does it as this one."""
 
     number: bool
     installation: bool
     key: bool
+    bots: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -192,7 +194,7 @@ class Listing:
     problems: dict[str, dict] | None = None
     #: The answers that ``rows`` have their last tests from, or None.
     last: LastRun | None = field(default=None, repr=False)
-    #: None when no bot's levels say it.
+    #: None when it can't be told, as with a file of the team that can't be read.
     app: OwnApp | None = None
     #: The team that this is the list of: its settings, and where its files and the catalog of connectors are.
     context: object = field(default=None, repr=False)
@@ -211,10 +213,11 @@ def in_words(level: str, owner: str = "", file: object = "fleet.yaml") -> str:
             CHANNEL: f"the Telegram channel of {owner}", SETTINGS: "a Claude settings file"}[level]
 
 
-def read_listing(*, root: Path, fleet: str | None, bot: str | None = None) -> Listing:
+def read_listing(*, root: Path, fleet: str | None, bot: str | None = None, look_s: float | None = None) -> Listing:
     """The keys of the fleet's bots, or of ``bot`` alone. Raises ``credentials.DeclarationsUnreadable`` or
     ``env_tiers.ResolverUnavailable`` when it cannot tell which keys there are; any other part that cannot be read
-    is said to be, beside the rest."""
+    is said to be, beside the rest. ``look_s`` is for who can't wait as long as a terminal does: a bot whose session
+    doesn't answer in that time was not seen."""
     context, origin = resolve_operation_scope(root=root, fleet=fleet)
     paths, config = context.paths, context.fleet
     if origin is not None and origin.fleet.name != config.name:
@@ -223,7 +226,7 @@ def read_listing(*, root: Path, fleet: str | None, bot: str | None = None) -> Li
     bots = sorted(config.bots) if bot is None else [bot]
     # The order of `KeyChange.look`: the stops, the sessions, the files, and the sessions again.
     stopping = {one for one in bots if _is_stopping(paths.root, paths.bot_runtime(one))}
-    look = Look(paths.root, config.name)
+    look = Look(paths.root, config.name, *(() if look_s is None else (look_s,)))
     declared = declared_and_resolved(config, paths)
     plan = plan_fleet(paths, config, declared=declared)
     last, unrecorded, problems = None, None, None
@@ -278,8 +281,8 @@ def read_listing(*, root: Path, fleet: str | None, bot: str | None = None) -> Li
     signed = [*_github(plan, bots, stopping, last, unrecorded), *signed]
     github = [_on_github(context, plan, one, *declared[one], stops_at) for one in bots]
     return Listing(config.name, sorted(rows.values(), key=_order), signed, github, unread, unrecorded, config.manager,
-                   origin.bot_id if origin is not None else None, problems=problems, last=last, app=_own_app(declared),
-                   context=context)
+                   origin.bot_id if origin is not None else None, problems=problems, last=last,
+                   app=_own_app(declared, plan), context=context)
 
 
 def _order(row: Row):
@@ -330,15 +333,23 @@ def _used_for(name: str, needs, targets) -> set[str]:
     return set(map(_label, _origins(name, needs, targets)))
 
 
-def _own_app(declared) -> OwnApp | None:
+def _own_app(declared, plan) -> OwnApp | None:
     """What the team's own level has of a GitHub App, by the levels of one of its bots: every bot of a team reads that
-    level. Nothing is asked of GitHub, and no value is kept."""
-    values = next((values for _needs, values in declared.values()), None)
+    level. Of a bot with a level that can't be read, or with a line that may set one of the three in a form nobody here
+    can read, nothing is taken: None when that is so of each. Nothing is asked of GitHub, and no value is kept."""
+    names = (NUMBER, INSTALLATION, KEY)
+
+    def clear(values) -> bool:
+        return not any(isinstance(said := _bot_value(plan.session, values, name), Answer) and said.result != "missing"
+                       for name in names)
+
+    values = next((values for _needs, values in declared.values() if clear(values)), None)
     if values is None:
         return None
     levels = getattr(values, "levels", None) or values
-    return OwnApp(*(dict(getattr(levels.get(name), "assignments", ())).get("fleet") is True
-                    for name in (NUMBER, INSTALLATION, KEY)))
+    return OwnApp(*(dict(getattr(levels.get(name), "assignments", ())).get("fleet") is True for name in names),
+                  frozenset(bot for bot, (_needs, values) in declared.items()
+                            if all((found := values.get(name)) is None or found.tier == "fleet" for name in names)))
 
 
 def _label(origin: str) -> str:
