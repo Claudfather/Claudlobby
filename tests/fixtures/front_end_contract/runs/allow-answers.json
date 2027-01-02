@@ -19,7 +19,7 @@
       }
     },
     "said-no": {
-      "about": "The card: the team, the name the person has there (`alias`), whose permission it is, and in `effects` what the yes does and how long it lasts. Nothing changed.",
+      "about": "The card: the team, the name the person has there (`alias`), whose permission it is, and in `effects` what the yes does, what a bot makes of an answer and how long it lasts. Nothing changed.",
       "world": "question_answers",
       "request": {
         "allow_answers": {

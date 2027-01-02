@@ -153,7 +153,29 @@ def test_a_person_the_records_no_longer_know_is_refused(press, monkeypatch):
         return SimpleNamespace(host_uid="host_" + "0" * 32, fleet_uid=found.fleet_uid, caller=found.caller)
     monkeypatch.setattr(team_answer, "_context", elsewhere)
     press.refuses("no_alias")
+
+    def another_team(root, package, fleet, alias):
+        found = real(root, package, fleet, alias)
+        other = found.fleet_uid[:-1] + ("1" if found.fleet_uid.endswith("0") else "0")
+        return SimpleNamespace(host_uid=found.host_uid, fleet_uid=other, caller=found.caller)
+    monkeypatch.setattr(team_answer, "_context", another_team)
+    press.refuses("no_alias")
     assert press.held("answer") is None
+
+
+def test_a_team_whose_recorded_names_cannot_be_read_is_told_to_try_again(press, monkeypatch):
+    """Nobody can say whose such a team is. That is no refusal of the person, and no fault of the page."""
+    from claudlobby import activation_identity
+    from claudlobby.activation_state import ActivationError
+    from claudlobby.plane.owner_access import AccessUnavailable
+    door.allow(press.fixture, "message")
+
+    def unreadable(*given, **how):
+        raise ActivationError("no recorded names")
+    monkeypatch.setattr(activation_identity, "read_current_identity_bindings", unreadable)
+    with pytest.raises(AccessUnavailable):
+        press()
+    assert press.channel.cards == [] and press.held("answer") is None
 
 
 def _changes(press, monkeypatch, what):

@@ -399,7 +399,8 @@ The `allow_answers` intent lets the connected person answer the questions of one
 `{"fleet"}`. It is for a team whose start allowed messages alone. It is refused `not_here` and `not_started`, then by the started
 computer's operator gate, then by `plan_answers` in `plane/answers_allow.py`, which lists those refusals in order. Its one card,
 `allow_answers`, names the team, the name the person has there, and the owner, workspace and website user whose permission it is,
-and says how long it lasts. Its yes carries that name, as a team's start does. The permission is then written for the person that
+and says what a bot makes of an answer and how long it lasts. Its yes carries that name, as a team's start does. The permission is
+then written for the person that
 the team's permission for messages holds, in one transaction with the check that the owner, the link, the committed configuration
 and that permission are still what the card stood on; the answer is `answers_allowed`. Nobody is registered, no update is
 dispatched and no bot restarts. Where answers are allowed already there is no card. No intent takes the permission back:
