@@ -488,11 +488,23 @@ def _begins(name: str) -> re.Pattern[str]:
 
 
 def assignment_names(path: Path) -> set[str]:
-    """Names only, by the same rule that recognizes a key for removal."""
+    """Names read at startup, including an account selector the pane's shell may set."""
     if not path.is_file():
         return set()
+    raw = _present(path)
     begins = _begins(r"([A-Za-z_][A-Za-z0-9_]*)")
-    return {match[1] for line in _present(path).decode("utf-8").split("\n") if (match := begins.match(line))}
+    names = {match[1] for line in raw.decode("utf-8").split("\n") if (match := begins.match(line))}
+    # The pane sources whole statements, including a second assignment on an
+    # export line. Ask the writer's read-only classifier whether removing the
+    # selector would change anything or be ambiguous. Never source the file.
+    selector = "CLAUDE_CONFIG_DIR"
+    if selector not in names:
+        try:
+            if _with_line(raw, selector, "", path) != raw:
+                names.add(selector)
+        except CommandFailure:
+            names.add(selector)
+    return names
 
 
 def lines_for(path: Path, name: str) -> list[str]:

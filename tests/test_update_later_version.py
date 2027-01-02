@@ -155,14 +155,30 @@ def test_incoming_version_catches_lost_repo_trust_before_saving_a_render(case, m
         assert not (case.root / "state/update-work/render").exists()
 
 
-def test_named_restart_refuses_a_team_account_override_before_dispatch(case, monkeypatch):
+def test_named_restart_refuses_a_team_account_override_before_dispatch(tmp_path, monkeypatch):
+    from tests.test_update_addition import _start, _team
+
+    case = _computer(tmp_path, monkeypatch, owner="on")
+    _reads_the_levels(monkeypatch)
+    home = Path.home()
+    manifest, content = next(iter(_team(case).items()))
+    content = content.replace(bytes(home / "account"), bytes(home / ".claude"))
+    _start(case, files={manifest: content})
+    assert case.run_job()["phase"] == "done"
+    _recorded_source(case, tmp_path)
+    implicit = (home / ".claude.json").read_bytes()
+    assert json.loads(implicit)["hasCompletedOnboarding"]
+    explicit = home / ".claude/.claude.json"
+    explicit.parent.mkdir(exist_ok=True)
+    explicit.write_text("{}")
+    _stages_end_as_processes(monkeypatch)
     alerts = []
     monkeypatch.setattr(updater, "_send_notice", lambda store, door, text:
                         alerts.append(text) or ("carrier_accepted", "test"))
     before, runs = read_update(case.installation), list(case.dispatches)
     publication = read_current_config(case.root, installation=case.installation)
     level = case.root / "local/web-app/.env"
-    override = f"export CLAUDE_CONFIG_DIR='{Path.home()}/account'\n"
+    override = f"export TEAM_LABEL=ops CLAUDE_CONFIG_DIR='{home}/.claude'\n"
     level.write_text(override)
     with pytest.raises(updater.UpdateError, match="CLAUDE_CONFIG_DIR"):
         _apply(case, target=before["target"])
@@ -172,6 +188,8 @@ def test_named_restart_refuses_a_team_account_override_before_dispatch(case, mon
     assert after["request_id"] == before["request_id"] and after["phase"] == "done" and not after["maintenance"]
     assert read_current_config(case.root, installation=case.installation) == publication
     assert case.dispatches == runs and level.read_text() == override
+    assert Path(manifest).read_bytes() == content
+    assert explicit.read_text() == "{}" and (home / ".claude.json").read_bytes() == implicit
 
 
 def test_same_version_checks_only_an_actual_restart(case, monkeypatch, capsys):

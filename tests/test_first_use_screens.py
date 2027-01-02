@@ -49,6 +49,8 @@ def test_rolling_restart_uses_the_published_team_on_both_passes(cold, tmp_path):
                               env=constructed_env(HOME=tmp_path, CLAUDLOBBY_ROOT=root, CLAUDLOBBY_CLI=installation.cli),
                               capture_output=True, text=True, timeout=30)
 
+    level = root / "runtime/bots/worker/.env"
+    level.write_text("export NOTE='Leave CLAUDE_CONFIG_DIR= alone' # CLAUDE_CONFIG_DIR=comment\n")
     run = roll()
     assert run.returncode == 0, run.stderr
     assert (tmp_path / "restarted").read_text().splitlines() == ["manager", "worker"]
@@ -56,15 +58,20 @@ def test_rolling_restart_uses_the_published_team_on_both_passes(cold, tmp_path):
 
     (tmp_path / "restarted").unlink()
     # Spelling out even the usual directory selects a different Claude state file.
-    level = root / "runtime/bots/worker/.env"
-    override = f"export CLAUDE_CONFIG_DIR='{tmp_path}/.claude'\n"
-    level.write_text(override)
-    run = roll()
-    assert run.returncode == 1 and "CLAUDE_CONFIG_DIR" in run.stderr and str(tmp_path) not in run.stderr
-    assert (tmp_path / "alerts").read_text().splitlines() == [run.stderr.strip()]
-    assert not (tmp_path / "restarted").exists() and level.read_text() == override
+    explicit = tmp_path / ".claude/.claude.json"
+    explicit.parent.mkdir(exist_ok=True)
+    explicit.write_text("{}")
+    implicit = (tmp_path / ".claude.json").read_bytes()
+    for prefix in ("export ", "export TEAM_LABEL=ops "):
+        override = f"{prefix}CLAUDE_CONFIG_DIR='{tmp_path}/.claude'\n"
+        level.write_text(override)
+        run = roll()
+        assert run.returncode == 1 and "CLAUDE_CONFIG_DIR" in run.stderr and str(tmp_path) not in run.stderr
+        assert (tmp_path / "alerts").read_text().splitlines() == [run.stderr.strip()]
+        assert not (tmp_path / "restarted").exists() and level.read_text() == override
+        assert explicit.read_text() == "{}" and (tmp_path / ".claude.json").read_bytes() == implicit
+        (tmp_path / "alerts").unlink()
     level.unlink()
-    (tmp_path / "alerts").unlink()
 
     # The same answers no longer cover the workspace once a repository encloses both bots.
     subprocess.run(["git", "init", "-q", root], env=constructed_env(), check=True)
