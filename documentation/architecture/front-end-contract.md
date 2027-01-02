@@ -899,7 +899,9 @@ and every code the choices can be refused with.
   run ends as `preview_lapsed` and a new press brings a new card. (Every first start says `preview_lapsed`; a team or a bot
   added later says `plan_changed` for the same thing.) On the computer it stays open for as long as the run may
   last, 30 minutes; the website's page has to leave it open that long too.
-- **The mission is not a message.** Nothing is sent for the person. The lead greets them and asks what to do first.
+- **The mission is not a message.** Nothing is sent for the person. The lead greets them once: with a mission it
+  says what it takes the mission to be and asks one first question about it, and without one it asks what to do
+  first. The card's line for it is "Send you one first message, with one first question."
 - **The person can write before every bot is up.** `context` can answer 200 while `team.start.state` still reads
   `launching`: the computer allows messages as soon as the lead is up, and the lead's greeting can arrive then. While
   it reads `launching`, write only to the lead, or to a bot that `presence` shows up. `failed` can come with messages

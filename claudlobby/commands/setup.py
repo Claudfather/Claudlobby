@@ -198,6 +198,14 @@ TEAM_KICKOFF = (
     + _OPENING + "project-team rules say.")
 
 
+#: What the greeting says: who writes, and a first question. With a mission it is about that mission, so that the
+#: person's first answer moves the work; the lead still starts nothing by itself. Who does the work follows it
+#: (``kickoff``). ``team_from_choices._SAID_THEN`` has what stood here before.
+GREETING = ("in two or three short, plain sentences in your own words. Say who you are and name the team. If the team "
+            "has a mission, say in one sentence what you take it to be, and ask the one question whose answer lets the "
+            "work on it begin. If it has none, ask them what they want ")
+
+
 def kickoff(alone: bool) -> str:
     """The first prompt's greeting for the lead of a team made from a person's choices.
 
@@ -209,8 +217,7 @@ def kickoff(alone: bool) -> str:
     asks = "Its mission, if it has one, is there too. Do not start on it by yourself."
     return ("If your person gave you and the team names, your instructions say them. "
             f"{you} {asks} Before you wait, once: greet the person who started the team "
-            "in one or two short, plain sentences in your own words. Say who you are, name the team, and ask them what "
-            f"they want {'you' if alone else 'the team'} to do first. Write each name letter for "
+            f"{GREETING}{'you' if alone else 'the team'} to do first. Write each name letter for "
             "letter, with every mark. " + _OPENING + ("rules say." if alone else "team rules say."))
 
 

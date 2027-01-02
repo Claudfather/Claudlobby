@@ -289,7 +289,7 @@
             "can": [
               "Run commands on this computer as example.",
               "Look things up on the web.",
-              "Send you one first message, asking what to do first."
+              "Send you one first message, with one first question."
             ],
             "asks_first": [
               "deploying",
@@ -416,7 +416,7 @@
               "Change files in their own copies of the project, on branches of their own.",
               "Install what the project needs, and run its tests and build.",
               "Write to each other and hand work on.",
-              "Send you one first message, asking what to do first."
+              "Send you one first message, with one first question."
             ],
             "asks_first": [
               "adding work to your project",
@@ -544,7 +544,7 @@
               "Change files in their own copies of the project, on branches of their own.",
               "Install what the project needs, and run its tests and build.",
               "Write to each other and hand work on.",
-              "Send you one first message, asking what to do first."
+              "Send you one first message, with one first question."
             ],
             "asks_first": [
               "adding work to your project",
@@ -996,7 +996,7 @@
               "Change files in their own copies of the project, on branches of their own.",
               "Install what the project needs, and run its tests and build.",
               "Write to each other and hand work on.",
-              "Send you one first message, asking what to do first."
+              "Send you one first message, with one first question."
             ],
             "asks_first": [
               "adding work to your project",
@@ -1128,7 +1128,7 @@
               "Change files in their own copies of the project, on branches of their own.",
               "Install what the project needs, and run its tests and build.",
               "Write to each other and hand work on.",
-              "Send you one first message, asking what to do first."
+              "Send you one first message, with one first question."
             ],
             "asks_first": [
               "adding work to your project",

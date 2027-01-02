@@ -554,6 +554,11 @@ def test_the_greeting_fits_the_team_and_holds_after_a_change(alone, says):
     assert f"If your person gave you and the team names, your instructions say them. {says} Its mission, if it has one, is there too." in said
     assert _render_startup_prompt(said, config, config) == said, "nothing in it is left for the template"
     assert "Write each name letter for letter, with every mark." in said
+    # With a mission the first question is about it. Without one it asks what to do first, as before.
+    assert ("If the team has a mission, say in one sentence what you take it to be, and ask the one question whose answer "
+            "lets the work on it begin. If it has none, ask them what they want "
+            f"{'you' if alone else 'the team'} to do first.") in said
+    assert "Do not start on it by yourself." in said and "in two or three short, plain sentences" in said
 
 
 def _codes(module):

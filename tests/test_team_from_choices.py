@@ -310,6 +310,19 @@ def test_the_first_words_of_any_version_give_way_to_those_of_a_lead(made, words,
     assert _grown(made, "chief", older)[1] == made(_choices(["cast.max", "cast.ivo"]))[0].content
 
 
+def test_a_greeting_from_before_it_took_up_the_mission_gives_way_too(made):
+    """Until then the lead asked only what to do first. Such a team still gets another bot."""
+    from claudlobby.team_from_choices import _SAID_THEN
+    then, now = _SAID_THEN[-1]
+
+    def older(team):
+        said = team["bots"]["pat0"]["startup_prompt"]
+        assert said.count(now) == 1 and then not in said
+        team["bots"]["pat0"]["startup_prompt"] = said.replace(now, then)
+    assert _grown(made, "chief", older)[1] == made(_choices(["cast.max", "cast.ivo"]))[0].content
+    assert all(then in went_on(which) for which in ("alone", "builder", "three")), "the kept files have the earlier words"
+
+
 def test_a_team_that_an_earlier_version_made_gets_another_bot(made):
     """Its lead was told to leave the apostrophe of a name out. But for one line the file is that of the whole team made today."""
     before = made_before(made, "alone")
@@ -417,7 +430,7 @@ def test_the_card_says_what_the_file_holds(made):
         "Run commands on this computer as example.", "Look things up on the web.",
         "Change files in their own copies of the project, on branches of their own.",
         "Install what the project needs, and run its tests and build.", "Write to each other and hand work on.",
-        "Send you one first message, asking what to do first."]
+        "Send you one first message, with one first question."]
     assert (card["nobody_checks"], card["nobody_changes"], card["gaps"]) == (False, False, [])
     assert card["asks_first"] == ["adding work to your project", "deploying", "spending money", "deleting data",
                                   "sending a message to anyone outside the team"]
