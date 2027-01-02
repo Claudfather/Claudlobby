@@ -8,6 +8,8 @@ Use a local operator terminal outside a bot or managed-service context. Choose t
 
 Provision Git, CPython 3.10 or newer with working `venv` and `ssl`, `tmux`, `jq`, Claude Code, and a working native **user** manager (launchd on macOS or systemd user services on Linux). On Debian, creating a venv may require the administrator-provided `python3-venv` package. Unattended Linux operation also needs administrator-configured user lingering. Setup installs none of those prerequisites and never invokes `sudo`. If setup stops, or macOS asks a question, see [Help with setup](runbooks/setup-troubleshooting.md).
 
+Some connectors run on this computer and need one more program: most of those need Node.js (`npx`), a few need uv (`uvx`). The `revenue-web-app` template has one, `github`, which needs Node.js. Without the program setup goes on and says `npm not found` or `uv not found`, but the bots don't get that connector's tools. [Where to get both](runbooks/setup-troubleshooting.md#programs).
+
 ### Prove the Python executable once
 
 Set `PYTHON` to an explicit executable outside the future installation and data directories. Keep the resolved path printed by this check. A version string or `import venv` alone does not prove that a usable environment can be created.
@@ -26,14 +28,21 @@ Stop if any check fails. Remove only your own probe directory afterward.
 
 Obtain a trusted source checkout or source export containing the Python package. It is needed to run the stdlib bootstrap module, not as the eventual runtime. Supply the trusted remote and ref explicitly; setup does not discover a latest version or an ambient repository. The ref resolves once to a full commit and retries retain that commit.
 
-Set these values to your own absolute paths and trusted inputs. `INSTALL` and `DATA` must not overlap each other or the independent host interpreter. The bootstrap command runs from `TRUSTED_SOURCE`; do not add `-I` to that module invocation because isolation hides the source module.
+Claudlobby's own repository is `https://github.com/Claudfather/Claudlobby.git`, and a clone of it is such a checkout. The ref decides which version you get and how later ones come:
+
+- **The newest version that passed every test** is what the commands below take. Its full commit is in the file [`version` on the branch `tested`](https://github.com/Claudfather/Claudlobby/blob/tested/version). Later, [`update`](fleet-update-lifecycle.md#a-fixed-commit) goes on to each newer version that has passed them too.
+- **`main`** is the newest version. It may still wait for some of its tests. `update` works the same from there.
+- **A release tag**, such as `0.1.4`, is exactly that version, but `update` never goes on from there: you name each later version yourself.
+
+Set the folders to your own absolute paths. `REMOTE` and `REF` name the tested version of Claudlobby's own repository; change them if you trust another source or want another version. `git checkout` puts the clone on that version too, so use one without work of your own in it, and run `git fetch origin` in it first if it isn't new. Keep the commit that is printed: a retry needs the same one, and the file can name a newer one by then. If none is printed, stop there. `INSTALL` and `DATA` must not overlap each other or the independent host interpreter. The bootstrap command runs from `TRUSTED_SOURCE`; do not add `-I` to that module invocation because isolation hides the source module.
 
 ```bash
 TRUSTED_SOURCE="/absolute/trusted/claudlobby-source"
 INSTALL="/absolute/new/claudlobby-installation"
 DATA="/absolute/new/claudlobby-data"
-REMOTE="https://example.invalid/your-trusted/claudlobby.git"
-REF="your-reviewed-ref"
+REMOTE="https://github.com/Claudfather/Claudlobby.git"
+REF=$(git -C "$TRUSTED_SOURCE" show origin/tested:version)
+git -C "$TRUSTED_SOURCE" checkout --quiet --detach "$REF" && echo "$REF"
 (cd "$TRUSTED_SOURCE" && "$PYTHON" -B -m claudlobby.bootstrap \
   --installation "$INSTALL" --root "$DATA" \
   --remote "$REMOTE" --ref "$REF" --interpreter "$PYTHON" --json)
@@ -69,6 +78,15 @@ CONFIG="/absolute/private/fleet.yaml"
 Alternatively, the [first-team template](first-team-setup.md) creates a lead, engineer and reviewer for an explicitly approved repository or local project and scope. The local-project option needs no GitHub/PAT; it still requires provider/native approval. Choose one fleet setup command, not both.
 
 `--plan-only` prepares the real update record, candidate configuration and dependencies. It requires the native directory and starts no native updater or agents. Review the returned request ID, target revision, configuration fingerprint, candidate configuration and consumer scope. This is a retained operation, not a disposable preview. Do not rerun fleet setup to replace it.
+
+The printed plan is long, about 340 KB for a team of three. This shows the request ID, target revision, configuration fingerprint and each service and job:
+
+```bash
+"$CLI" --root "$DATA" host update status --full --json |
+  jq '.update | {request_id, target, config_fingerprint, services: (.scope | keys)}'
+```
+
+The candidate configuration is the team's file, `$DATA/local/<fleet>/fleet.yaml`, here `$DATA/local/example/fleet.yaml`.
 
 The terminal also lists what the check of the configuration warned about, with missing credentials first. For example, `[env-unset] example/lead: TELEGRAM_BOT_TOKEN_LEAD: a required var resolves to no value at any .env tier` means that the bot `lead` can't reach Telegram yet. No warning stops the setup. Save a missing token in the team's `.env` file, as step 1 says, before you continue: a bot reads that file when it starts, so nothing has to be prepared again.
 

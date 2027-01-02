@@ -16,6 +16,10 @@ from ..reference_hints import APPLY_SETTINGS
 from ..setup_observations import RUNTIME_EXECUTABLES
 from ._setup_parsers import PROJECT_TEAMS, READY_MADE_TEAMS, TEMPLATES
 
+#: Where to get each program that setup needs.
+_PROGRAMS = ("https://github.com/Claudfather/Claudlobby/blob/main/"
+             "documentation/runbooks/setup-troubleshooting.md#programs")
+
 
 def _root(args, *, create: bool = False) -> Path:
     if args.root is None:
@@ -46,7 +50,8 @@ def _host_setup(args) -> CommandOutput:
     # Without jq, a start does not enter the first-run answers of a browser installation, and says nothing of it.
     missing = [binary for binary in RUNTIME_EXECUTABLES if shutil.which(binary) is None]
     if missing:
-        raise CommandFailure("unavailable", "unavailable: required bot runtime executable: " + ", ".join(missing))
+        raise CommandFailure("unavailable", "unavailable: required bot runtime executable: " + ", ".join(missing),
+                             hint=f"install what is missing and run host setup again; where to get each one: {_PROGRAMS}")
     root = _root(args, create=True)
     hint = "inspect the retained installation and retry host setup with the same explicit inputs"
     try:
