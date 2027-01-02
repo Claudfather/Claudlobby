@@ -66,7 +66,7 @@ def test_a_ready_line_ends_the_wait_half_a_second_after_it_is_written_at_the_lat
 SIDE_LOOK = f"""
 bot=$2 naps=$3 looks=$8
 sleep() {{ echo "$1" >> "$naps"; }}
-eval "$7() {{ echo look >> \"\$looks\"; $9; }}"
+eval "$7() {{ echo look >> $looks; $9; }}"
 echo "t $6" >> "$bot/logs/startup.log"
 if wait_bridge_ready "$bot" "$4" {FENCE} "$5"; then rc=0; else rc=$?; fi
 echo "$rc ${{WAIT_BRIDGE_READY_OUTCOME:-none}}"
@@ -79,7 +79,8 @@ echo "$rc ${{WAIT_BRIDGE_READY_OUTCOME:-none}}"
 ])
 def test_the_looks_that_start_other_programs_keep_their_pace_of_three_seconds(tmp_path, line, look, answers):
     """A bot that never gets ready is read twice a second, and asked about its token or its first-use screen only at
-    every sixth look, the first included: at 0, 3 and 6 seconds of a limit of 7, as before the wait got finer."""
+    every sixth look, the first included, and at the last: at 0, 3, 6 and 7 seconds of a limit of 7, so the wait
+    never ends without having asked why."""
     bot, naps, looks = tmp_path / "bot", tmp_path / "naps", tmp_path / "looks"
     (bot / "logs").mkdir(parents=True)
     (bot / "logs" / "startup.log").write_text(f"t {FENCE}\n")
@@ -91,4 +92,4 @@ def test_the_looks_that_start_other_programs_keep_their_pace_of_three_seconds(tm
                        env=constructed_env(HOME=tmp_path / "home"), capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
     assert r.stdout.split() == ["1", "none"]
-    assert naps.read_text().split() == [HALF] * 14 and looks.read_text().split() == ["look"] * 3
+    assert naps.read_text().split() == [HALF] * 14 and looks.read_text().split() == ["look"] * 4

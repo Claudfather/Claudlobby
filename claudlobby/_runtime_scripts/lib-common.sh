@@ -2237,8 +2237,10 @@ wait_bridge_ready_state() {
 # 3 s before, so a ready bot was seen up to 3 s late and a ceiling of 7 waited 9.
 # Only the read of the log runs at every look. The two looks that start other
 # programs (is the token there, does a first-use screen stand) keep their old
-# pace of one in six looks, every 3 s, the first look included: a bot that
-# never gets ready must not cost a small computer six times the processes.
+# pace of one in six looks, every 3 s, the first look included, and run at
+# the last look too: a bot that never gets ready must not cost a small
+# computer six times those processes, and a wait that ends at its limit has
+# always asked why.
 # The waits are counted and no clock is read, so the wait lasts its ceiling
 # plus the time the looks themselves take.
 #
@@ -2250,7 +2252,7 @@ wait_bridge_ready_state() {
 wait_bridge_ready() {
     local bot_dir="${1:?Usage: wait_bridge_ready <bot_dir> <ceiling_s> <fence_token>}"
     local ceiling="${2:-180}" token="${3:?wait_bridge_ready needs a fence token}"
-    local outcome="${4:-channel}" log="$bot_dir/logs/startup.log" waits=0 after
+    local outcome="${4:-channel}" log="$bot_dir/logs/startup.log" waits=0 after asks
     WAIT_BRIDGE_READY_OUTCOME=
     case "$outcome" in channel|no_handle|expected_no_token) ;; *) return 2 ;; esac
     while :; do
@@ -2275,15 +2277,19 @@ wait_bridge_ready() {
                         WAIT_BRIDGE_READY_OUTCOME=session; return 0 ;;
                 esac ;;
         esac
+        # The looks that start other programs: at every sixth look, and at the
+        # last one, so a wait never ends at its limit without having asked why.
+        asks=0
+        if [ "$((waits % 6))" -eq 0 ] || [ "$((waits / 2))" -ge "$ceiling" ]; then asks=1; fi
         case "$after" in
             *BRIDGE_REFUSED*) WAIT_BRIDGE_READY_OUTCOME=refused; return 1 ;;
             *BRIDGE_UNVERIFIED*) WAIT_BRIDGE_READY_OUTCOME=unknown; return 1 ;;
             *'BRIDGE_MISSING no_token'*)
-                if [ "$((waits % 6))" -eq 0 ] && [ "$(bot_token_state "$bot_dir")" = none ]; then
+                if [ "$asks" = 1 ] && [ "$(bot_token_state "$bot_dir")" = none ]; then
                     WAIT_BRIDGE_READY_OUTCOME=no_token; return 1
                 fi ;;
             *FIRST_USE*)
-                if [ "$((waits % 6))" -eq 0 ]; then
+                if [ "$asks" = 1 ]; then
                     WAIT_BRIDGE_READY_OUTCOME="$(bot_first_use "$bot_dir" || true)"
                     [ -z "$WAIT_BRIDGE_READY_OUTCOME" ] || return 1
                 fi ;;
