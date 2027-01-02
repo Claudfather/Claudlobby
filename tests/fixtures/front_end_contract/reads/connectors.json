@@ -102,7 +102,8 @@
                   "why": null
                 }
               ],
-              "name": "Linear"
+              "name": "Linear",
+              "own_file": false
             }
           ],
           "sign_ins": [
@@ -230,7 +231,8 @@
                   "why": null
                 }
               ],
-              "name": "Linear"
+              "name": "Linear",
+              "own_file": false
             },
             {
               "bots": [
@@ -268,7 +270,8 @@
                   "why": null
                 }
               ],
-              "name": "Railway"
+              "name": "Railway",
+              "own_file": false
             }
           ],
           "sign_ins": [
@@ -396,7 +399,8 @@
                   "why": "rejected"
                 }
               ],
-              "name": "Linear"
+              "name": "Linear",
+              "own_file": false
             },
             {
               "bots": [
@@ -434,7 +438,8 @@
                   "why": null
                 }
               ],
-              "name": "Railway"
+              "name": "Railway",
+              "own_file": false
             }
           ],
           "sign_ins": [
@@ -562,7 +567,8 @@
                   "why": null
                 }
               ],
-              "name": "Linear"
+              "name": "Linear",
+              "own_file": false
             },
             {
               "bots": [
@@ -600,7 +606,8 @@
                   "why": null
                 }
               ],
-              "name": "Railway"
+              "name": "Railway",
+              "own_file": false
             }
           ],
           "sign_ins": [
@@ -719,7 +726,8 @@
               ],
               "id": "github",
               "keys": [],
-              "name": "GitHub"
+              "name": "GitHub",
+              "own_file": false
             },
             {
               "bots": [
@@ -815,7 +823,8 @@
                   "why": null
                 }
               ],
-              "name": "GitHub"
+              "name": "GitHub",
+              "own_file": false
             },
             {
               "bots": [
@@ -860,7 +869,8 @@
                   "why": null
                 }
               ],
-              "name": "Linear"
+              "name": "Linear",
+              "own_file": false
             },
             {
               "bots": [
@@ -898,7 +908,8 @@
                   "why": null
                 }
               ],
-              "name": "Railway"
+              "name": "Railway",
+              "own_file": false
             }
           ],
           "sign_ins": [

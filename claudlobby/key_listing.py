@@ -357,7 +357,7 @@ def _own_app(context, declared, plan, stops_at) -> OwnApp | None:
         """Whether ``bot`` has the team's value, or none at all: another place can give it another App's. None when it can't
         be told, as with a file of its own that can't be read."""
         source = _source(context, plan, bot, name, values, stops_at)
-        if source.set is None or source.stops is not None:
+        if source.unclear or source.stops is not None:
             return None
         return source.level == "fleet" or not source.level
 

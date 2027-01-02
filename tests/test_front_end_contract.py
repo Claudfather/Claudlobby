@@ -512,6 +512,7 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
         (catalog / "connectors" / name / "connector.yaml").write_text(f"title: {title}\nkeys:\n" + "".join(
             f"  {key}:\n    description: A value of this service\n    secret: {str(secret).lower()}\n"
             for key, secret in needs.items()))
+    (catalog / "tools/report").mkdir(parents=True)
     with monkeypatch.context() as staged:
         crew = Crew(at_crew, "http://127.0.0.1:9", staged.setattr, staged.setenv)
         crew.paths = crew.contexts[0].paths = replace(crew.paths, package=replace(crew.paths.package, library=catalog))

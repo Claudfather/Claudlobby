@@ -42,7 +42,7 @@ from tests.fixtures.key_crew import BEFORE, FLEET, KEY, NEW_KEY, OLD_KEY, like
 from tests.package_fixtures import source_package
 from tests.plane_fixtures import plane_root, ro
 from tests.test_connector_keys import crew  # noqa: F401 - a fixture
-from tests.test_connector_keys_list import AT, SET, _answer, _give, _logs_in, _works, listed  # noqa: F401 - a fixture
+from tests.test_connector_keys_list import AT, SET, _answer, _give, _logs_in, _works, keys, listed  # noqa: F401 - two fixtures
 from tests.test_plane_owner_connected_http import PREFIX, connected_http, headers, lent_login, login  # noqa: F401
 from tests.test_plane_owner_workspace_http import HOST, http  # noqa: F401 - a fixture
 from tests.test_plane_problems_read import half_a_record
@@ -128,7 +128,7 @@ def test_a_key_is_under_its_service_with_its_place_its_last_test_and_its_bots(cr
     found = screen()
     assert set(found) == {"fleet", "services", "other_keys", "github", "sign_ins", "could_add", "cannot_tell"}
     assert (found["fleet"], found["other_keys"], found["cannot_tell"]) == ("crew", [], [])
-    assert found["services"] == [{"id": "linear", "name": "Linear", "bots": ["tester", "writer"], "keys": [{
+    assert found["services"] == [{"id": "linear", "name": "Linear", "own_file": False, "bots": ["tester", "writer"], "keys": [{
         "id": f"{KEY}@fleet/crew", "key": KEY, "place": "team", "place_bot": None, "set": True, "state": "works",
         "checked_at": AT.isoformat(), "since": None, "why": None, "fix_key": None, "help": _set_key(),
         # A restart gives the bot that began with the old value the one that is saved now.
