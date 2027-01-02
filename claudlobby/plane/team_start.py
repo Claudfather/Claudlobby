@@ -24,6 +24,10 @@ the card said so (``answers``), and the goal sent once to its lead. A start with
 workspace's Start team) sends nothing on the person's behalf: its team file has no mission, and its
 lead's first prompt has it greet the person and ask what to work on (``commands/setup.py``
 ``TEAM_KICKOFF``), once the finish has let them message each other.
+The finish may do that in a pass of its own before the start is done: once the start's update has
+brought the team's lead up, the computer's waiter runs an early pass that only allows
+(``host_owner_setup._team_finished`` with ``early``). The finish itself follows when the update is done,
+and sends the goal. So a start can read ``launching``, and later ``failed``, with messages allowed.
 ``team_state`` is the parts read's ``team.start``; ``team_added`` is ``start_state``'s marker. Both
 tables live in the owner's access database, created by the first write.
 """
@@ -291,16 +295,20 @@ def _taken_projects(access):
     return taken
 
 
-def _choice_inputs(access, package, asked):
+def _choice_inputs(access, package, asked, shown=None):
     """``_inputs`` for a team a person put together (``asked``: ``{"choices", "team_id"}``). It also binds the card
-    as shown, the website's id for the team and the Claude account folder. Raises ``ChoicesRefused``."""
+    as shown, the website's id for the team and the Claude account folder. Raises ``ChoicesRefused``.
+
+    ``shown``: what the kept plan's card said of the bots' account (``runs_as``). The yes stands on that, so a look at
+    the account that comes out differently a second time (a ``sudo`` that answers late) refuses no yes: it names no
+    part of what the start does."""
     from ..team_from_choices import make
     from ..git_projects import PROJECTS_FOLDER
     from .starter_team import folders
     account = folders()[1]
     made = make(asked["choices"], package, account_directory=account,
                 projects_directory=Path.home().resolve() / PROJECTS_FOLDER,
-                taken_teams=_taken_teams(access, package), taken_projects=_taken_projects(access))
+                taken_teams=_taken_teams(access, package), taken_projects=_taken_projects(access), shown=shown)
     name = made.names.project
     project = None if name is None else {"name": name, "path": str(_project(name))}
     # A first team has no bot beside it, so none restarts. ``answers`` is there only when the page asked for it.
@@ -464,7 +472,7 @@ def start_team(access, plan_id, plan_fingerprint, goal, name, project, asked=Non
         raise AccessDenied("preview_lapsed")
     try:
         if asked:
-            content, inputs = _choice_inputs(access, package, asked)
+            content, inputs = _choice_inputs(access, package, asked, (plan.get("card") or {}).get("runs_as"))
         else:
             content, inputs = _inputs(access, package, goal, project, _project(project))
     except ChoicesRefused:  # what the plan could take, this computer no longer can

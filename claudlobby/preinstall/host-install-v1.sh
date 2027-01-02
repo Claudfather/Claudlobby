@@ -21,7 +21,8 @@
 # for that leaf (settled), for an earlier leaf this script's ledger lists as enough
 # for this revision (optional), or neither (unsettled). Asked with detail_version 1 it
 # also names what it otherwise answers as unavailable, and any of the three asked with closed_version 1
-# names an update that closed itself: see the owner SSH carrier document.
+# names an update that closed itself; update-status asked with bots_version 1 also says which bots the
+# start or update on record has brought up: see the owner SSH carrier document.
 # start-again-status and start-again take the request line of prepare. start-again removes the
 # family folder's never-started files, with those of a start of its own that didn't finish well (on Linux
 # its services too, stopped first), refusing by default; start-again-status writes nothing and takes no
@@ -82,7 +83,8 @@ UPDATE_ACTIONS = {"update-status": "host-update-status-v1", "update": "host-upda
 # Required, then optional, request keys of each update action.
 UPDATE_KEYS = {"update-status": ({"schema_version", "expected_uid"},
                                  {"compare_revision", "ingress_node_key", "system_leaf_sha256",
-                                  "browser_status_version", "expected_update", "detail_version", "closed_version"}),
+                                  "browser_status_version", "expected_update", "detail_version", "closed_version",
+                                  "bots_version"}),
                "update": ({"schema_version", "expected_uid", "expected_installed_revision", "target_revision"},
                           {"closed_version"}),
                "update-continue": ({"schema_version", "expected_uid", "request_id"}, {"closed_version"})}
@@ -182,7 +184,7 @@ def update_binding(value):
 
 
 def browser_request(value):
-    for key in ("detail_version", "closed_version"):
+    for key in ("detail_version", "closed_version", "bots_version"):
         if key in value and (type(value[key]) is not int or value[key] != 1 or "browser_status_version" in value):
             return False
     if "browser_status_version" not in value:
@@ -1374,6 +1376,10 @@ STAGES = {"authorize", "observe-notice", "retire-render", "render", "connectors"
 UNIT_FIELDS = {"quiesce": "stop", "restore": "restore"}
 RUNNERS = {"pending", "entered", "finished"}
 OUTCOMES = {"finished", "unfinished", "refused"}
+# Asked with bots_version: what the updater's record says of each bot that the start or update is to have
+# running, and the form of a team's or a bot's own short name.
+BOT_STATES = {"up", "not_yet", "failed"}
+BOT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 
 
 def installed(home, python, runner, env):
@@ -1590,8 +1596,26 @@ def unsupported_status_option(result, option):
             and result.stderr.splitlines()[-1] == diagnostic)
 
 
-def read_record(runner, env, python, found, confirm=False):
-    # The original record contract, also used by update and update-continue.
+def listed_bots(value):
+    # The updater's own list of the bots that the start or update is to have running, in the order it takes
+    # them: only its projection has one, once the record can tell. None is "can't tell", never "none is up":
+    # an updater from before the list, a phase before the bots are brought up, a record that does not say,
+    # and a list in another form than this script knows. It refuses nothing: the list is an extra.
+    bots = value.get("bots")
+    if not isinstance(bots, list):
+        return None
+    for bot in bots:
+        if (not isinstance(bot, dict) or set(bot) != {"fleet", "bot", "state"}
+                or any(not isinstance(text, str) for text in bot.values())
+                or not BOT_NAME.fullmatch(bot["fleet"]) or not BOT_NAME.fullmatch(bot["bot"])
+                or bot["state"] not in BOT_STATES):
+            return None
+    return bots
+
+
+def read_record(runner, env, python, found, confirm=False, bots=False):
+    # The original record contract, also used by update and update-continue. With bots (update-status
+    # asked with bots_version), the status also has the updater's list of bots, or None.
     for option in (("--browser-status",), ("--full",), ()):
         result = launch(runner, env, python, found, "status", *option, "--json")
         if not option or not unsupported_status_option(result, option[0]):
@@ -1617,6 +1641,10 @@ def read_record(runner, env, python, found, confirm=False):
                 raise ValueError()
             if update is not None:
                 update["units"] = units
+        if bots and update is not None:
+            # An updater that answers --full or less is older than the list, and no phase before the
+            # restore has brought a bot up.
+            update["bots"] = listed_bots(value) if projected and update["phase"] in {"restore", "done"} else None
     except (ValueError, KeyError, TypeError, UnicodeError):
         raise Refusal("unavailable", "unavailable", "inspect", 6) from None
     if (confirm and projected and update is not None and update["phase"] == "done" and update["failed"]
@@ -2270,6 +2298,9 @@ def update_execute(action, value, deadline):
                 # At most 20 bytes more (,"ingress":"differs"): an answer already
                 # within 41 bytes of 8192 (with system) answers unavailable, as any longer one does.
                 # detail_version adds at most 80 more, and closed_version at most 200.
+                # bots_version adds 12 (,"bots":null) or, in their place, 8 and its list. The list takes only
+                # the room that the rest of the answer leaves of 8192: update_main answers null for one that
+                # does not fit, so the list itself never makes an answer unavailable.
                 way = []
                 answer["ingress"] = ingress(value["ingress_node_key"], home, value["expected_uid"], deadline,
                                             *([way] if detail else []))
@@ -2294,8 +2325,9 @@ def update_execute(action, value, deadline):
             return native(unrecorded(value, "absent", status_key))
         head, source = found["head"], found["source"]
         if action == "update-status":
+            bots = "bots_version" in value
             status = (read_browser_status(runner, env, python, found, value.get("expected_update"))
-                      if modern else read_record(runner, env, python, found, confirm=True))
+                      if modern else read_record(runner, env, python, found, confirm=True, bots=bots))
             left = None
             if detail:
                 left = left_off(status, found["data"])
@@ -2303,7 +2335,7 @@ def update_execute(action, value, deadline):
                     left = None  # a slow computer: this read must not cost the whole answer
                 elif left:
                     # It may have been handed over between that read and the free lock: read it once more.
-                    status = read_record(runner, env, python, found, confirm=True)
+                    status = read_record(runner, env, python, found, confirm=True, bots=bots)
                     left = left_off(status, found["data"])
             answer = {"state": "recorded", "recorded_revision": found["receipt"]["ref"], "installed_revision": head,
                       "receipt_is_ancestor": ancestor(runner, reads, source, found["receipt"]["ref"], head),
@@ -2411,8 +2443,14 @@ def update_main(action, fd=0):
         answer, exit_code = {"state": "unavailable", "code": "unavailable"}, 6
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
-    output = (json.dumps({"schema_version": 1, "operation": operation, **answer}, sort_keys=True,
-                         separators=(",", ":"), ensure_ascii=True) + "\n").encode("ascii")
+    def line():
+        return (json.dumps({"schema_version": 1, "operation": operation, **answer}, sort_keys=True,
+                           separators=(",", ":"), ensure_ascii=True) + "\n").encode("ascii")
+    output, update = line(), answer.get("update")
+    if len(output) > 8192 and isinstance(update, dict) and update.get("bots") is not None:
+        # Asked with bots_version: an answer with no room for the list of bots says "can't tell" there.
+        update["bots"] = None
+        output = line()
     if len(output) > 8192:
         output, exit_code = (json.dumps({"schema_version": 1, "operation": operation, "state": "unavailable",
                                          "code": "unavailable"}, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii"), 6

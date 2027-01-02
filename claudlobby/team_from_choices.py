@@ -16,6 +16,7 @@ import re
 
 import yaml
 
+from . import runs_as
 from .commands.setup import OPENING_RULE, _template_content, kickoff
 from .composer import WORKER_SUDO_DENY
 from .plane import starter_team, team_words
@@ -165,7 +166,9 @@ class OneMore:
         changes = row["does"] in _CHANGES
         members = {_does(one, allow[member][0]) for member, one in team.bots.items() if member != team.manager}
         raises = [MAY_RAISE] if leads and not set(WORKER_SUDO_DENY) & set(allow[name][1]) else []
-        return {"bot": row, "can": [*_can(check, changes, True, "Write to the others and hand work on."), *raises],
+        account = runs_as.facts()
+        return {"bot": row, "can": [*_can(check, changes, True, "Write to the others and hand work on.", account), *raises],
+                "runs_as": account,
                 "asks_first": _asks_first(check, changes or leads and bool(members & _CHANGES)),
                 "connected": "No inbox, calendar, shop or account is connected for it.",
                 "nobody_checks": "checks" not in members, "nobody_changes": not members & _CHANGES}
@@ -459,10 +462,11 @@ def _row(bot, seat: Seat, allow, hands_out: bool, check) -> dict:
             "model": bot.model, "voice": Path(bot.voice).stem if bot.voice else None, "does": _does(bot, allow)}
 
 
-def _can(check, changes: bool, one: bool, talks: str | None) -> list[str]:
-    """What a team, or ``one`` bot, can do. ``talks``: how it reaches the others."""
+def _can(check, changes: bool, one: bool, talks: str | None, account: dict) -> list[str]:
+    """What a team, or ``one`` bot, can do. ``talks``: how it reaches the others. ``account``: the one its commands run
+    in (``runs_as.facts``)."""
     held = _holding(team_words.CAN, check)
-    can = ["Run commands on this computer under your account."]
+    can = [runs_as.sentence(account)]
     if "Look things up on the web." in held:
         can.append("Look things up on the web.")
     if changes:
@@ -505,7 +509,7 @@ def _gaps(choices: Choices, shipped: Mapping[str, dict], seats: Mapping[str, Sea
     return list(dict.fromkeys(lines))
 
 
-def _card(choices: Choices, named: Names, content: bytes, package, shipped, seats) -> dict:
+def _card(choices: Choices, named: Names, content: bytes, package, shipped, seats, account: dict | None = None) -> dict:
     from .config import load_fleet_snapshot
     from .paths import Paths
 
@@ -523,11 +527,13 @@ def _card(choices: Choices, named: Names, content: bytes, package, shipped, seat
     changes = any(bot["does"] in _CHANGES for bot in bots)
     made = {bot["does"] for bot in (bots if alone else members)} & _CHANGES
     checked = any(bot["does"] == "checks" for bot in members)
-    can = [*_can(check, changes, alone, None if alone else "Write to each other and hand work on."),
+    account = runs_as.facts() if account is None else account
+    can = [*_can(check, changes, alone, None if alone else "Write to each other and hand work on.", account),
            "Send you one first message, asking what to do first."]
     missing = ({"engineer"} if not made else set()) | ({"reviewer"} if not checked else set())
     return {"team": {"name": named.team, "shown": fleet.display_name}, "mission": fleet.mission or None,
             "lead": {"name": fleet.manager, "may": lead_does(fleet, paths, content)}, "bots": bots, "project": named.project, "can": can,
+            "runs_as": account,
             "asks_first": _asks_first(check, changes),
             "connected": f"No inbox, calendar, shop or account is connected for {'it' if alone else 'them'}.",
             "nobody_checks": not checked, "nobody_changes": not made,
@@ -565,13 +571,14 @@ def one_more(value, package) -> OneMore:
 
 
 def make(value, package, *, account_directory: Path, projects_directory: Path, taken_teams: Iterable[str],
-         taken_projects: Iterable[str]) -> Made:
+         taken_projects: Iterable[str], shown: dict | None = None) -> Made:
     """The choices as the JSON held them, made into a team. Raises ``ChoicesRefused`` for what the person or the page
-    can change; a broken package raises its own error."""
+    can change; a broken package raises its own error. ``shown``: the ``runs_as`` of the card a person is saying yes to,
+    which this card then says again in place of a new look at the account."""
     shipped = _shipped(package)
     seats = _seats(shipped)
     places = {mark: seat.place for mark, seat in seats.items()}
     choices = read(value, places)
     named = names(choices, places, TEAMS, taken_teams=taken_teams, taken_projects=taken_projects)
     content = _dumped(_document(choices, named, seats, shipped, package, Path(account_directory), Path(projects_directory)))
-    return Made(choices, named, content, _card(choices, named, content, package, shipped, seats))
+    return Made(choices, named, content, _card(choices, named, content, package, shipped, seats, shown))

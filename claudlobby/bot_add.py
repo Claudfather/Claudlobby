@@ -7,7 +7,7 @@ with the bot, so a refused start leaves nothing behind. The lead gains the bot i
 Refusals are ``team_add.TeamAddRefused``. Besides that module's codes: ``no_team``, ``bot_file``,
 ``bot_taken``, ``name_used`` (an earlier bot had it), ``other_lead``, ``telegram`` (the bot would start with it),
 ``team_file_edited`` (written in a way this can't add to) and ``permissions`` (the finished bot would skip the
-permission check, or what it may do can't be told).
+permission check, or what it may do can't be told) and ``runtime_held`` (no approval for this runtime).
 """
 from __future__ import annotations
 
@@ -20,9 +20,11 @@ import sqlite3
 
 import yaml
 
+from . import agent_cli
 from .active_config import context_from_plan
 from .config import load_fleet_snapshot, telegram_handle
 from .config_plan import LevelUnopened, read_rendered
+from .context import Context
 from .git_update import AdditionLapsed, UpdateError, _digest, _redacted, read_update, start_addition
 from .mission_edit import MissionError, _key
 from .paths import Paths
@@ -151,11 +153,26 @@ def _permission_modes(flags):
     return modes
 
 
-def _permissions(folder, read, bot, paths):
-    """What the finished bot may do without asking, from its two rendered files. Refuses one that skips the
-    permission check, may run any command although its job doesn't say so, or can't be told."""
+def _fresh_home(paths, bot):
+    """A new worker cannot inherit another session's account, hooks or trusted projects."""
+    home = agent_cli.for_bot(bot).private_hook_file(paths, bot.bot_id).parent
+    if os.path.lexists(home):
+        raise TeamAddRefused("folder_taken", f"{bot.bot_id} already has a private Codex home. "
+                             "Choose another name.", [bot.bot_id])
+
+
+def task_limits(may):
+    """Describe native task exceptions separately from the sandbox."""
+    return (f"The Codex sandbox is read-only with networking off. Allowed task command prefixes include "
+            f"{', '.join(may['allow']) or 'none'}. Forbidden prefixes include {', '.join(may['deny']) or 'none'}.")
+
+
+def _permissions(folder, read, context):
+    """Bind the effective permissions to the files read at plan and again before publication."""
     from .composer import _resolve_expertise_permissions
 
+    paths, fleet = context.paths, context.fleet
+    bot = fleet.bots[context.bot_id]
     if bot.channels or telegram_handle(bot):
         raise TeamAddRefused("telegram", f"{bot.bot_id} would start with Telegram, which a new bot isn't signed in to, "
                              "so its start would fail. Write channels: [] in its file and leave telegram out. "
@@ -163,11 +180,31 @@ def _permissions(folder, read, bot, paths):
 
     def refuse(why):
         raise TeamAddRefused("permissions", f"{bot.bot_id} can't be added: {why}", [bot.bot_id])
+
+    if bot.agent_cli == "codex":
+        from .codex_config import worker_permissions
+
+        _fresh_home(paths, bot)
+        try:
+            if folder != paths.bot_runtime(bot.bot_id):
+                raise ValueError
+            may = worker_permissions(context, read)
+            layout = agent_cli.for_bot(bot)
+            label = f"{fleet.service_prefix}.{bot.bot_id}"
+            files = (*layout.policy_files(paths, bot.bot_id)["settings"], folder / "bot.conf",
+                     folder / f"{label}.service", folder / f"{label}.plist")
+            binding = [(_digest(data), mode) for data, mode in map(read, files)]
+        except (KeyError, ValueError, TypeError, OSError):
+            refuse("the Codex policy or startup files differ from the worker's settings or are missing.")
+        return {**may, "agent_cli": bot.agent_cli, "binding": binding}
+    if bot.agent_cli != "claude":
+        refuse("what it may do can't be told from its settings.")
     try:
-        lines = read(folder / "bot.conf").decode().splitlines()
+        lines = read(folder / "bot.conf")[0].decode().splitlines()
         started = next(line for line in lines if line.startswith("CLAUDE_FLAGS="))
         flags = " ".join(shlex.split(started)).removeprefix("CLAUDE_FLAGS=").split()
-        allow = json.loads(read(folder / ".claude/settings.local.json")).get("permissions", {}).get("allow", [])
+        settings, mode = read(folder / ".claude/settings.local.json")
+        allow = json.loads(settings).get("permissions", {}).get("allow", [])
     except (KeyError, StopIteration, ValueError, AttributeError, TypeError):
         refuse("what it may do can't be told.")
     if "--dangerously-skip-permissions" in flags:
@@ -177,14 +214,16 @@ def _permissions(folder, read, bot, paths):
     except ValueError:
         refuse("what it may do can't be told: it, or its team's defaults, has a start option or value "
                "this command doesn't know.")
-    if bot.agent_cli != "claude":
-        refuse("what it may do can't be told from its settings.")
     if not modes or set(modes) - _CHECKED_MODES:
         refuse(_SKIPS)
     every = any(map(_ANY_COMMAND.fullmatch, allow))
     if every and not any(map(_ANY_COMMAND.fullmatch, _resolve_expertise_permissions(bot, paths)[0])):
         refuse("its settings let it run any command, which its job doesn't.")
-    return {"mode": modes[-1], "every_command": every, "allow": allow, "flags": flags}
+    may = {"mode": modes[-1], "every_command": every, "allow": allow, "flags": flags}
+    if bot.system_defaults.hooks:
+        # Bind the exact settings reviewed, including the executable hook entries.
+        may["binding"] = (_digest(settings), mode)
+    return may
 
 
 def _unused(package, team, name, folder):
@@ -206,11 +245,46 @@ def _unused(package, team, name, folder):
                              "still kept under that name. Choose another name.", [name])
 
 
+def _codex_worker(context):
+    """Check the proposed worker before asking the updater for a publishable render."""
+    from .codex_config import settings_holds
+    from .codex_startup import validate_session
+    from .composer import InstructionLimitExceeded
+    from .config_staging import fleet_switches, preview_bot
+
+    paths, fleet = context.paths, context.fleet
+    bot = fleet.bots[context.bot_id]
+    _fresh_home(paths, bot)
+    try:
+        staged = preview_bot(context, bot, fleet_switches(context))
+    except InstructionLimitExceeded as exc:
+        holds, detail = (*settings_holds(bot, fleet, paths), "AGENTS.md"), str(exc)
+    else:
+        may = _permissions(paths.bot_runtime(bot.bot_id), staged.files.__getitem__, context)
+        holds = staged.holds
+        detail = task_limits(may)
+    if holds:
+        fields = ["execution adapter qualification (#2149)" if key == "agent_cli" else key for key in holds]
+        raise TeamAddRefused(
+            "runtime_held", f"{bot.bot_id} would report to {fleet.manager}. Codex startup is blocked by "
+            f"{', '.join(fields)}. Check the bot and team defaults. {detail} "
+            "Nothing was approved or started.", [bot.bot_id])
+    validate_session(fleet, bot.bot_id)
+    return may
+
+
 def _planned_permissions(package, current, paths, source, updated, team, name, *, live):
     path, projects = paths.fleet_yaml, current["fleets"][team]["projects"]
     try:
+        fleet, defaults = load_fleet_snapshot(path, updated, None if projects is None else projects.encode())
+        context = Context(paths, fleet, defaults, name)
+        expected = None
+        _unused(package, team, name, paths.bot_runtime(name))
+        if fleet.bots[name].agent_cli == "codex":
+            expected = _codex_worker(context)
         builder = _render(package, current, path, source, updated)
-        fleet, _ = load_fleet_snapshot(path, updated, None if projects is None else projects.encode())
+    except TeamAddRefused:
+        raise
     except LevelUnopened:  # it names the file, and that is no change of the plan
         raise
     except (ValueError, TypeError, KeyError, AttributeError, OSError, RuntimeError) as exc:
@@ -218,9 +292,17 @@ def _planned_permissions(package, current, paths, source, updated, team, name, *
             raise _plan_changed() from exc
         raise TeamAddRefused("bot_file", f"The bot's settings are not valid: {_redacted(str(exc))[:500]}") from exc
     folder = Path(builder.effects["bot_paths"][f"{team}/{name}"][0])
-    _unused(package, team, name, folder)
-    return _permissions(folder, lambda file: builder.contents[builder.changes[str(file)].after["sha256"]],
-                        fleet.bots[name], paths)
+    if folder != paths.bot_runtime(name):
+        raise _plan_changed()
+
+    def read(file):
+        after = builder.changes[str(file)].after
+        return builder.contents[after["sha256"]], after["mode"]
+
+    may = _permissions(folder, read, context)
+    if expected is not None and expected != may:
+        raise _plan_changed()
+    return may
 
 
 def _rendered_permissions(package, team, name):
@@ -229,8 +311,12 @@ def _rendered_permissions(package, team, name):
     rendered = read_rendered(root, read_update(package.installation)["candidate_render"])
     context = context_from_plan(rendered, team, bot=name, package=package)
     changes = {change.target: change for change in rendered.changes}
-    return _permissions(Path(rendered.effects["bot_paths"][f"{team}/{name}"][0]),
-                        lambda file: rendered.content(changes[str(file)]), context.fleet.bots[name], context.paths)
+
+    def read(file):
+        change = changes[str(file)]
+        return rendered.content(change), change.after["mode"]
+
+    return _permissions(Path(rendered.effects["bot_paths"][f"{team}/{name}"][0]), read, context)
 
 
 def _review(package, team, content, *, live=True):
@@ -256,6 +342,8 @@ def _review(package, team, content, *, live=True):
              "fleet": team, "name": name, "entry": _yaml(entry)}
     plan = {"team": team, "lead": fleet["manager"], "bot": name, "entry": entry, "mode": may["mode"],
             "every_command": may["every_command"], **_restarts(current)}
+    if may.get("agent_cli") == "codex":
+        plan["permissions"] = {key: value for key, value in may.items() if key != "binding"}
     bound = {"bot": scope, "config": current["fingerprint"], "revision": package.source_revision,
              "settings": settings, "restart": plan["restart"], "may": may}
     return {**plan, "review": _digest(json.dumps(bound, sort_keys=True).encode())}, bound

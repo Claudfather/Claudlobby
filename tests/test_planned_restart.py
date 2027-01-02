@@ -90,11 +90,13 @@ def _gone(*args, **kwargs):
     return TransportOutcome("failed", reason=SESSION_ABSENT)
 
 
+@pytest.mark.parametrize("cli", ["claude", "codex"])
 @pytest.mark.parametrize("why", ["SESSION_ABSENT", "COMPACTING"])
-def test_a_send_to_a_teammate_gone_for_an_update_is_held_then_delivered_once(estate, why):
+def test_a_send_to_a_teammate_gone_for_an_update_is_held_then_delivered_once(estate, why, cli):
     """COMPACTING: the slot can still name a bot whose session the update has stopped (#3041)."""
     route, package, conn = estate
-    route = replace(route, session_uid="sess_" + "a" * 32)
+    route = replace(route, session_uid="sess_" + "a" * 32,
+                    peer_destination=replace(route.peer_destination, agent_cli=cli))
     gone = TransportOutcome("failed", reason=getattr(message_transport, why))
     root = route.selected.paths.root
     update = str(uuid4())
@@ -113,8 +115,8 @@ def test_a_send_to_a_teammate_gone_for_an_update_is_held_then_delivered_once(est
     # The restore clears the marker, then delivers it through the ordinary send path.
     planned_restart.clear_marker(_worker_dir(route))
     calls = []
-    def back(*args, **kwargs):
-        calls.append(kwargs["message_id"])
+    def back(package, destination, **kwargs):
+        calls.append((destination.agent_cli, kwargs["message_id"]))
         return TransportOutcome("submitted", "sha256:" + "a" * 64, 99, 0)
     send = partial(messages.send_message, transport=back, notify=lambda *a, **k: None,
                    clear=lambda *a, **k: None)
@@ -125,7 +127,7 @@ def test_a_send_to_a_teammate_gone_for_an_update_is_held_then_delivered_once(est
         return replace(route, session_uid=None)
     report = planned_restart.deliver_held(root, package, resolve=resolve, send=send)
     assert report == {"example": {"delivered": ["worker"], "undelivered": []}}
-    assert calls == [held.message_id], "delivered once, under the same message ID"
+    assert calls == [(cli, held.message_id)], "delivered once to the original CLI under the same message ID"
     assert [r[0] for r in conn.execute("SELECT sender_session_uid FROM communications")] == [route.session_uid]
     assert resolved[0]["sender_bot"] == "caller" and resolved[0]["human_alias"] is None
     saved = _receipt(route, request_id)
@@ -133,7 +135,7 @@ def test_a_send_to_a_teammate_gone_for_an_update_is_held_then_delivered_once(est
     assert planned_restart.held(root) == [] and planned_restart.held_message_ids(root) == set()
     # Nothing is held any more, so a second pass sends nothing.
     assert planned_restart.deliver_held(root, package, resolve=resolve, send=send) == {}
-    assert calls == [held.message_id]
+    assert calls == [(cli, held.message_id)]
 
 
 @pytest.mark.parametrize("again", [{}, {"retry_uncertain": True}], ids=["again", "retry"])
@@ -178,6 +180,165 @@ def test_a_second_run_promises_nothing_when_the_restore_takes_the_copy_meanwhile
         return real(*args, **kwargs)
     monkeypatch.setattr(messages, "_record", taken)
     assert _call(route, package, request_id, transport=_gone).code == "transport_failed"
+
+
+@pytest.mark.parametrize("outcome", ["failed", "unknown", "reserved", "legacy", "no-reservation"])
+def test_interrupted_drain_never_spends_a_second_attempt(estate, monkeypatch, outcome):
+    from claudlobby.request_receipts import RequestStore
+
+    route, package, _ = estate
+    root = route.selected.paths.root
+    update, request_id = str(uuid4()), str(uuid4())
+    _update(root, update)
+    planned_restart.write_marker(_worker_dir(route), request_id=update, reason="update")
+    sent = _call(route, package, request_id, transport=_gone)
+    planned_restart.clear_marker(_worker_dir(route))
+    [(path, item)] = planned_restart.held(root)
+    if outcome == "legacy":
+        item.pop("transmission_event_id", None)
+        path.write_text(json.dumps(item))
+    calls = []
+
+    def transport(*args, **kwargs):
+        calls.append(kwargs["message_id"])
+        if outcome == "reserved":
+            raise SystemExit("interrupted after reservation")
+        return TransportOutcome("unknown") if outcome == "unknown" else _gone()
+
+    def interrupt(*args, **kwargs):
+        raise OSError("cannot write")
+
+    send = partial(messages.send_message, transport=transport, notify=lambda *a, **k: None,
+                   clear=lambda *a, **k: None)
+    drain = partial(planned_restart.deliver_held, root, package, resolve=lambda *a, **k: route, send=send)
+    if outcome == "no-reservation":
+        monkeypatch.setattr(RequestStore, "begin_native_attempt", interrupt)
+        assert drain()["example"]["undelivered"] == ["worker"]
+        assert not calls and len(_receipt(route, request_id).message_attempts) == 1
+        return
+
+    # Interrupt before the held entry can be removed. Reservation may be the only proof.
+    with monkeypatch.context() as patch:
+        unlink = type(path).unlink
+        patch.setattr(type(path), "unlink", lambda p, **kw: interrupt() if p == path else unlink(p, **kw))
+        with pytest.raises((SystemExit, OSError)):
+            drain()
+    assert path.exists() and calls == [sent.message_id]
+    prior = _receipt(route, request_id)
+    assert len(prior.message_attempts) == 2
+    if outcome == "reserved":
+        assert prior.message_attempts[-1].observation is None
+    assert drain()["example"]["undelivered"] == ["worker"]
+    assert calls == [sent.message_id] and _receipt(route, request_id) == prior
+    assert not planned_restart.held(root)
+
+
+@pytest.mark.parametrize("cut", ["busy", "retry-busy", "after-send", "save", "unlink", "after-unlink",
+                                 "reservation", "observation", "observation-cut"])
+def test_continue_preserves_the_drain_counts_before_notifying(estate, monkeypatch, cut):
+    from claudlobby import update_operation
+    from tests.test_update_operation import SessionAdapter, Store, _two_bots
+
+    route, package, _ = estate
+    root = route.selected.paths.root
+    update = str(uuid4())
+    _update(root, update, phase="restore")
+    worker = _worker_dir(route)
+    planned_restart.write_marker(worker, request_id=update, reason="projects change")
+    sent = [_call(route, package, str(uuid4()), transport=_gone) for _ in range(2)]
+    [(first, _), (second, _)] = planned_restart.held(root)
+    data = _two_bots(root)
+    data.update(phase="restore", config_committed=True, request_id=update)
+    data["consumers"]["a-worker"]["intent"]["bot_binding"][0] = str(worker)
+    for item in data["consumers"].values():
+        item["restore"] = "done"
+    store = Store(data)
+    store.root = root
+    adapter = SessionAdapter()
+    adapter.package = package
+    monkeypatch.setattr(update_operation, "read_current_config", lambda *a, **k: data["candidate_config"])
+    monkeypatch.setattr(update_operation, "_fleets", lambda *_: {"example": route.selected})
+    calls, notices = [], []
+
+    class Cut(BaseException):
+        pass
+
+    def transport(*args, **kwargs):
+        calls.append(kwargs["message_id"])
+        return TransportOutcome("submitted", "sha256:" + "a" * 64, 99, 0)
+
+    def send(*args, **kwargs):
+        result = messages.send_message(*args, **kwargs, transport=transport,
+                                       notify=lambda *a, **k: None, clear=lambda *a, **k: None)
+        if cut in ("after-send", "reservation", "observation-cut") and len(calls) == 1:
+            raise Cut()
+        return result
+
+    monkeypatch.setattr(planned_restart, "deliver_held", partial(
+        planned_restart.deliver_held, resolve=lambda *a, **k: route, send=send))
+    monkeypatch.setattr(update_operation, "_notify_lead",
+                        lambda context, package, body, request: notices.append((request, body)))
+
+    def save(record):
+        if "restart_notices" in record:
+            raise OSError("notice save interrupted")
+        Store.save(store, record)
+
+    unlink = type(first).unlink
+    def remove(path, **kwargs):
+        if path == first and cut == "unlink":
+            raise OSError("queue unavailable")
+        unlink(path, **kwargs)
+        if path == first and cut == "after-unlink":
+            raise Cut()
+
+    with monkeypatch.context() as patch:
+        if cut in ("reservation", "observation", "observation-cut"):
+            from claudlobby.request_receipts import RequestStore
+            method = "begin_native_attempt" if cut == "reservation" else "observe_message_transport"
+            original = getattr(RequestStore, method)
+
+            def fail_once(*args, **kwargs):
+                patch.setattr(RequestStore, method, original)
+                raise OSError("first receipt write interrupted")
+
+            patch.setattr(RequestStore, method, fail_once)
+        if cut == "save":
+            patch.setattr(store, "save", save)
+        patch.setattr(type(first), "unlink", remove)
+        if cut in ("busy", "retry-busy"):
+            from claudlobby.git_update import UpdateError
+            from claudlobby.request_receipts import locked_request
+
+            def check_paused():
+                with pytest.raises(UpdateError, match="held message request"):
+                    update_operation.restore_operation(store, adapter)
+                assert first.exists() and second.exists() and not calls and not notices
+                assert not store.load().get("restart_drain")
+
+            if cut == "busy":
+                with locked_request(root, route.selected_fleet_uid, sent[0].request_id):
+                    check_paused()
+            else:
+                # An aged copy no longer suppresses an explicit retry. Restore
+                # overlaps its reservation, before the transport reports success.
+                first = first.rename(first.with_name("0" * 20 + first.name[20:]))
+                def retry(*args, **kwargs):
+                    check_paused()
+                    return transport(*args, **kwargs)
+                _call(route, package, sent[0].request_id, retry_uncertain=True, transport=retry)
+        elif cut == "observation":
+            update_operation.restore_operation(store, adapter)
+        else:
+            with pytest.raises((Cut, OSError)):
+                update_operation.restore_operation(store, adapter)
+            assert not notices and not store.load().get("restarted_notified")
+            assert second.exists() and first.exists() == (cut != "after-unlink")
+    done = update_operation.restore_operation(store, adapter)
+    assert done["restarted_notified"] and not planned_restart.held(root)
+    unconfirmed = int(cut in ("reservation", "observation", "observation-cut"))
+    assert calls == [result.message_id for result in (sent[1:] if cut == "reservation" else sent)]
+    assert notices == [(update, planned_restart.lead_notice(2 - unconfirmed, unconfirmed, reason="projects change"))]
 
 
 def test_a_gone_session_with_no_running_update_stays_an_ordinary_failure(estate, monkeypatch):
@@ -292,13 +453,47 @@ def test_a_hold_written_as_the_restore_finishes_is_withdrawn(estate, monkeypatch
     _update(root, update)
     planned_restart.write_marker(_worker_dir(route), request_id=update, reason="update")
     real = planned_restart.hold
+    snapshot = []
     def hold_then_restore_finishes(*args):
         path = real(*args)
+        # Restore has read this provisional copy, but the sender still owns the request lock.
+        planned_restart.clear_marker(_worker_dir(route))
+        snapshot.extend(planned_restart.held(root))
         _update(root, update, phase="done")
         return path
     monkeypatch.setattr(planned_restart, "hold", hold_then_restore_finishes)
-    failed = _call(route, package, str(uuid4()), transport=_gone)
+    request = str(uuid4())
+    failed = _call(route, package, request, transport=_gone)
     assert failed.code == "transport_failed" and planned_restart.held(root) == []
+    assert len(snapshot) == 1
+    monkeypatch.setattr(planned_restart, "held", lambda *args, **kwargs: snapshot)
+    send = partial(messages.send_message, transport=lambda *a, **kw: pytest.fail("sent a withdrawn message"))
+    planned_restart.deliver_held(root, package, resolve=lambda *a, **kw: route, send=send)
+    assert len(_receipt(route, request).message_attempts) == 1
+
+
+def test_interrupted_former_lead_notice_is_not_repeated(estate, monkeypatch):
+    from claudlobby import update_operation
+    from tests.test_update_operation import Store, _two_bots
+
+    route, package, _ = estate
+    data = _two_bots(route.selected.paths.root)
+    data["mission_edit"] = {"kind": "lead", "fleet": "example", "lead": "manager", "was": "worker"}
+    data["restart_notices"] = {"example": {"status": "submitted"}}
+    store = Store(data)
+    store.root = route.selected.paths.root
+    monkeypatch.setattr(update_operation, "_fleets", lambda *_: {"example": route.selected})
+    sent = []
+
+    def interrupted(context, package, body, request):
+        sent.append(context.fleet.manager)
+        raise SystemExit("cut after submission")
+
+    monkeypatch.setattr(update_operation, "_notify_lead", interrupted)
+    with pytest.raises(SystemExit):
+        update_operation._resume_restarted(store, store.load(), package)
+    update_operation._resume_restarted(store, store.load(), package)
+    assert sent == ["worker"]
 
 
 def test_a_stranded_copy_stops_saying_its_message_waits(tmp_path):

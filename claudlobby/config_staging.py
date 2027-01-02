@@ -12,21 +12,22 @@ Credential values remain live (#3401).
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import json
 import os
 from pathlib import Path
 import tempfile
 
-from . import claudron_compat, dotenv, env_tiers
+from . import agent_cli, claudron_compat, dotenv, env_tiers
 from . import composer as compose
 from .active_config import read_current_config
-from .config import decode_fleet_snapshot, host_jobs_snapshot, host_override_path, host_unit_name
+from .config import decode_fleet_snapshot, host_jobs_snapshot, host_override_path, host_unit_name, load_fleet
 from .config_plan import (ConfigInputChanged, ConfigPlanBuilder, LevelUnopened, PlanError,
                           RenderedConfiguration, check_launch_overrides)
 from .git_update import _first_upgrade_source, links_into
 from .config_units import job_units, unit_family
 from .context import Context
+from .loader import library_item, parse_frontmatter
 from .paths import Paths, unnamed_team_files
 from .standalone.resources import selected_cli
 from .runtime_admission import RESIDENT_UNIT_PHASES, verify_required_plugins
@@ -151,39 +152,35 @@ def _access(builder, bot, fleet) -> Path | None:
     return target
 
 
-def _bot(builder, context, bot, delay, cascade, log, *, committed_trees, published) -> None:
-    paths, fleet = context.paths, context.fleet
-    directory = paths.bot_runtime(bot.bot_id)
-    paths.assert_writable(directory)
-    for relative in ("", ".claude", ".cli", ".cli/bin", "memory", "projects",
-                     "data", "data/events", "logs", "mounts"):
-        builder.directory(directory / relative)
-    rendered = compose.render_bot_files(bot, fleet, paths, boot_delay_s=delay, cascade=cascade, published=published)
-    unit_name = f"{fleet.service_prefix}.{bot.bot_id}"
-    family = {name: (rendered[name].content.encode(), rendered[name].mode)
-              for name in (unit_name + ".service", unit_name + ".plist")}
-    builder.effects["units"].extend(unit_family(
-        family, destination=directory, scope="bot", phase="bots",
-        fleet=fleet.name, bot=bot.bot_id))
-    tools = {}
-    for name, artifact in rendered.items():
-        if name.startswith("tools/"):
-            if artifact is not None:
-                tools[name.removeprefix("tools/")] = (artifact.content.encode(), artifact.mode)
-        elif artifact is None:
-            builder.remove(directory / name)
-        else:
-            builder.file(directory / name, artifact.content.encode(), mode=artifact.mode)
-    builder.tree(directory / "tools", tools)
-    installation = paths.package.installation
-    builder.symlink(directory / ".cli/bin/claudlobby",
-                    selected_cli(installation=installation))
+def render_fleet_equipment(paths: Paths) -> dict[str, dict[str, tuple[bytes, int]]]:
+    """Private, memory-only inventory by bot and relative path. Never a launch plan.
 
-    skills = compose.resolve_effective_skills(
-        bot, fleet, paths, is_manager=bot.bot_id in fleet.manager_bots())
-    sources = compose.resolve_skill_sources(paths, skills, log)
+    Use the same authoring, overlay, snapshot and mode rules as Git staging.
+    No unit, grant, credential, native state or activation record is produced.
+    """
+    fleet, _ = load_fleet(paths.fleet_yaml, projects_yaml=paths.projects_yaml)
+    builder = ConfigPlanBuilder(paths.root, effects={})
+    return {bot.bot_id: _stage_equipment(builder, bot, fleet, paths, None, {})
+            for bot in fleet.bots.values()}
+
+
+def _stage_skills(builder, bot, fleet, paths, log, committed_trees, *, skills=None):
+    directory = paths.bot_runtime(bot.bot_id)
+    layout = agent_cli.for_bot(bot)
+    if skills is None:
+        skills = compose.resolve_effective_skills(
+            bot, fleet, paths, is_manager=bot.bot_id in fleet.manager_bots())
+
+    def issue(message):
+        if not layout.claude_compat:
+            raise PlanError(f"bot {bot.bot_id!r}: {message.strip()}")
+        if log is not None:
+            log(message)
+
+    sources = compose.resolve_skill_sources(paths, skills, issue)
     frozen = {}
-    skill_tree = directory / ".claude/skills"
+    skill_tree = directory / layout.skills
+    paths.assert_writable(skill_tree)
     previous_skills = committed_trees.get(str(skill_tree), {})
 
     library = paths.package.library
@@ -200,14 +197,18 @@ def _bot(builder, context, bot, delay, cascade, log, *, committed_trees, publish
 
     for leaf, source in sources.items():
         snapshot = builder.input_assets(source)
+        if "SKILL.md" not in snapshot and not layout.claude_compat:
+            raise PlanError(f"bot {bot.bot_id!r}: skill {leaf!r} needs SKILL.md")
         if "SKILL.md" in snapshot:
-            # The library's neutral model_tier/context, translated for this
-            # bot's agent CLI (#3312); a skill without them keeps its bytes.
+            # Translate the captured copy. The authored grant declarations stay
+            # with the policy resolver, independently of native skill metadata.
             asset = snapshot["SKILL.md"]
             try:
                 text = asset.content.decode("utf-8")
-                handed = compose.skill_text_for_bot(text, bot, skill=leaf, log=log)
-            except UnicodeDecodeError:
+                handed = layout.skill_text(text, bot=bot, skill=leaf, log=log)
+            except UnicodeDecodeError as exc:
+                if not layout.claude_compat or leaf == "fleet-ops":
+                    raise PlanError(f"bot {bot.bot_id!r}: skill {leaf!r} needs UTF-8 SKILL.md") from exc
                 handed = text = None
             except ValueError as exc:
                 raise PlanError(f"bot {bot.bot_id!r}: {exc}") from exc
@@ -219,7 +220,149 @@ def _bot(builder, context, bot, delay, cascade, log, *, committed_trees, publish
     # so a skill's ../_<name>.md link resolves in the bot's copy too.
     for name, partial in paths.skill_partials().items():
         stage_skill(name, partial, builder.input_asset(partial))
+    # The inline guide and the callable bundle must come from the same capture.
+    guide = frozen.get("fleet-ops/SKILL.md")
+    if guide is None:
+        raise PlanError("the universal fleet-ops skill is unavailable")
+    body = library_item(sources["fleet-ops"] / "SKILL.md", *parse_frontmatter(guide[0].decode())).body
+    if not body.strip():
+        raise PlanError("the universal fleet-ops guide is empty")
     builder.tree(skill_tree, frozen)
+    return body, frozen
+
+
+def _stage_files(builder, directory, rendered):
+    tools = {}
+    for name, artifact in rendered.items():
+        if artifact is None:
+            builder.remove(directory / name)
+        elif name.startswith("tools/"):
+            tools[name.removeprefix("tools/")] = (artifact.content.encode(), artifact.mode)
+        else:
+            builder.file(directory / name, artifact.content.encode(), mode=artifact.mode)
+    builder.tree(directory / "tools", tools)
+
+
+def _stage_equipment(builder, bot, fleet, paths, log, committed_trees, *, skills=None):
+    layout = agent_cli.for_bot(bot)
+    body, frozen = _stage_skills(builder, bot, fleet, paths, log, committed_trees, skills=skills)
+    rendered = compose.render_equipment_files(bot, fleet, paths, body)
+    _stage_files(builder, paths.bot_runtime(bot.bot_id), rendered)
+    return {
+        **{name: (artifact.content.encode(), artifact.mode) for name, artifact in rendered.items()},
+        **{f"{layout.skills}/{name}": item for name, item in frozen.items()},
+    }
+
+
+@dataclass(frozen=True)
+class NativePreview:
+    """Final paths and contents for one bot, without a publishable update request."""
+
+    files: dict[Path, tuple[bytes, int]]
+    links: dict[Path, Path]
+    holds: tuple[str, ...]
+
+
+def native_context(paths: Paths, *, requested=None) -> Context:
+    """Bind validation and the bot renders to one authored declaration."""
+    source = ConfigPlanBuilder(paths.root, effects={})
+    content, _ = source.input_snapshot(paths.fleet_yaml)
+    if content is None:
+        raise FileNotFoundError(paths.fleet_yaml)
+    if not content.strip():
+        from .config import EmptyFleetConfigError
+
+        raise EmptyFleetConfigError(paths.fleet_yaml, len(content))
+    projects, _ = source.input_snapshot(paths.projects_yaml)
+    (fleet, defaults), _ = decode_fleet_snapshot(paths.fleet_yaml, content, projects)
+    if any(name is not None and name != fleet.name for name in (requested, paths.fleet_name)):
+        raise PlanError("selected fleet differs from the declaration")
+    return Context(paths, fleet, defaults)
+
+
+def render_native_files(paths: Paths) -> dict[str, NativePreview]:
+    """Render the resolved fleet for inspection. Never install, grant trust or launch."""
+    context = native_context(paths)
+    cascade = fleet_switches(context)
+    return {bot.bot_id: preview_bot(context, bot, cascade) for bot in context.fleet.bots.values()}
+
+
+def fleet_switches(context: Context) -> dict:
+    paths, fleet = context.paths, context.fleet
+    return _levels(_tiers(paths, fleet.name, map(paths.bot_runtime, fleet.bots)), "fleet")
+
+
+def preview_bot(context: Context, bot, cascade: dict) -> NativePreview:
+    paths, fleet = context.paths, context.fleet
+    builder = ConfigPlanBuilder(paths.root, effects={"units": [], "bot_paths": {}})
+    holds = _bot(builder, context, bot, compose.bot_boot_delay_s(bot, fleet, paths), cascade, None,
+                 committed_trees={}, preview=True)
+    files, links = {}, {}
+    for change in builder.changes.values():
+        target, state = Path(change.target), change.after
+        if state["kind"] == "file":
+            files[target] = (builder.contents[state["sha256"]], state["mode"])
+        elif state["kind"] == "tree":
+            for name, item in state["files"].items():
+                files[target / name] = (builder.contents[item["sha256"]], item["mode"])
+        elif state["kind"] == "symlink":
+            links[target] = Path(state["target"])
+    return NativePreview(files, links, holds)
+
+
+def _bot(builder, context, bot, delay, cascade, log, *, committed_trees,
+         preview=False, published=None) -> tuple[str, ...]:
+    paths, fleet = context.paths, context.fleet
+    directory = paths.bot_runtime(bot.bot_id)
+    paths.assert_writable(directory)
+    layout = agent_cli.for_bot(bot)
+    skills = compose.resolve_effective_skills(
+        bot, fleet, paths, is_manager=bot.bot_id in fleet.manager_bots())
+    body, _ = _stage_skills(builder, bot, fleet, paths, log, committed_trees, skills=skills)
+    holds = ()
+    external = []
+    # An authored project has no stable launcher or service paths before installation.
+    project_only = preview and paths.package.installation is None
+    if not layout.claude_compat:
+        files, holds = layout.preview_runtime(
+            replace(context, bot_id=bot.bot_id), delay=delay,
+            skills=skills, cascade=cascade)
+        if holds and not preview:
+            raise PlanError(f"bot {bot.bot_id!r}: cannot publish held {bot.agent_cli} settings")
+        rendered = {}
+        for target, (text, mode) in files.items():
+            paths.assert_writable(target)
+            if target.is_relative_to(directory):
+                rendered[str(target.relative_to(directory))] = compose.RenderedFile(text, mode)
+            else:
+                # Freeze the private home mode before placing its hook. Never
+                # adopt the mutable credentials, trust or sessions as outputs.
+                builder.directory(target.parent, private=True)
+                builder.file(target, text.encode(), mode=mode)
+                external.append(target)
+        rendered.update(compose.render_equipment_files(bot, fleet, paths, body))
+        config_dir = Path(layout.project_settings).parent
+    else:
+        rendered = compose.render_bot_files(bot, fleet, paths, boot_delay_s=delay, cascade=cascade,
+                                            project_only=project_only, published=published, fleet_ops_body=body)
+        config_dir = ".claude"
+    for relative in ("", config_dir, ".cli", ".cli/bin", "memory", "projects",
+                     "data", "data/events", "logs", "mounts"):
+        builder.directory(directory / relative)
+    if layout.project_rules:
+        builder.directory(directory / Path(layout.project_rules).parent)
+    _stage_files(builder, directory, rendered)
+    if project_only:
+        return holds
+    unit_name = f"{fleet.service_prefix}.{bot.bot_id}"
+    family = {name: (rendered[name].content.encode(), rendered[name].mode)
+              for name in (unit_name + ".service", unit_name + ".plist")}
+    builder.effects["units"].extend(unit_family(
+        family, destination=directory, scope="bot", phase="bots",
+        fleet=fleet.name, bot=bot.bot_id))
+    installation = paths.package.installation
+    builder.symlink(directory / ".cli/bin/claudlobby",
+                    selected_cli(installation=installation))
 
     mounts = directory / "mounts"
     if mounts.exists():
@@ -231,11 +374,12 @@ def _bot(builder, context, bot, delay, cascade, log, *, committed_trees, publish
                 builder.remove(child)
     for name, target in compose.resolve_mount_sources(bot, directory, log).items():
         builder.mount(mounts / name, target)
-    access = _access(builder, bot, fleet)
-    # Every path staged for this bot sits in its directory or is its channel
-    # access file; config diff names the bots a content change reaches (#2449).
+    access = _access(builder, bot, fleet) if layout.claude_compat else None
+    # External hooks and merged channel access also belong to this bot for
+    # restart selection, but only channel access is an input to publication.
     builder.effects["bot_paths"][f"{fleet.name}/{bot.bot_id}"] = [
-        str(path) for path in (directory, access) if path is not None]
+        str(path) for path in (directory, access, *external) if path is not None]
+    return holds
 
 
 def render_git_configuration(fleet_paths: list[Paths], *, revision: str, root: Path | None = None,
@@ -385,6 +529,7 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
     guard_manifests = []
     source_digests = {}
     accounts, accounts_after_start, account_plugins = {}, {}, {}
+    account_policies = {}
     charters = {}
     copied_voices = set()
     restore_levels = set()
@@ -448,23 +593,30 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         if not (paths.overlay_templates / "claude.md.j2").is_file():
             builder.input(paths.base_templates / "claude.md.j2")
         for bot in context.fleet.bots.values():
-            account = compose.account_settings_path(bot, context.fleet, paths)
+            layout = agent_cli.for_bot(bot)
+            account = layout.account_settings(bot, context.fleet, paths)
             held, _ = builder.input_snapshot(account, retain=False)
-            if after := account_after_start(builder.inputs[os.path.abspath(account)]["state"], held):
-                accounts_after_start[os.path.abspath(account)] = after
-            _, plugins, marketplaces = account_plugins.setdefault(os.path.abspath(account), (held, set(), {}))
-            plugins.update(compose.required_plugins(bot, context.fleet))
-            marketplaces.update(context.fleet.plugins.marketplaces)
+            path = os.path.abspath(account)
+            state = builder.inputs[path]["state"]
+            if layout.claude_compat:
+                if after := account_after_start(state, held):
+                    accounts_after_start[path] = after
+                _, plugins, marketplaces = account_plugins.setdefault(path, (held, set(), {}))
+                plugins.update(compose.required_plugins(bot, context.fleet))
+                marketplaces.update(context.fleet.plugins.marketplaces)
+            else:
+                account_policies[path] = local_files.exact_account(state["node"])
             if update_intent is not None:
                 directory = paths.bot_runtime(bot.bot_id)
                 check_launch_overrides(bot.env)
                 check_launch_overrides(bot.secret_files)
                 restore_levels.add(str(directory / ".env"))
                 accounts[str(directory)] = str(account)
-                if fleet.mission_file:
-                    charters[str(directory)] = str(paths.fleet_config_dir / fleet.mission_file)
+                if charter := compose.fleet_charter(fleet, paths):
+                    charters[str(directory)] = str(charter)
                 try:
-                    verify_required_plugins(account.parent, compose.required_plugins(bot, context.fleet), directory)
+                    if layout.claude_compat:
+                        verify_required_plugins(account.parent, compose.required_plugins(bot, context.fleet), directory)
                 except ValueError as exc:
                     raise PlanError(f"{fleet.name}/{bot.bot_id}: {exc}. Provision the required plugins "
                                     "before updating") from exc
@@ -591,8 +743,8 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
     builder.account_settings = account_digest(builder, contexts)
     proof = settings_proof(builder, contexts, package, host_jobs, tier_order)
     builder.effects["settings_proof"] = proof
-    if found := own_files(builder, contexts, package,
-                          {path: local_files.account(*held) for path, held in account_plugins.items()}):
+    account_policies.update({path: local_files.account(*held) for path, held in account_plugins.items()})
+    if found := own_files(builder, contexts, package, account_policies):
         builder.effects["local_files"] = found
     if published is not None and (as_it_was or not rewritten):
         if any(item["path"] in builder.changes for pair in builder.effects["fleet_sources"].values()
@@ -606,16 +758,16 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         why, untold = refused_inputs(published_review, builder.effects, root, builder.account_settings)
         if why:
             raise ConfigInputChanged(f"cannot preserve published settings: {why}", needs_yes=untold)
-        for targets in builder.effects["bot_paths"].values():
-            for access in targets[1:]:
-                if builder.inputs[access]["state"]["node"] != builder.changes[access].after:
-                    # Only what every render puts back: a rule that the team's file sets, or how the file is written.
-                    if _first_upgrade_source(current["revision"]):
-                        from .config_evidence import version_advice
-                        raise ConfigInputChanged(f"cannot preserve published settings: {local_files.begins(account=False)} "
-                                                 f"Channel access differs. {version_advice(current['revision'])}")
-                    raise ConfigInputChanged("cannot preserve published settings: " + local_files.why_refused(
-                        local_files.Changes([access], [], []), root))
+        from .config_plan import channel_access_paths
+        for access in channel_access_paths(builder.effects):
+            if builder.inputs[access]["state"]["node"] != builder.changes[access].after:
+                # Only what every render puts back: a rule that the team's file sets, or how the file is written.
+                if _first_upgrade_source(current["revision"]):
+                    from .config_evidence import version_advice
+                    raise ConfigInputChanged(f"cannot preserve published settings: {local_files.begins(account=False)} "
+                                             f"Channel access differs. {version_advice(current['revision'])}")
+                raise ConfigInputChanged("cannot preserve published settings: " + local_files.why_refused(
+                    local_files.Changes([access], [], []), root))
         compare_settings(published_review.get("settings"), proof, require_same=True, revision=current["revision"],
                          files=local_files.changes(published_review.get("local_files"), builder.effects.get("local_files")))
         builder.effects["published_review"] = published_review

@@ -90,6 +90,8 @@ def register_host_owner(hosts):
     guided.add_argument("--project-directory")
     guided.add_argument("--account-directory", help="Claude profile directory; otherwise propose the operator's CLAUDE_CONFIG_DIR")
     guided.add_argument("--_finish-setup", dest="finish_setup",nargs=4,help=SUPPRESS)
+    # With --_finish-setup and no terminal only: the early pass of a team start's finish (host_owner._unattended_finish).
+    guided.add_argument("--_finish-early", dest="finish_early", action="store_true", help=SUPPRESS)
     guided.add_argument("--provider-signin", type=Path, help="Separately approve browser-mediated setup-token using this reviewed Claude executable")
     guided.add_argument("--managed-owner", action="store_true", help="Locally approve a managed connection service in this team's original Launch")
     for flag in ("origin", "workspace-issuer", "workspace-origin", "target-fleet", "repository"):
