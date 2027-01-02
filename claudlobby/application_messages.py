@@ -104,6 +104,8 @@ def waits_answer(route, data) -> ApplicationOutcome:
         note = "the framework is delivering this message now; its receipt says whether it arrived"
     else:
         data.update(waits)
+        if "reason" in data and data["held_for"] == "box" and not refused:
+            data["reason"] = None  # it names the wait for a free bot
         latest = waits["held_until"] + (" or its assignment's deadline" if "assignment_id" in data else "")
         why = f"{data.get('transport_reason') or data.get('reason')}, so " if refused else ""
         note = (f"{why}this message waits until {UNTIL[data['held_for']].format(bot)}, at the latest until {latest}, "
@@ -117,13 +119,15 @@ def waits_answer(route, data) -> ApplicationOutcome:
 
 
 def deliver_bound_assignment(ctx, route, *, body, request_id, assignment_id, retry_uncertain=False, keep=None,
-                             waiting=False, ended=None, notes=None) -> ApplicationOutcome:
+                             waiting=None, ended=None, notes=None) -> ApplicationOutcome:
     """Deliver an assignment's instructions over an authorized, frozen route, and observe their receipt.
 
     The caller holds runtime mutation admission and proved that the route's worker is the assignment's.
     ``keep``, ``waiting`` and ``ended`` are assignment_delivery.deliver's, for instructions that wait until their
-    worker is free (application_waiting). ``notes`` is its search for vault notes.
+    worker is free (application_waiting). Those that the worker's input box refuses wait there too, until the box
+    takes them, and are no failure. ``notes`` is its search for vault notes.
     """
+    from .application_waiting import behind_its_own, keep_refused
     from .assignment_delivery import deliver
     from .message_operations import read_recipient_box, repair_held_delivery
     from .message_queries import MessageQueryError, receipt
@@ -134,6 +138,11 @@ def deliver_bound_assignment(ctx, route, *, body, request_id, assignment_id, ret
     from .runtime_admission import runtime_provenance
 
     package, release_id = route.selected.paths.package, route.release_id
+    own = None  # what a copy of instructions that the command sends now would hold
+    if keep is None and waiting is None and ended is None:
+        own = {"body": body, "request_id": request_id, "kind": "chat", "parent_message_id": None,
+               "assignment_id": assignment_id, "notes": notes}
+        keep = behind_its_own(route, **own)
     # The box just before the send, for the chip repair (#2105).
     box_before = None if keep is not None or ended is not None else read_recipient_box(route, package)
     result = deliver(ctx, route, package, request_id, assignment_id, body, retry_uncertain=retry_uncertain,
@@ -157,6 +166,9 @@ def deliver_bound_assignment(ctx, route, *, body, request_id, assignment_id, ret
     unconfirmed = typed_unconfirmed(result.delivery, result.native_returncode)
     sent = _sent("assignment", unconfirmed, result.native_returncode, result.reason)
     if result.delivery != "submitted" and not unconfirmed:
+        if (own and result.delivery == "failed" and not result.replayed and result.request_persisted
+                and keep_refused(route, result.reason, message_id=result.message_id, **own)):
+            return waits_answer(route, data)
         code = "delivery_failed" if result.delivery == "failed" else "delivery_unknown"
         message = "assignment intent recorded; native delivery was not confirmed; inspect request"
         if result.delivery == "failed" and result.replaces is not None:

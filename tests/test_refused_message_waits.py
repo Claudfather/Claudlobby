@@ -7,8 +7,8 @@ from uuid import uuid4
 
 import pytest
 
-from claudlobby import (application_messages, application_waiting, message_transport, planned_restart, stop_record,
-                        waiting_messages)
+from claudlobby import (application_messages, application_waiting, assignment_delivery, message_transport,
+                        planned_restart, stop_record, task_operations as tasks, waiting_messages)
 from claudlobby.command_result import CommandFailure
 from claudlobby.commands import message_write
 from claudlobby.message_payload import MessageBody
@@ -49,6 +49,13 @@ class Box(Handover):
                 self.route, body=MessageBody(text), request_id=self.request_id, **options).data
         finally:
             self.route = mine
+
+    def deliver(self, text="the brief", *, request_id=None, **options):
+        """The instructions of the worker's assignment, without --when-idle."""
+        self.request_id = request_id or str(uuid4())
+        return application_messages.deliver_bound_assignment(
+            self.ctx, self.route, body=MessageBody(text), request_id=self.request_id, assignment_id=self.assignment_id,
+            **options).data
 
     def refused(self, text="a note", *, reason=HELD, how="say", **options):
         """The worker's screen takes nothing now, and stays so."""
@@ -269,3 +276,63 @@ def test_after_a_try_that_may_have_typed_it_is_never_typed_again(desk, arrives):
     assert said.endswith("in" if arrives else "unclear") and desk.typed == ["half of it"] and desk.copies() == []
     assert len(desk.notices) == (0 if arrives else 1)
     assert desk.minute() == [] and desk.typed == ["half of it"]
+
+
+def test_refused_instructions_wait_too_and_go_in_once_as_soon_as_the_box_takes_them(desk):
+    desk.turn(True)
+    first = desk.refused("the brief", how="deliver")
+    assert (first["delivery"], first["held_for"], first["transport"], first["reason"]) == ("held", "box", "failed", HELD)
+    assert f"{HELD}, so this message waits until worker's input box takes it" in first["delivery_note"]
+    assert "or its assignment's deadline" in first["delivery_note"] and desk.state() == "waits"
+    for again in ({}, {"retry_uncertain": True}):
+        answer = desk.deliver(request_id=desk.request_id, **again)
+        assert (answer["delivery"], answer["held_for"], answer["reason"]) == ("held", "box", None)
+    assert desk.minute() == [] == desk.typed and desk.attempts() == [("failed", HELD)], "a look is no attempt"
+    desk.place = "empty"
+    assert desk.minute() == [f"{first['message_id']} to worker: in"]
+    assert desk.typed == ["the brief"] and desk.into_a_free_bot_only == [False, False] and desk.recorded() == 1
+    assert desk.minute() == [] == desk.notices == desk.files() and len(desk.typed) == 1
+
+
+def test_newer_instructions_take_the_place_of_refused_ones(desk):
+    first = desk.refused("the first", how="deliver")
+    desk.place = "empty"
+    second = desk.deliver("the second")
+    assert (second["delivery"], second["replaces"]) == ("held", first["message_id"])
+    assert desk.minute() == [f"{first['message_id']} to worker: ended", f"{second['message_id']} to worker: in"]
+    assert desk.typed == ["the second"] and desk.notices == [] == desk.files()
+
+
+@pytest.mark.parametrize("kinds", [("deliver", "say"), ("say", "deliver")])
+def test_instructions_and_messages_of_one_sender_keep_their_order(desk, kinds):
+    first = desk.refused("the first", how=kinds[0])
+    desk.place = "empty"
+    second = getattr(desk, kinds[1])("the second")
+    assert (second["delivery"], second["waiting_before"]) == ("held", 1) and desk.typed == []
+    assert desk.minute() == [f"{one['message_id']} to worker: in" for one in (first, second)]
+    assert desk.typed == ["the first", "the second"]
+
+
+def test_refused_instructions_whose_try_is_not_on_record_are_an_error(desk, monkeypatch):
+    """Nothing could show later that the try typed nothing, so they could not go in any more."""
+    deliver = assignment_delivery.deliver
+    monkeypatch.setattr(assignment_delivery, "deliver",
+                        lambda *args, **options: replace(deliver(*args, **options), request_persisted=False))
+    with pytest.raises(CommandFailure):
+        desk.refused("the brief", how="deliver")
+    assert desk.copies() == [] == desk.typed
+
+
+def test_refused_instructions_end_with_their_assignment(desk):
+    first = desk.refused("the brief", how="deliver")
+    tasks.withdraw(desk.ctx, str(uuid4()), desk.task_id, reason="Done elsewhere")
+    desk.place = "empty"
+    assert desk.minute() == [f"{first['message_id']} to worker: ended"] and desk.typed == []
+    (_bot, text), = desk.notices
+    assert "did not go in: its assignment was withdrawn." in text
+
+
+def test_instructions_to_a_bot_that_is_down_are_an_error_at_once(desk):
+    with pytest.raises(CommandFailure) as error:
+        desk.refused("the brief", how="deliver", reason=SESSION_ABSENT)
+    assert error.value.error.code == "delivery_failed" and desk.files() == [] and desk.state() == "not_in"

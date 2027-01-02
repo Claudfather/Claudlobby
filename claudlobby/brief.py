@@ -1033,7 +1033,7 @@ _WATCH_NOTES = {
 #: Shown until the bot accepts its assignment. The other two states need no explanation.
 _INSTRUCTIONS_NOTES = {
     "none": "instructions none: no delivery of this assignment is on record",
-    "waits": "instructions waits: nothing was typed yet, they go in by themselves once the bot is free",
+    "waits": "instructions waits: nothing was typed yet, they go in by themselves as soon as the bot can take them",
     "not_in": "instructions not_in: they did not arrive, or not as they were written; "
               "`assignment show` has the last attempt",
 }
