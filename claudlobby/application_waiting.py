@@ -1,9 +1,12 @@
 """Send a message, or an assignment's instructions, once the recipient is free, or tell the sender why not (#3578).
 
+A bot's ordinary message that the recipient's input box refused waits here too (``keep_refused``, #2842). It goes in as
+soon as the box takes it, also while a turn runs, and before those that wait for a free bot.
+
 The command writes the copy (waiting_messages) and tries by itself when nothing waits before it and the bot is free. After
 that the framework goes on: while a team has copies, keepalive's every-minute job starts ``watch``, which looks once a
-second for just under a minute. Nothing is typed unless the bot's own marks and two looks at its screen say that it is
-free, and the send looks once more under the lock of the bot's screen.
+second for just under a minute. For a free bot nothing is typed unless its own marks and two looks at its screen say that
+it is free. The send itself looks once more under the lock of the bot's screen.
 
 What the request has on record decides everything, so a process that is killed at any point changes nothing: an attempt
 recorded as failed typed nothing and the message goes on waiting; after any other attempt it is never typed again.
@@ -27,7 +30,7 @@ import time
 from . import planned_restart, stop_record, stop_request, waiting_messages
 from .command_result import CommandFailure
 from .stop_record import replace_json
-from .task_defaults import WHEN_IDLE_MOST_MINUTES
+from .task_defaults import WHEN_IDLE_MINUTES, WHEN_IDLE_MOST_MINUTES
 
 #: keepalive looks at every bot once a minute. After this long without a look, nothing would deliver a waiting message.
 _WATCHED_S = 600
@@ -73,6 +76,18 @@ def _at_rest(package, destination) -> bool:
     return at_rest(package, destination)
 
 
+def _box_takes_it(root: Path, package, bot_dir: Path, destination, now: float) -> bool:
+    """Would an ordinary send go in now? A running turn is no reason to wait. What a send would wait for is asked first,
+    since that wait would hold up the other bots."""
+    from .message_transport import compaction_lease, place_for_a_message
+    from .turn_marks import still_starting
+
+    return not (stop_request.on_record(root, bot_dir) or planned_restart.active(bot_dir, root, now=now)
+                or still_starting(root, destination.socket, destination.session)
+                or place_for_a_message(package, destination) != "empty"
+                or compaction_lease(package, destination) is not None)
+
+
 def _cannot_wait(route, now: float) -> str | None:
     """Why the framework could not deliver this message later, in words for its sender."""
     from .message_operations import _load_capture_config, capture_mode
@@ -87,6 +102,53 @@ def _cannot_wait(route, now: float) -> str | None:
     if (watched is None or now - watched > _WATCHED_S) and planned_restart.active(bot_dir, root, now=now) is None:
         return f"keepalive does not look at {bot}, so nothing would deliver it later"
     return None
+
+
+def _for_the_box(route, *, body, message_id: str | None = None, **message) -> dict | None:
+    """The copy of this message that waits for the recipient's input box, or None when the framework would not type it
+    later. Then its sender has to know now. ``message`` is planned_restart.message_copy's."""
+    now = time.time()
+    copy = {**planned_restart.message_copy(route, body=body.text, message_id=message_id, **message), "held_for": "box"}
+    if _cannot_wait(route, now) is not None or _over(route.selected.paths.root, copy, since=now, now=now) is not None:
+        return None
+    return copy
+
+
+def _keep(route, copy: dict) -> None:
+    waiting_messages.keep(route.selected.paths.root, copy, team=route.peer_context.fleet.name,
+                          bot=planned_restart.bot_of(route.peer.alias), minutes=WHEN_IDLE_MINUTES)
+
+
+def behind_its_own(route, **message):
+    """What keeps a new message behind an older one of its sender that waits for the same input box, or None when there is
+    none. The box may be empty again by now, and "stop" must not go in before "start"."""
+    if route.origin is None:
+        return None
+    team, bot = route.peer_context.fleet.name, planned_restart.bot_of(route.peer.alias)
+    sender = route.origin.bot_id, route.origin.fleet.name
+    older = any(waiting_messages.named(path).sender == sender and waiting_messages.for_the_box(path)
+                for path in waiting_messages.waiting(route.selected.paths.root, team).get(bot, ()))
+    if not older or (copy := _for_the_box(route, **message)) is None:
+        return None
+    return lambda message_id: _keep(route, {**copy, "message_id": message_id})
+
+
+def keep_refused(route, reason: str | None, **message) -> bool:
+    """The recipient's input box refused this message, and nothing of it was typed. Keep it until the box takes it. False
+    when it cannot wait: no bot sent it, what refused it does not pass by itself, or it would not go in later. Then its
+    sender has to know now."""
+    from .message_transport import PASSING
+
+    if reason not in PASSING or route.origin is None or route.origin.bot_id is None:
+        return False
+    try:
+        if (copy := _for_the_box(route, **message)) is None:
+            return False
+        _keep(route, copy)
+    except (OSError, ValueError) as exc:
+        _log(f"{message['message_id']}: no copy of it could be kept: {type(exc).__name__}: {exc}")
+        return False
+    return True
 
 
 @contextmanager
@@ -132,12 +194,13 @@ def _deliver(route, item: dict, *, ended: str | None = None):
 
     return _send(route, assignment_id=item.get("assignment_id"), body=MessageBody.from_input(item["body"]),
                  request_id=item["request_id"], kind=item["kind"], parent_message_id=item["parent_message_id"],
-                 retry_uncertain=True, waiting=True, ended=ended,
+                 retry_uncertain=True, waiting=item.get("held_for", "idle"), ended=ended,
                  **({} if item.get("notes") is None else {"notes": item["notes"]}))
 
 
-def _over(root: Path, path: Path, item: dict, now: float) -> str | None:
-    """Why the instructions in this copy must not go in any more, or None. A read that fails ends no wait."""
+def _over(root: Path, item: dict, *, since: float, now: float) -> str | None:
+    """Why the instructions in this copy, which waits since ``since``, must not go in any more, or None. A read that fails
+    ends no wait."""
     from . import assignment_delivery
     from .plane.db import connect_ro, db_file
     from .task_queries import show_assignment
@@ -148,9 +211,9 @@ def _over(root: Path, path: Path, item: dict, now: float) -> str | None:
         with closing(connect_ro(db_file(root))) as conn:
             return assignment_delivery.no_longer_wanted(
                 conn, show_assignment(conn, item["assignment_id"], fleet_uid=item["fleet_uid"]), item["message_id"],
-                since=waiting_messages.named(path).at, now=now)
+                since=since, now=now)
     except Exception as exc:
-        _log(f"{path}: {type(exc).__name__}: {exc}")
+        _log(f"{item['request_id']}: {type(exc).__name__}: {exc}")
         return None
 
 
@@ -377,7 +440,7 @@ def watch(selected, admission, *, seconds: float = 55, now=time.time, clock=time
     from .message_context import _transport
 
     root, team, package = selected.paths.root, selected.fleet.name, selected.paths.package
-    items, free, again, asked, told, said = {}, set(), {}, set(), set(), []
+    items, free, again, broke, asked, told, said = {}, set(), {}, set(), set(), set(), []
     end = clock() + seconds
 
     def tell(notice):
@@ -401,12 +464,20 @@ def watch(selected, admission, *, seconds: float = 55, now=time.time, clock=time
                     for path in paths:
                         if path not in ended and path not in asked:
                             asked.add(path)
-                            if why := _over(root, path, items[path], now()):
+                            if why := _over(root, items[path], since=waiting_messages.named(path).at, now=now()):
                                 ended[path] = why
                     todo = list(ended)
-                    if not todo and clock() >= again.get(bot, 0):
+                    # Behind a refused message whose try broke off, its sender's others wait for the next minute too.
+                    paths = [path for path in paths if (bot, waiting_messages.named(path).sender) not in broke]
+                    if not todo and paths and clock() >= again.get(bot, 0):
                         destination = _transport(selected, bot)
-                        if not _between_turns(root, bot_dir, destination, now()):
+                        if refused := [path for path in paths if items[path].get("held_for") == "box"]:
+                            free.discard(bot)
+                            if _box_takes_it(root, package, bot_dir, destination, now()):
+                                todo = refused[:1]
+                            else:
+                                again[bot] = clock() + _LOOK_AGAIN_S
+                        elif not _between_turns(root, bot_dir, destination, now()):
                             free.discard(bot)
                         elif not _at_rest(package, destination):
                             free.discard(bot)
@@ -425,11 +496,13 @@ def watch(selected, admission, *, seconds: float = 55, now=time.time, clock=time
                                     what = _take(selected, path, items[path], ended.get(path), now())
                             except Exception as exc:  # it stops no other: they go on, and this one is tried in the next minute
                                 _log(f"{items[path]['message_id']} to {bot}: {type(exc).__name__}: {exc}")
+                                if items[path].get("held_for") == "box":
+                                    broke.add((bot, waiting_messages.named(path).sender))
                                 items[path] = None
                                 continue
                             said.append(f"{items[path]['message_id']} to {bot}: {what}")
                             if what == "waits":  # each attempt goes on record: the next one is the next minute's
-                                again[bot] = end
+                                again[bot] = float("inf")
                                 items[path] = None if path in ended else items[path]
                 except Exception as exc:  # one bot never stops the others, and this one is looked at again
                     _log(f"{bot}: {type(exc).__name__}: {exc}")

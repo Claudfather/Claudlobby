@@ -131,7 +131,8 @@ esac
     ("held", "recipient input already held text; nothing was sent"),
     ("no-session", "native session precheck dropped the send"),
     ("unreadable", "recipient pane could not be read; nothing was sent")])
-def test_native_prewrite_refusal_records_failed_and_replay_is_pure(estate, tmp_path, durable, refusal, reason):
+def test_native_prewrite_refusal_records_failed_and_replay_is_pure(estate, tmp_path, monkeypatch, durable, refusal, reason):
+    monkeypatch.setattr(message_transport, "_BOX_HELD_WAIT_S", 0)
     route, package, conn = estate
     native_send, launches, writes = _refused_native(tmp_path, refusal)
     alerts = []

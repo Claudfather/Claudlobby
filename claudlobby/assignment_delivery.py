@@ -69,7 +69,7 @@ class AssignmentDeliveryResult:
 
 
 def _scope(ctx: TaskOperationContext, route: MessageRoute, package: PackageResources,
-           body: MessageBody, waiting: bool = False) -> None:
+           body: MessageBody, waiting: str | None = None) -> None:
     """``waiting``: the request's own record says that the caller led the team when it gave these instructions, and
     ``deliver`` checks that. Another bot may lead by now."""
     if (not isinstance(ctx, TaskOperationContext) or not isinstance(route, MessageRoute)
@@ -222,7 +222,7 @@ def _native_envelope(route: MessageRoute, body: MessageBody, task_id: str,
 
 def deliver(ctx: TaskOperationContext, route: MessageRoute, package: PackageResources,
             request_id: str, assignment_id: str, body: MessageBody, *,
-            retry_uncertain: bool = False, keep: Callable[[str], None] | None = None, waiting: bool = False,
+            retry_uncertain: bool = False, keep: Callable[[str], None] | None = None, waiting: str | None = None,
             ended: str | None = None, notes: str | None = None,
             transport: Callable = native_send) -> AssignmentDeliveryResult:
     """Record intent under the task lock; send only after exact committed proof.
@@ -230,10 +230,11 @@ def deliver(ctx: TaskOperationContext, route: MessageRoute, package: PackageReso
     ``keep``, ``waiting`` and ``ended`` are for instructions that wait until their worker is free (#3578), as in
     message_operations.send_message. ``keep`` is called with the new message's ID just before the request is on
     record, and nothing is typed. While their copy waits, every other run of the request answers ``held`` and types
-    nothing. ``waiting`` is the framework's own delivery from that copy: it types only into an idle pane, never after an
-    attempt that may have typed the text, and raises NoLongerWanted when they must not go in any more
-    (no_longer_wanted). ``ended`` types nothing and records a failed attempt with this reason. ``notes`` are the words
-    to search the lead's vault for (delivery_notes); what is found goes under the lead's words.
+    nothing. ``waiting`` is the framework's own delivery from that copy, and says what the copy waited for: with ``idle`` it
+    types only into an idle pane. It never types after an attempt that may have typed the text, and raises NoLongerWanted
+    when they must not go in any more (no_longer_wanted). ``ended`` types nothing and records a failed attempt with this
+    reason. ``notes`` are the words to search the lead's vault for (delivery_notes); what is found goes under the lead's
+    words.
     """
     _scope(ctx, route, package, body, waiting)
     modes = _load_capture_config(ctx.root)
@@ -286,7 +287,7 @@ def deliver(ctx: TaskOperationContext, route: MessageRoute, package: PackageReso
             if ended is not None:
                 def native_transport(*_args, **_options):
                     return TransportOutcome("failed", reason=ended)
-            elif waiting:
+            elif waiting == "idle":
                 native_transport = _idle_only(transport)
             envelope = _native_envelope(route, text, task_id, assignment_id, message_id)
             try:
