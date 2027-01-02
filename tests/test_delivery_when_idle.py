@@ -123,6 +123,38 @@ def test_messages_and_instructions_wait_in_one_line(desk):
     assert desk.typed[1] == "the brief"
 
 
+@pytest.mark.parametrize("busy", ["starting", "compacting"])
+def test_a_notice_to_a_busy_sender_leaves_time_for_the_workers_second_look(desk, monkeypatch, busy):
+    desk.turn(True)
+    desk.send("old message", minutes=1)
+    desk.time += MINUTE
+    desk.sender_takes_it = False
+    desk.minute()
+    notice, = desk.files()
+    original = notice.read_bytes()
+    instructions = desk.hand(minutes=1)
+    desk.turn(False)
+    manager = desk.route.manager_destination
+
+    def blocked(*args, **kwargs):
+        desk.sleep(MINUTE)  # Transport would wait longer than the watcher's 55 seconds.
+        return desk.notice(*args, **kwargs)
+
+    with monkeypatch.context() as held:
+        held.setattr("claudlobby.message_context._transport",
+                     lambda context, bot: manager if bot == "manager" else desk.route.peer_destination)
+        held.setattr("claudlobby.turn_marks.still_starting",
+                     lambda root, socket, bot: busy == "starting" and bot == manager.session)
+        held.setattr("claudlobby.message_transport.compaction_lease",
+                     lambda package, dest: 120 if busy == "compacting" and dest == manager else None)
+        held.setattr("claudlobby.system_notice.attempt", blocked)
+        assert desk.minute() == [f"{instructions['message_id']} to worker: in"]
+    assert desk.typed == ["the brief"] and desk.told_as == [None] and notice.read_bytes() == original
+    desk.sender_takes_it = True
+    desk.minute()
+    assert desk.told_as == [None, "notice 1"] and len(desk.notices) == 1 and desk.files() == []
+
+
 ENDS = {
     "withdrawn": lambda desk: tasks.withdraw(desk.ctx, _new(), desk.task_id, reason="Not needed"),
     "reassigned": lambda desk: tasks.reassign(desk.ctx, _new(), desk.task_id, bot_id="caller", reason="Free sooner"),
