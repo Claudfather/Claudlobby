@@ -150,6 +150,7 @@ For every PR:
 
    The command writes the first line, `**[alex] [VERDICT] approve** — reviewed at a1b2c3d` or `**[alex] [VERDICT] request changes** — reviewed at a1b2c3d`, with your bot name and the full commit. It posts one signed review, files your reviewed report with the review's address, and sets the commit status `Team review`. After an interruption, run the same command again: it does only what is missing.
    Always give `--assignment` with the assignment this review is for. The report is filed there as progress and your manager is told, so file no second report. The task stays open. Add `--ends-task` only when this review ends the whole task. Leave `--assignment` out only when you have no assignment: the report then goes to your manager and is on no task.
+   Post a verdict on every review you were given. If a verdict of yours was wrong, post a new one with the same command and a new `--request-id`: your newest verdict counts. Once the pull request is merged, the command posts no verdict: send what you found to your manager with `assignment progress`.
 
 Never give a verdict with `gh pr review`: GitHub refuses a formal approval from the login that opened the PR, and where it takes one, a bot's would count as a person's. `Team review` shows the team's own verdict and nothing more: a bot can set that status itself, the reviewed bot included, so only a person's own approval on GitHub is independent.
 
