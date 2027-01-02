@@ -289,7 +289,7 @@ def asks_no_password() -> bool:
 
 def looks_for_no_password() -> bool:
     """The same look for a card (``runs_as``), which nobody waits at: it never asks, takes no signal, ends after ten
-    seconds at the latest, and a computer without ``sudo`` has no rights without a password."""
+    seconds at the latest, and answers False on a computer without ``sudo``."""
     try:
         return subprocess.run((SUDO, "-n", "-k", TRUE), env=_ENV, cwd="/", stdin=subprocess.DEVNULL,
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10).returncode == 0

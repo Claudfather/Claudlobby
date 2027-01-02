@@ -858,8 +858,8 @@ and every code the choices can be refused with.
   about an account in such a group, so rights that a rule gives an account by its name alone read `not_seen`.
 - **No value of `runs_as` means that an account has no administrator rights,** and a page never says so, nor that an
   account was set up without them. The computer can't see that without root. Where `team_account` is true, a page may
-  say what the setup did: it made this account the bots' own, put it in no administrator group and found no
-  administrator rule that names it. That was one look at setup: a rule that reaches the account another way (for
+  say what the setup did: it made this account the bots' own, made sure it is in no group but its own and found no
+  sudo rule that names it. That was one look at setup: a rule that reaches the account another way (for
   everybody, by its number, through an alias), or a later one, doesn't show in it.
 - **The first line of `can` says it in a sentence that is true on every computer:** "Run commands on this computer as
   NAME.", with "account number N" in place of the name where `account` is null. After it comes nothing, or ", which has

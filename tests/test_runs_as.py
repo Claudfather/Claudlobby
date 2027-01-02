@@ -147,8 +147,8 @@ def test_sudo_is_never_waited_for_and_a_computer_without_it_gives_none(monkeypat
     assert argv[1:3] == ("-n", "-k") and how["stdin"] == subprocess.DEVNULL and how["timeout"] == 10
 
 
-def test_the_bots_own_account_is_not_tried_with_sudo(notes, monkeypatch):
-    """The setup puts it in no administrator group, so no card leaves a refused try of its in the computer's log."""
+def test_the_bots_own_account_in_no_administrator_group_is_not_tried_with_sudo(notes, monkeypatch):
+    """The setup puts it in no administrator group, so its card leaves no try of its in the computer's log."""
     _account(monkeypatch, "claudlobby")
     monkeypatch.setattr(runs_as, "_without_password", lambda: pytest.fail("sudo was tried"))
     notes(uid=os.getuid())

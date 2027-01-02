@@ -6,7 +6,7 @@ administrator, and then whether it does so without a password. None of that need
 
 That an account has no administrator rule at all can't be seen without root, so nothing here says it, and no note
 proves it either. The root step of the website's setup looked once, for the account that it makes for bots: it put it
-in no other group and found no line of an administrator rule that names it. A rule that reaches the account another
+in no other group and found no line in sudo's files that names it. A rule that reaches the account another
 way (for everybody, by its number, through an alias), or one written later, doesn't show in that look. The step notes
 what it prepared in a file of its own that everybody can read. ``team_account`` is true only by that note: the name
 alone proves nothing, since anybody can call an account so.
