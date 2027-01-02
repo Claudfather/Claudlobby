@@ -69,7 +69,10 @@ def register_host_owner(hosts):
         revoke = actions.add_parser("revoke-" + capability,
             help=f"Revoke an exact retained {label} fleet grant"
                  f"{', and with it the one for answers' if capability == 'messages' else ''} (interactive)")
-        revoke.add_argument("--fleet-uid", required=True, help="Exact retained fleet UID; active config is not required")
+        # One of the two says which team: the name a person knows, or the UID, which still names a team that is gone.
+        team = revoke.add_mutually_exclusive_group(required=True)
+        team.add_argument("--target-fleet", metavar="NAME", help="The team's name in this computer's current configuration")
+        team.add_argument("--fleet-uid", help="Exact retained fleet UID; active config is not required")
         revoke.add_argument("--json", action="store_true", help="Not supported for interactive approval")
         revoke.set_defaults(func=_dispatch, public_command="host.owner.revoke-" + capability)
     allow = actions.add_parser("allow-setup", help="Approve one connected first-team setup (interactive)")

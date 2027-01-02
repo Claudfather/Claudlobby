@@ -359,7 +359,8 @@ not listed as current authority.
 
 Revocation displays one retained grant and requires `REVOKE-MESSAGES`. If answers
 are allowed for that fleet too, it names both and ends both in the same write;
-`revoke-answers` ends only that one. The exact
+`revoke-answers` ends only that one. Each `revoke-` command takes the team's name
+(`--target-fleet NAME`, read from the current configuration) or its UID (`--fleet-uid`), never both. The exact
 fleet UID names the retained authority even if active configuration or Plane
 storage is unavailable. The existing authority transaction compares both owner
 revision, displayed actor binding and generation, refusing a replacement grant

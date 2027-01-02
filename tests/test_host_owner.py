@@ -477,6 +477,55 @@ def test_answers_are_allowed_shown_and_taken_back_at_the_terminal(message_owner,
     assert alone.answer_grants == () and len(alone.message_grants) == 1
 
 
+def _both_allowed(store, ctx, owner):
+    binding = dict(expected_owner=owner, fleet_uid=ctx.fleet_uid, actor_uid=ctx.caller.uid, actor_alias=ctx.caller.alias)
+    store.allow_messages(**binding)
+    store.allow_answers(**binding)
+
+
+@pytest.mark.parametrize("taken, word, left", [("revoke-answers", "REVOKE-ANSWERS\n", (1, 0)),
+                                               ("revoke-messages", "REVOKE-MESSAGES\n", (0, 0))])
+def test_the_teams_name_takes_back_what_its_uid_takes_back(message_owner, monkeypatch, capsys, taken, word, left):
+    """A person knows the team's name and not its UID. Either one shows the same words and ends the same permissions."""
+    store, _, owner, ctx = message_owner
+    seen = []
+    for team in (("--fleet-uid", ctx.fleet_uid), ("--target-fleet", "example")):
+        _both_allowed(store, ctx, owner)
+        output = terminal(monkeypatch, iter([word]))
+        assert call(store, taken, *team) == 0
+        status = store.local_action_status()
+        assert (len(status.message_grants), len(status.answer_grants)) == left
+        seen.append((output.getvalue(), capsys.readouterr().out))
+    assert seen[0] == seen[1] and json.dumps(ctx.fleet_uid) in seen[0][0]
+
+
+@pytest.mark.parametrize("taken", ["revoke-answers", "revoke-messages", "revoke-nudges"])
+def test_taking_back_wants_the_name_or_the_uid_and_not_both(message_owner, monkeypatch, capsys, taken):
+    store, _, owner, ctx = message_owner
+    _both_allowed(store, ctx, owner)
+    was = store.local_action_status()
+    output = terminal(monkeypatch, iter([]))
+    for team, said in (((), "one of --target-fleet or --fleet-uid is missing"),
+                       (("--target-fleet", "example", "--fleet-uid", ctx.fleet_uid),
+                        "--target-fleet and --fleet-uid can't be used together")):
+        with pytest.raises(SystemExit) as refused:
+            call(store, taken, *team)
+        assert refused.value.code == 2 and f"invalid argument: {said}\n" in capsys.readouterr().err
+    assert store.local_action_status() == was and output.getvalue() == ""
+
+
+def test_a_name_no_team_has_takes_nothing_back(message_owner, monkeypatch, capsys):
+    store, _, owner, ctx = message_owner
+    _both_allowed(store, ctx, owner)
+    was = store.local_action_status()
+    output = terminal(monkeypatch, iter(["REVOKE-ANSWERS\n"]))
+    assert call(store, "revoke-answers", "--target-fleet", "exampel") == 3
+    assert ('No team named "exampel" could be read from this computer\'s current configuration. Nothing was taken back.'
+            in capsys.readouterr().err)
+    # Refused before anything is shown or asked, so no yes can follow it.
+    assert store.local_action_status() == was and output.getvalue() == ""
+
+
 def test_answers_allowed_while_the_person_reads_the_question_end_nothing(message_owner, monkeypatch, capsys):
     store, _, owner, ctx = message_owner
     binding = dict(expected_owner=owner, fleet_uid=ctx.fleet_uid, actor_uid=ctx.caller.uid, actor_alias=ctx.caller.alias)
