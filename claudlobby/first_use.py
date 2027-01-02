@@ -10,15 +10,85 @@ answer. For a pending launch, read its current pane before telling a person how 
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
+import os
 from pathlib import Path
 import shlex
+import stat
 import subprocess
+import sys
 
 SCREENS = {"text-style": "the text style", "security-notes": "the security notes",
            "trust-folder": "the question whether to trust the folder",
            "outside-files": "the question about files outside the bot's folder"}
 DO = "keep the text style and press Enter past the security notes"
 ANSWER = "and answer the question: No keeps those files out, Yes lets the bot read them"
+
+
+def _state_file(conf: str) -> Path:
+    """Read the composed account selector without sourcing bot.conf. See claude_config_json in lib-common.sh."""
+    selections = [line.partition("=")[2] for line in conf.splitlines()
+                  if line.strip().removeprefix("export ").startswith("CLAUDE_CONFIG_DIR=")]
+    home = Path.home()
+    if selections:
+        value, = selections
+        directory, = shlex.split(value)
+        profile = Path(directory)
+        if not profile.is_absolute():
+            raise ValueError("ambiguous account")
+    else:
+        profile = home / ".claude"
+    current = (profile if selections else home) / ".claude.json"
+    legacy = profile / ".config.json"
+    # The only safe linked layout uses the implicit file outside that link.
+    if (profile.is_symlink() and (selections or os.path.lexists(legacy))) or current.is_symlink():
+        raise ValueError("redirected profile")
+    try:
+        info = legacy.lstat()
+    except FileNotFoundError:
+        return current
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("ambiguous legacy profile")
+    # Where neither is populated no choice of empty file can provide an answer.
+    return legacy if info.st_size else current
+
+
+def _answers(path: Path) -> dict:
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError("unreadable profile")
+        data = json.load(stream)
+    if not isinstance(data, dict) or not isinstance(data.get("projects", {}), dict):
+        raise ValueError("malformed profile")
+    return data
+
+
+def restart_problem(directory: Path, conf: str, profiles: dict) -> str | None:
+    """One redacted remedy. Answers are shared only within this look, never across a wait."""
+    try:
+        directory = directory.resolve(strict=True)
+        workspace = directory
+        for folder in (directory, *directory.parents):
+            try:
+                (folder / ".git").lstat()  # Worktrees can have a file here.
+            except FileNotFoundError:
+                continue
+            workspace = folder
+            break
+        path = _state_file(conf)
+        if path not in profiles:
+            profiles[path] = _answers(path)
+        state = profiles[path]
+        entry = state.get("projects", {}).get(str(workspace), {})
+        setup = state.get("hasCompletedOnboarding") is True
+        trusted = isinstance(entry, dict) and entry.get("hasTrustDialogAccepted") is True
+        if setup and trusted:
+            return None
+        where = "the enclosing Git root" if workspace != directory else "the bot folder"
+        why = "Claude setup is incomplete" if not setup else "Claude trust is missing"
+        return f"{why}. Open claude as this bot's account at {where}, finish setup and review trust before retrying."
+    except (OSError, ValueError, RuntimeError):
+        return "Cannot verify Claude setup and trust. Check this bot's account files and workspace before retrying."
 
 
 @dataclass(frozen=True)
@@ -84,3 +154,18 @@ def waiting(adapter, bot_dir: Path) -> FirstUse | None:
         return FirstUse(screen, launch["account"] if own else "")
     except (NativeSessionError, OSError, ValueError, subprocess.SubprocessError):
         return None
+
+
+if __name__ == "__main__":
+    # rolling-restart.sh uses this as a stdlib-only reader, before its first restart.
+    profiles = {}
+    for arg in sys.argv[1:]:
+        folder = Path(arg)
+        try:
+            conf = (folder / "bot.conf").read_text()
+        except (OSError, ValueError):
+            print(f"{folder.name}: Cannot read bot.conf to check Claude setup. Check the bot's published settings.")
+            sys.exit(1)
+        if problem := restart_problem(folder, conf, profiles):
+            print(f"{folder.name}: {problem}")
+            sys.exit(1)

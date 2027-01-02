@@ -4146,6 +4146,9 @@ def _changed_since(record, path):
                or record.get("mission_edit") is not None else "this update started."))
 
 
+_STARTUP_BLOCKED = "Claude startup blocked before stopping anything."
+
+
 def waited_words(record):
     """What a person reads when an update gave up before its first stop, because a bot was at work to the end of the
     wait or could not be looked at, or a command never paused (``update_operation`` notes it), with the way on; None for
@@ -4155,6 +4158,9 @@ def waited_words(record):
         return None
     if out["can_close"]:
         edits = record.get("mission_edit") is not None
+        if out.get("startup") and (intent := record.get("update_intent")):
+            step = "Retry the software update" if intent == "software" else "Review the settings change again"
+            return f"{_held_up(record)} Nothing was stopped." + _start_again(out["down"], step, "after resolving the cause")
         return (f"{_held_up(record)} Nothing was stopped{' or changed' if edits else ''}.{_how_to_help(out)}"
                 + _start_again(out["down"], *(_CHANGE_AGAIN if edits else ())))
     said, down = f"{_held_up(record)} Nothing was stopped.", out["down"]
@@ -4179,12 +4185,14 @@ def _ran_out(record):
 
 
 def _who(out):
-    return [] if out.get("command") else out.get("busy") or [out["unread"]]
+    return [] if out.get("command") or out.get("startup") else out.get("busy") or [out["unread"]]
 
 
 def _held_up(record):
     """What kept the update from its first stop."""
     out = record["waited_out"]
+    if out.get("startup"):
+        return out["startup"]
     if out.get("command"):
         return f"This change needs a moment without any claudlobby command, and none came in {_minutes(out['limit_s'])}."
     if out.get("unread"):
@@ -8069,6 +8077,9 @@ def _settings_cli(installation, argv, *, deciding):
                 if closed and closed.get("update_intent") == "settings" and current:
                     return _command_result(args, "incomplete", 6, _closing_view(closed)["message"],
                                             next_step="continue")
+                if closed and _STARTUP_BLOCKED in closed["reason"]:
+                    return _command_result(args, "refused", 6, _closed_words(closed),
+                                           next_step="review", reason="claude_startup")
                 if (closed and closed.get("update_intent") == "settings" or
                         current and record.get("declined_render") and record["phase"] == "done"):
                     return _command_result(args, "stale", 6,
@@ -8201,6 +8212,8 @@ def _software_cli(installation, argv):
             return result("incomplete", 6, "Check the previous worker outcome.",
                           "inspect", reason="outcome_unverified")
         closed = args.expected_request and _read_closed(installation.data_root / "state", args.expected_request)
+        if closed and _STARTUP_BLOCKED in closed["reason"]:
+            return result("refused", 6, _closed_words(closed), "retry_after_resolution", reason="claude_startup")
         if closed and (closed.get("needs_yes") or LISTS_UNTOLD in closed["reason"]):
             return result("refused", 6, _closed_words(closed), "retry_after_resolution",
                           reason="needs_yes" if closed.get("needs_yes") else "settings_unknown")

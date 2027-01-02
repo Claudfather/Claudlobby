@@ -26,6 +26,47 @@ from tests.test_telegram_token_env_name import GOOD_NAME, LIB_COMMON
 from tests.test_update_services import StartingBotNative, Store, added_intent, declarations, intent
 
 SAMPLES = Path(__file__).parent / "fixtures/pane-states"
+
+
+@pytest.mark.parametrize("marker", ["directory", "file"])
+def test_restart_checks_the_selected_profile_and_enclosing_repository(tmp_path, monkeypatch, marker):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    home = tmp_path / ".claude"
+    home.mkdir()
+    root = tmp_path / "repo"
+    bot = root / "runtime/bots/worker"
+    bot.mkdir(parents=True)
+    if marker == "directory":
+        (root / ".git").mkdir()
+    else:
+        (root / ".git").write_text("gitdir: elsewhere")
+    state = {"hasCompletedOnboarding": True, "projects": {str(root): {"hasTrustDialogAccepted": True}}}
+    (tmp_path / ".claude.json").write_text(json.dumps(state))
+    implicit = "# CLAUDE_CONFIG_DIR=unused"
+    explicit = f"CLAUDE_CONFIG_DIR='{home}'"
+    assert first_use.restart_problem(bot, implicit, {}) is None
+    assert first_use.restart_problem(bot, explicit, {})
+    current = home / ".claude.json"
+    current.write_text(json.dumps(state))
+    assert first_use.restart_problem(bot, explicit, {}) is None
+    legacy = home / ".config.json"
+    for also, reason in [
+        ("{}", "setup is incomplete"),
+        (json.dumps(dict(state, projects={str(bot): {"hasTrustDialogAccepted": True}})), "Git root"),
+        ('{"hasCompletedOnboarding":1}', "setup is incomplete"),
+        ("broken-private-data", "Cannot verify"),
+        ("[]", "Cannot verify"),
+    ]:
+        legacy.write_text(also)
+        for conf in (implicit, explicit):
+            problem = first_use.restart_problem(bot, conf, {})
+            assert reason in problem and str(tmp_path) not in problem and "private-data" not in problem
+            assert legacy.read_text() == also
+    legacy.unlink()
+    legacy.symlink_to(current)
+    assert "Cannot verify" in first_use.restart_problem(bot, implicit, {})
+
+
 STYLE, NOTES, TRUST, OUTSIDE = ((SAMPLES / f"first-use-{name}.txt").read_text() for name in first_use.SCREENS)
 REPOSITORY = (SAMPLES / "first-use-trust-repository.txt").read_text()
 SCREENS = [("text-style", STYLE), ("security-notes", NOTES), ("trust-folder", TRUST),

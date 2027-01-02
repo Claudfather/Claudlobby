@@ -616,6 +616,10 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
                       sql_schema=schema, consumers={row["target"]: {"intent": row} for row in rows},
                       **({"stays": stays} if stays else {}), **({"leaves": left} if left else {}))
         store.save(record)
+    # finalize_prepare has already held any settings or canary review. A preview
+    # never reaches this point. Check before fencing scheduled work.
+    if not initialize and baseline is None:
+        refuse_startup_prompt(store, rendered, record)
     prepare_publication(rendered, store)
     store.prepare_dependencies(interpreter=interpreter)
     record = store.load()
@@ -897,6 +901,46 @@ def _restarting_units(record):
 
 def _restarting(record):
     return [Path(record["consumers"][key]["intent"]["bot_binding"][0]) for key in _restarting_units(record)]
+
+
+def _startup_problems(rendered, selected=None):
+    """Use the launch selectors being published, with the bots' final working directories."""
+    from .first_use import restart_problem
+
+    profiles, problems = {}, {}
+    changes = {change.target: change for change in rendered.changes}
+    for name, paths in rendered.effects["bot_paths"].items():
+        directory = Path(paths[0])
+        if selected is not None and directory not in selected:
+            continue
+        conf = rendered.content(changes[str(directory / "bot.conf")]).decode()
+        if why := restart_problem(directory, conf, profiles):
+            problems[directory] = f"{name}: {why}"
+    return problems
+
+
+def refuse_startup_prompt(store, rendered, record, *, incoming=None):
+    """Before dispatch, there is no worker to report a refusal. Send one notice here."""
+    from .git_update import _STARTUP_BLOCKED, _notify
+
+    if incoming is not None:
+        # The installed coordinator can predate this guard. It runs the target's
+        # render but its own prepare and quiesce. Only inventory on a possible refusal.
+        problems = _startup_problems(rendered)
+        if not problems:
+            return
+        current = read_current_config(store.root, installation=store.installation)
+        rows = freeze_service_intent(current, incoming, Path(current["supervision"]["directory"]))
+        running = {Path(row["bot_binding"][0]) for row in rows
+                   if row["bot_binding"] and row["disposition"] == "running"}
+        reason = next((why for path, why in problems.items() if path in running), None)
+    else:
+        running = set(_restarting(record))
+        reason = next(iter(_startup_problems(rendered, running).values()), None) if running else None
+    if reason:
+        message = f"{_STARTUP_BLOCKED} {reason}"
+        _notify(store, "Claude needs attention", lambda _: f"FLEET ALERT: {message}")
+        raise UpdateError(message)
 
 
 def _restarts_of(record, fleet):
@@ -1542,6 +1586,15 @@ def _quiesce(store, adapter):
             conversion_baseline(store, adapter.package)
     elif read_current_config(store.root, installation=store.installation)["fingerprint"] != record["previous_config"]:
         raise UpdateError("effective configuration changed before quiescence")
+    running = set(_restarting(record)) if not stops_begun(record) and record.get("candidate_render") else set()
+    rendered = read_rendered(store.root, record["candidate_render"]) if running else None
+
+    def check_startup():
+        if rendered and (why := next(iter(_startup_problems(rendered, running).values()), None)):
+            # The worker owns the alert and safe closure once scheduled work is fenced.
+            _give_up(store, adapter, startup=why)
+
+    check_startup()
     if "update_intent" in record:
         # An observed change permanently invalidates this approval, even if
         # the original bytes are put back before the next continuation.
@@ -1556,6 +1609,7 @@ def _quiesce(store, adapter):
             _refuse_a_change(store, adapter)
         else:
             _settle(store, adapter)
+    check_startup()
     managers = {fleet: context.fleet.manager
                 for fleet, context in _fleets(store.root, record, getattr(adapter, "package", None)).items()}
     # Every running bot is told before any stops: a send that finds a

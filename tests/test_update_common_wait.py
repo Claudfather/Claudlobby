@@ -486,6 +486,31 @@ def test_first_upgrade_timeout_closes_the_request_and_leaves_the_unit_idle(tmp_p
     assert read_update(case.installation)["request_id"] != first["request_id"]
 
 
+def test_losing_setup_during_the_wait_leaves_timers_and_sessions_up(computer):
+    from pathlib import Path
+
+    case, before = computer, read_update(computer.installation)
+    updater.apply_or_continue(case.installation, target=case.add_target())
+    record = read_update(case.installation)
+    states, asked = dict(case.native.states), len(_changes(case))
+
+    def lose_setup():
+        (Path.home() / "account/.claude.json").write_text("{}")
+        case.busy.clear()
+
+    case.clock.then = {60: lose_setup}
+    _run(case)
+    assert case.native.states == states and len(_changes(case)) == asked
+    assert all(not marker_path(bot).exists() for bot in operation._restarting(record))
+    assert read_update(case.installation)["request_id"] == before["request_id"]
+    _check_maintenance(case.installation, native=True)
+    alert, = case.told
+    closed = updater._closed_words(updater._read_closed(case.root / "state", record["request_id"]))
+    for message in (alert, closed):
+        assert "Claude setup" in message and "Open claude" in message
+        assert "bot stop" not in message and "pane" not in message
+
+
 def test_an_update_whose_wait_ran_out_has_changed_nothing_at_all(computer):
     """No stop, no timer, no mark on a bot, and no record that holds the timed jobs or the next update back."""
     case, before = computer, read_update(computer.installation)

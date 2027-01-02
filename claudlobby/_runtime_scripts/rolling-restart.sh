@@ -10,10 +10,10 @@
 # The safe recovery is serial + gated; this codifies the manual procedure that
 # healed it.
 #
-# Per bot: [skip if already healthy] → canonical `bot restart` (handoff, exact
-# native restart, fresh bridge/session readiness proof) → only THEN the next bot.
-# Hard-stop on the first
-# bot that never comes ready (proceed-anyway across the fleet is the bug itself).
+# Check Claude setup and trust across every selected team before restarting
+# anyone, even with --continue-on-fail. Then, one at a time, use the canonical
+# `bot restart` (handoff, exact native restart, fresh bridge/session readiness
+# proof). Stop by default on the first bot that never comes ready.
 #
 # Usage:
 #   rolling-restart.sh <fleet> [options]
@@ -123,59 +123,79 @@ rr_bot_ceiling() {
     printf '%s' "$((10#$rc_s + 120))"
 }
 
-# Roll a single fleet. Sets global counters; returns 1 to signal a hard-stop.
-rr_process_fleet() {
-    local fleet="$1"
-    local bots_dir fleet_dir declared bot_dir bot_id state ceiling ceiling_desc auth_note why
-    bots_dir="$(resolve_bots_dir "$fleet")"
-    if [ ! -d "$bots_dir" ]; then
-        echo "$(ts_iso) SKIP fleet: no bots dir for '$fleet' ($bots_dir)" >> "$LOG"
+# An empty roster never authorizes a restart, even if a declaration is removed
+# while another bot waits for readiness. Check the same exclusions on both passes.
+rr_eligible() {
+    local bot_dir="$1" bot_id="${1##*/}" declared alone skip
+    [ -d "$bot_dir" ] || return 1
+    if ! declared="$(trap - ERR; parse_fleet_bots "${bot_dir%/runtime/bots/*}/fleet.yaml")" || [ -z "$declared" ]; then
+        printf 'rolling-restart: cannot verify the roster in %s/fleet.yaml. Check the team file and retry.\n' \
+            "${bot_dir%/runtime/bots/*}" >&2
+        return 2
+    fi
+    bot_in_fleet "$bot_id" "$declared" || return 1
+    if [ "$WORKERS_ONLY" -eq 1 ] && bot_is_manager "$bot_dir"; then
+        skip=manager
+    elif [ "$MANAGERS_ONLY" -eq 1 ] && ! bot_is_manager "$bot_dir"; then
+        skip=worker
+    elif ! svc_is_registered "$bot_dir"; then
+        skip=de-enrolled
+    elif bot_is_stopping "$bot_dir"; then
+        skip=stopping
+    elif alone="$(bot_left_alone "$bot_dir" || true)"; [ -n "$alone" ]; then
+        skip="left alone until $alone"
+    elif [ "$SKIP_HEALTHY" -eq 1 ] && [ "$(bridge_state "$bot_dir" 2>/dev/null || true)" = up ]; then
+        skip="bridge already up"
+    else
         return 0
     fi
-    fleet_dir="$(resolve_fleet_dir "$fleet")" || fleet_dir="$CLAUDLOBBY_ROOT/local/$fleet"
-    # #1146: an empty roster here does NOT mean do-nothing — bot_in_fleet reads
-    # empty as "declared", so a manifest that drifts out of the documented
-    # 2/4-space shape makes this act on EVERY bot dir on the host, other fleets
-    # included. Classified as over-inclusive-action, not a delete; if this ever
-    # grows a destructive leg, move it to declared_bots_strict (the loud door).
-    declared="$(parse_fleet_bots "$fleet_dir/fleet.yaml")"
+    echo "$(ts_iso) SKIP ($skip): $bot_id" >> "$LOG"
+    SKIPPED=$((SKIPPED + 1))
+    return 1
+}
 
+rr_check_startup() {
+    python3 -I -B -S "$LIB_DIR/../first_use.py" "$1"
+}
+
+# Keep only the original candidates in order, across all requested fleets.
+rr_process_fleet() {
+    local selected=() fleet bots_dir bot_dir bot_id ceiling ceiling_desc auth_note why alone i
     if [ "$CEILING_SET" -eq 1 ]; then
         ceiling_desc="${CEILING}s (--ceiling)"
     else
         ceiling_desc="per-bot RC_READY_TIMEOUT_S+120"
     fi
-    echo "$(ts_iso) FLEET $fleet — rolling restart (ceiling $ceiling_desc, skip_healthy=$SKIP_HEALTHY workers_only=$WORKERS_ONLY managers_only=$MANAGERS_ONLY)" >> "$LOG"
-    for bot_dir in "$bots_dir"/*/; do
-        [ -d "$bot_dir" ] || continue
-        bot_id="$(basename "$bot_dir")"
-        bot_in_fleet "$bot_id" "$declared" || continue   # departed / cross-fleet residue → not ours
-
-        if [ "$WORKERS_ONLY" -eq 1 ] && bot_is_manager "$bot_dir"; then
-            echo "$(ts_iso) SKIP (manager): $bot_id" >> "$LOG"; SKIPPED=$((SKIPPED + 1)); continue
+    for fleet in "$@"; do
+        bots_dir="$(resolve_bots_dir "$fleet")" || return 1
+        if [ ! -d "$bots_dir" ]; then
+            echo "$(ts_iso) SKIP fleet: no bots dir for '$fleet' ($bots_dir)" >> "$LOG"
+            continue
         fi
-        if [ "$MANAGERS_ONLY" -eq 1 ] && ! bot_is_manager "$bot_dir"; then
-            echo "$(ts_iso) SKIP (worker): $bot_id" >> "$LOG"; SKIPPED=$((SKIPPED + 1)); continue
-        fi
-        # An explicit fleet restart does not re-enroll a bot deliberately
-        # stopped through `bot stop`; only `bot start` may do that.
-        if ! svc_is_registered "$bot_dir"; then
-            echo "$(ts_iso) SKIP (de-enrolled): $bot_id" >> "$LOG"; SKIPPED=$((SKIPPED + 1)); continue
-        fi
-        if bot_is_stopping "$bot_dir"; then
-            echo "$(ts_iso) SKIP (stopping): $bot_id" >> "$LOG"; SKIPPED=$((SKIPPED + 1)); continue
-        fi
-        alone="$(bot_left_alone "$bot_dir" || true)"  # `bot leave-alone` (#4075)
-        if [ -n "$alone" ]; then
-            echo "$(ts_iso) SKIP (left alone until $alone): $bot_id" >> "$LOG"; SKIPPED=$((SKIPPED + 1)); continue
-        fi
-        if [ "$SKIP_HEALTHY" -eq 1 ]; then
-            state="$(bridge_state "$bot_dir" 2>/dev/null || true)"
-            if [ "$state" = "up" ]; then
-                echo "$(ts_iso) SKIP (bridge already up): $bot_id" >> "$LOG"; SKIPPED=$((SKIPPED + 1)); continue
+        echo "$(ts_iso) FLEET $fleet — rolling restart (ceiling $ceiling_desc, skip_healthy=$SKIP_HEALTHY workers_only=$WORKERS_ONLY managers_only=$MANAGERS_ONLY)" >> "$LOG"
+        for bot_dir in "$bots_dir"/*/; do
+            bot_dir="${bot_dir%/}"
+            rr_eligible "$bot_dir" || { [ "$?" -eq 1 ] && continue; return 1; }
+            if ! why="$(trap - ERR; rr_check_startup "$bot_dir" 2>/dev/null)"; then
+                bot_id="${bot_dir##*/}"
+                why="rolling-restart[$fleet]: ${why:-Could not check Claude setup and trust for $bot_id.} No bots restarted."
+                printf '%s\n' "$why" >&2
+                printf '%s HALT: %s\n' "$(ts_iso)" "$why" >> "$LOG"
+                emit_failure_alert "$bots_dir" "rolling_restart_stalled" "$why" "$bot_id" || true
+                FAILED=$((FAILED + 1))
+                return 1
             fi
-        fi
+            selected+=("$fleet" "$bot_dir")
+        done
+    done
 
+    for ((i=0; i<${#selected[@]}; i+=2)); do
+        fleet="${selected[i]}"
+        bot_dir="${selected[i+1]}"
+        bots_dir="${bot_dir%/*}"
+        [ "$(resolve_bots_dir "$fleet")" = "$bots_dir" ] || continue
+        rr_eligible "$bot_dir" || { [ "$?" -eq 1 ] && continue; return 1; }
+        bot_id="${bot_dir##*/}"
         echo "$(ts_iso) RESTART: $bot_id" >> "$LOG"
         ceiling="$(rr_bot_ceiling "$bot_dir")"
         # The restart records its cause, rolling, in bot_session_started.
@@ -208,7 +228,11 @@ rr_process_fleet() {
                     why="$why — the host-global MCP auth cache could NOT be read, so an armed cache is not ruled out. Detail: $LOG"
                     ;;
             esac
-            rr_fail "$fleet" "$bot_id" "$bots_dir" "$why" || return 1
+            if ! rr_fail "$fleet" "$bot_id" "$bots_dir" "$why"; then
+                echo "$(ts_iso) HALT: hard-stop after a stalled bot in '$fleet' ($RESTARTED ok, $SKIPPED skipped, $FAILED failed)" >> "$LOG"
+                echo "rolling-restart: HALTED in '$fleet' — $FAILED bot(s) failed the bridge gate (see $LOG)" >&2
+                return 1
+            fi
         fi
     done
     return 0
@@ -245,13 +269,9 @@ rr_main() {
         echo "rolling-restart: give a <fleet> or --all" >&2; exit 2
     fi
 
-    for f in "${fleets[@]}"; do
-        if ! rr_process_fleet "$f"; then
-            echo "$(ts_iso) HALT: hard-stop after a stalled bot in '$f' ($RESTARTED ok, $SKIPPED skipped, $FAILED failed)" >> "$LOG"
-            echo "rolling-restart: HALTED in '$f' — $FAILED bot(s) failed the bridge gate (see $LOG)" >&2
-            exit 1
-        fi
-    done
+    if [ "${#fleets[@]}" -gt 0 ]; then
+        rr_process_fleet "${fleets[@]}" || exit 1
+    fi
 
     echo "$(ts_iso) DONE: $RESTARTED restarted, $SKIPPED skipped, $FAILED failed" >> "$LOG"
     if [ "$FAILED" -gt 0 ]; then

@@ -550,6 +550,10 @@ def _render_candidate(store, record, package):
         _require_the_same_files(was, rendered, store.root)
     elif as_published:
         _require_published_inputs(store, record, rendered, account_settings_digest(rendered, package))
+    if record["before"] != record["target"] and unfinalized_update(record):
+        from .supervision_inventory import Adapter
+        from .update_operation import refuse_startup_prompt
+        refuse_startup_prompt(store, rendered, record, incoming=Adapter(package))
     record["candidate_render"] = rendered.fingerprint
     record["restart_notice"] = {"on": rendered.effects["restart_notice"]}
     if not record.get("mission_edit"):  # a person waits for that edit alone, and the next update says them
