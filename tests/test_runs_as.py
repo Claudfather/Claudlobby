@@ -132,7 +132,7 @@ def test_a_group_without_a_name_hides_none_of_the_others(monkeypatch):
 
 
 @pytest.mark.parametrize("ends", [FileNotFoundError("sudo"), subprocess.TimeoutExpired("sudo", 10), 0, 1])
-def test_sudo_is_never_waited_for_and_a_computer_without_it_gives_none(monkeypatch, ends):
+def test_sudo_is_never_waited_for_and_a_computer_without_it_is_never_read_as_free(monkeypatch, ends):
     from claudlobby import owner_address
     seen = []
 

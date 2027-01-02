@@ -937,7 +937,7 @@ UNRESOLVED = {
     "claudlobby/mcp_packages.py": 1,
     # the root steps of `host owner connect`, through sudo and timeout, and its looks: systemctl, install, rm and
     # loginctl, which systemd and coreutils bring, and tailscale, which the command refuses to start without; and a
-    # card's look whether sudo would ask this account for a password, which a computer without sudo answers with no
+    # card's look whether sudo would ask this account for a password, where a computer without sudo gives no answer
     "claudlobby/owner_address.py": 3,
     # git, on Linux through util-linux's prlimit, and systemd-run with the page browser's service
     "claudlobby/page_picture.py": 2,
