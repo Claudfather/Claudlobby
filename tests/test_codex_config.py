@@ -40,6 +40,7 @@ def test_both_dialects_share_staging_and_keep_private_state(equipped):  # noqa: 
     _manifest(case, worker="codex")
     _edit(case, lambda f: f["bots"]["primary-worker"].update(model="sample-model", effort="high"))
     home = case.paths.fleet_state / "codex/primary-worker"
+    home.mkdir(parents=True, mode=0o700)
     _write(home / "config.toml", "# private native preferences\n")
     _write(home / "sessions/history", "private history\n")
     before = _tree(case.root)
@@ -363,6 +364,7 @@ def test_native_preview_reports_only_the_affected_bots_instruction_conflicts(equ
     _manifest(case, worker="codex")
     worker = case.paths.bot_runtime("primary-worker")
     home = case.paths.fleet_state / "codex/primary-worker"
+    home.mkdir(parents=True, mode=0o700)
     _write(worker / "AGENTS.override.md", "private override")
     _write(home / "AGENTS.md", "additional instructions")
     _write(case.paths.bot_runtime("primary-manager") / "AGENTS.override.md", "unrelated")
@@ -558,10 +560,10 @@ def test_project_preview_uses_the_packaged_library_without_a_service_manager(tmp
   system_defaults: false
   defaults:
     agent_cli: codex
-    channels: []
   bots:
     lead:
       agent_cli: claude
+      channels: []
       expertise: [project-team-lead]
     worker:
       expertise: [local-project]
@@ -581,6 +583,8 @@ def test_project_preview_uses_the_packaged_library_without_a_service_manager(tmp
     data = inspect()
     assert [row["instructions"] for row in data["render"]] == ["CLAUDE.md", "AGENTS.md"]
     assert data["render"][1]["settings"] == [".codex/config.toml", ".codex/rules/claudlobby.rules"]
+    assert "channels" not in data["render"][1]["holds"]
+    assert "agent_cli" in data["render"][1]["holds"]
     original = manifest.read_text()
     manifest.write_text(original.replace("sample-model", "sonnet"))
     data = inspect()

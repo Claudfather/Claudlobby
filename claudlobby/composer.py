@@ -2499,9 +2499,12 @@ def composed_text_sources(
     return out
 
 
-def compose_claude_md(bot: BotConfig, fleet: FleetConfig, paths: Paths) -> str:
+def compose_claude_md(bot: BotConfig, fleet: FleetConfig, paths: Paths,
+                      fleet_ops_body: str | None = None) -> str:
     """Compose one bot's CLAUDE.md from expertise, voice, protocols, and guardrails; returns the markdown."""
-    return _compose_instructions(bot, fleet, paths, compose_fleet_ops_orientation(bot, fleet, paths))
+    if fleet_ops_body is None:
+        fleet_ops_body = compose_fleet_ops_orientation(bot, fleet, paths)
+    return _compose_instructions(bot, fleet, paths, fleet_ops_body)
 
 
 def _compose_instructions(bot: BotConfig, fleet: FleetConfig, paths: Paths,
@@ -3819,6 +3822,8 @@ def render_bot_files(
     boot_delay_s: int | None = None,
     cascade: dict | None = None,
     published=None,
+    project_only: bool = False,
+    fleet_ops_body: str | None = None,
 ) -> dict[str, RenderedFile | None]:
     """Render and validate bot-relative artifacts without changing files or config.
 
@@ -3827,8 +3832,10 @@ def render_bot_files(
     Telegram state are reconciled separately by their owners.
     """
     files = render_runtime_files(bot, fleet, paths, boot_delay_s=boot_delay_s, cascade=cascade,
-                                 published=published)
-    files.update(render_equipment_files(bot, fleet, paths, compose_fleet_ops_orientation(bot, fleet, paths)))
+                                 published=published, project_only=project_only)
+    if fleet_ops_body is None:
+        fleet_ops_body = compose_fleet_ops_orientation(bot, fleet, paths)
+    files.update(render_equipment_files(bot, fleet, paths, fleet_ops_body))
     return files
 
 
@@ -3841,7 +3848,8 @@ def render_equipment_files(bot: BotConfig, fleet: FleetConfig, paths: Paths,
     """Instructions and executable tools only. This has no launch authority."""
     layout = agent_cli.for_bot(bot)
     bot_dir = paths.assert_writable(paths.bot_runtime(bot.bot_id))
-    instructions = _compose_instructions(bot, fleet, paths, fleet_ops_body)
+    instructions = (compose_claude_md if layout.claude_compat else _compose_instructions)(
+        bot, fleet, paths, fleet_ops_body)
     # The default project instruction budget covers the entire discovery chain.
     # This checks the bot file alone. Parent and override discovery is a native check.
     if layout.instruction_limit is not None:

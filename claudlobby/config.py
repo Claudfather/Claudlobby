@@ -1024,7 +1024,7 @@ class BotConfig:
     retired_keys: dict[str, Any] = field(default_factory=dict)
     # Claude Code CLI flags — composed into CLAUDE_FLAGS in bot.conf.
     # --remote-control. Unset (None) takes the role default when FleetConfig is
-    # built: on for the fleet manager, off for every other bot.
+    # built: on for a Claude fleet manager only.
     remote_control: bool | None = None
     # False writes Claude Code's `disableClaudeAiConnectors: true` into the bot's
     # settings: the connections of the claude.ai account it runs on are not loaded.
@@ -1279,7 +1279,7 @@ class FleetConfig:
         managers = self.manager_bots()
         for bot in self.bots.values():
             if bot.remote_control is None:
-                bot.remote_control = bot.bot_id in managers
+                bot.remote_control = bot.agent_cli == "claude" and bot.bot_id in managers
             if bot.role is None:
                 bot.role = "manager" if bot.bot_id in managers else "worker"
 
@@ -2627,6 +2627,13 @@ _BOT_KEYS = _PASSED_ON_KEYS | _BOT_ONLY_KEYS
 _DEFAULTS_KEYS = _PASSED_ON_KEYS | {"jobs"}
 
 
+def _selected_cli(raw: dict, defaults: dict) -> str:
+    # An explicit null selects the built-in CLI. Validate every other
+    # value, including false and the empty string, before choosing defaults.
+    value, _ = _select_bot_scalar(raw, defaults, "agent_cli")
+    return _parse_enum("agent_cli", value, KNOWN_AGENT_CLIS) or "claude"
+
+
 def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> BotConfig:
     raw = raw or {}
     for whose, place, written in (
@@ -2684,6 +2691,7 @@ def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> Bot
             return _strict_bool(f"bot '{name}' '{key}'", raw[key])
         return inherited
 
+    selected_cli = _selected_cli(raw, defaults)
     own_connectors = _connectors_of(raw, where=f"bot '{name}'")
     return _one_github_login(BotConfig(
         bot_id=name,
@@ -2724,12 +2732,7 @@ def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> Bot
         effort=_parse_enum(
             "effort", _select_bot_scalar(raw, defaults, "effort")[0], KNOWN_EFFORTS
         ),
-        # An explicit `agent_cli: null` reads as the built-in default (the
-        # composer always needs a string); every other value is checked, a falsy
-        # one ("", 0, false) included, so none of them silently reads as claude.
-        agent_cli=_parse_enum(
-            "agent_cli", _select_bot_scalar(raw, defaults, "agent_cli")[0], KNOWN_AGENT_CLIS,
-        ) or "claude",
+        agent_cli=selected_cli,
         retired_keys={
             key: raw[key] for key in (*_RETIRED_BOT_KEYS, *_RETIRED_BOT_NOTES) if key in raw
         },
@@ -2756,18 +2759,11 @@ def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> Bot
             defaults.get("skill_overrides"), raw.get("skill_overrides"), name
         ),
         auto_compact_window=_parse_auto_compact_window(raw, defaults, name),
-        # Presence-based via `.get` defaults (not `x or default`): an explicit
-        # `channels: []` must win over the fleet default — the documented way
-        # to make a bot channel-less, e.g. to pair with RC-killing env (see the
-        # validator's #533 guard). A deliberate one-off: sibling fields use
-        # `x or default`, but channels is the only one whose explicit-empty is
-        # a load-bearing contract worth the exception.
-        channels=_as_list(
-            raw.get(
-                "channels",
-                defaults.get("channels", "plugin:telegram@claude-plugins-official"),
-            )
-        ),
+        # Only Claude gets its stock Telegram plugin. Keep explicit and
+        # inherited channels (including []) for validation by the provider.
+        channels=_as_list(_select_bot_scalar(
+            raw, defaults, "channels", "plugin:telegram@claude-plugins-official" if selected_cli == "claude" else []
+        )[0]),
         extra_flags=_merge_lists(defaults.get("extra_flags"), raw.get("extra_flags")),
         skills=_merge_lists(defaults.get("skills"), raw.get("skills")),
         connectors=_merge_connectors(_connectors_of(defaults, where="fleet defaults"), own_connectors),
@@ -3295,6 +3291,8 @@ def scalar_config_origin(fleet_yaml: Path, merged_defaults: dict, field: str,
                 for tier in (raw_bot, merged_defaults))
         _, source = _select_bot_scalar(raw_bot, merged_defaults, field)
         if source == "built_in" and field in _EXPLAIN_BOT_ROLE_DEFAULTS:
+            if field == "remote_control" and _selected_cli(raw_bot, merged_defaults) != "claude":
+                return "built_in", None
             return "role_default", "fleet.manager"
         if source == "fleet.defaults" and field not in (raw_fleet.get("defaults") or {}):
             source = "system_defaults"

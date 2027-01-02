@@ -164,7 +164,7 @@ def render_fleet_equipment(paths: Paths) -> dict[str, dict[str, tuple[bytes, int
             for bot in fleet.bots.values()}
 
 
-def _stage_equipment(builder, bot, fleet, paths, log, committed_trees, *, skills=None):
+def _stage_skills(builder, bot, fleet, paths, log, committed_trees, *, skills=None):
     directory = paths.bot_runtime(bot.bot_id)
     layout = agent_cli.for_bot(bot)
     if skills is None:
@@ -227,16 +227,27 @@ def _stage_equipment(builder, bot, fleet, paths, log, committed_trees, *, skills
     body = library_item(sources["fleet-ops"] / "SKILL.md", *parse_frontmatter(guide[0].decode())).body
     if not body.strip():
         raise PlanError("the universal fleet-ops guide is empty")
-    rendered = compose.render_equipment_files(bot, fleet, paths, body)
+    builder.tree(skill_tree, frozen)
+    return body, frozen
+
+
+def _stage_files(builder, directory, rendered):
     tools = {}
     for name, artifact in rendered.items():
-        if name.startswith("tools/"):
+        if artifact is None:
+            builder.remove(directory / name)
+        elif name.startswith("tools/"):
             tools[name.removeprefix("tools/")] = (artifact.content.encode(), artifact.mode)
         else:
             builder.file(directory / name, artifact.content.encode(), mode=artifact.mode)
     builder.tree(directory / "tools", tools)
-    builder.tree(skill_tree, frozen)
 
+
+def _stage_equipment(builder, bot, fleet, paths, log, committed_trees, *, skills=None):
+    layout = agent_cli.for_bot(bot)
+    body, frozen = _stage_skills(builder, bot, fleet, paths, log, committed_trees, skills=skills)
+    rendered = compose.render_equipment_files(bot, fleet, paths, body)
+    _stage_files(builder, paths.bot_runtime(bot.bot_id), rendered)
     return {
         **{name: (artifact.content.encode(), artifact.mode) for name, artifact in rendered.items()},
         **{f"{layout.skills}/{name}": item for name, item in frozen.items()},
@@ -307,6 +318,7 @@ def _bot(builder, context, bot, delay, cascade, log, *, committed_trees,
     layout = agent_cli.for_bot(bot)
     skills = compose.resolve_effective_skills(
         bot, fleet, paths, is_manager=bot.bot_id in fleet.manager_bots())
+    body, _ = _stage_skills(builder, bot, fleet, paths, log, committed_trees, skills=skills)
     holds = ()
     external = []
     # An authored project has no stable launcher or service paths before installation.
@@ -328,23 +340,18 @@ def _bot(builder, context, bot, delay, cascade, log, *, committed_trees,
                 builder.directory(target.parent, private=True)
                 builder.file(target, text.encode(), mode=mode)
                 external.append(target)
+        rendered.update(compose.render_equipment_files(bot, fleet, paths, body))
         config_dir = Path(layout.project_settings).parent
     else:
-        rendered = compose.render_runtime_files(bot, fleet, paths, boot_delay_s=delay, cascade=cascade,
-                                                project_only=project_only,
-                                                published=published)
+        rendered = compose.render_bot_files(bot, fleet, paths, boot_delay_s=delay, cascade=cascade,
+                                            project_only=project_only, published=published, fleet_ops_body=body)
         config_dir = ".claude"
     for relative in ("", config_dir, ".cli", ".cli/bin", "memory", "projects",
                      "data", "data/events", "logs", "mounts"):
         builder.directory(directory / relative)
     if layout.project_rules:
         builder.directory(directory / Path(layout.project_rules).parent)
-    for name, artifact in rendered.items():
-        if artifact is None:
-            builder.remove(directory / name)
-        else:
-            builder.file(directory / name, artifact.content.encode(), mode=artifact.mode)
-    _stage_equipment(builder, bot, fleet, paths, log, committed_trees, skills=skills)
+    _stage_files(builder, directory, rendered)
     if project_only:
         return holds
     unit_name = f"{fleet.service_prefix}.{bot.bot_id}"

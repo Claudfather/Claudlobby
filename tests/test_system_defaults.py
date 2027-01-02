@@ -214,6 +214,34 @@ class TestLoadFleetSystemDefaults:
         assert [h["command"] for h in hooks["UserPromptSubmit"]].count(
             "$CLAUDLOBBY_NATIVE_DIR/plane-dispatch-in.sh") == 1
 
+    def test_runtime_selects_only_its_own_unset_channels_and_remote_control(self, tmp_path):
+        from claudlobby.config import scalar_config_origin
+
+        path = _write_fleet(tmp_path, """\
+            fleet:
+              name: mixed
+              manager: lead
+              defaults: {agent_cli: codex}
+              bots:
+                lead: {expertise: [eng]}
+                worker: {expertise: [eng], agent_cli: claude}
+            """)
+        fleet, defaults = load_fleet(path)
+        lead, worker = fleet.bots["lead"], fleet.bots["worker"]
+        assert lead.channels == [] and lead.remote_control is False
+        assert scalar_config_origin(path, defaults, "remote_control", bot="lead") == ("built_in", None)
+        assert worker.channels == ["plugin:telegram@claude-plugins-official"]
+        assert worker.remote_control is False
+
+        # An explicitly inherited channel must reach validation even on
+        # a provider that cannot run it. Never silently drop policy.
+        path.write_text(path.read_text().replace(
+            "{agent_cli: codex}", "{agent_cli: codex, channels: [explicit], remote_control: true}"))
+        fleet, defaults = load_fleet(path)
+        lead = fleet.bots["lead"]
+        assert lead.channels == ["explicit"] and lead.remote_control is True
+        assert scalar_config_origin(path, defaults, "remote_control", bot="lead")[0] == "fleet.defaults"
+
     @pytest.mark.parametrize("provider,fleet_setting,bot_setting", [
         ("codex", "{hooks: false}", "true"),
         ("claude", "false", "true"),

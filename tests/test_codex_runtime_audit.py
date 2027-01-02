@@ -14,6 +14,7 @@ def published(equipped):  # noqa: F811
     case = equipped
     _manifest(case, worker="codex")
     files = config_staging.render_native_files(case.paths)["primary-worker"]
+    (case.paths.fleet_state / "codex/primary-worker").mkdir(parents=True, mode=0o700)
     for target, (body, mode) in files.files.items():
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(body)

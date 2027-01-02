@@ -9,3 +9,5 @@ Managed Codex profiles reserve the terminal's built-in MCP namespace and include
 Codex uses the same named read-only permission profile at launch and in the bot directory. Startup refuses conflicting legacy sandbox settings and leaves private preferences unchanged.
 
 Unattended updates check the contents and mode of each private Codex settings file. They request review if either changes. Claude account startup rules stay specific to Claude. A managed Codex hook remains a generated file across updates.
+
+A Codex bot no longer needs to override the stock Claude Telegram channel or manager Remote Control setting. Explicit and inherited choices still reach provider validation. Existing Claude fleets keep their defaults.

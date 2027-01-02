@@ -411,10 +411,10 @@ def test_fleet_context_and_bot_reads_as_text(staging_case, monkeypatch, capsys):
         "Bot: primary-worker.", "Install: managed."]
     for read in ("show", "capabilities"):
         assert _said(capsys, case.root, "bot", read, "primary-worker")[:3] == [
-            "primary-worker: worker; runtime permission enforcement unknown.",
+            "primary-worker  worker  agent_cli=claude  runtime permission enforcement unknown.",
             "role: site engineer", "mission: Own the checkout page."]
     assert _said(capsys, case.root, "bot", "show", "primary-manager")[:3] == [
-        "primary-manager: manager; runtime permission enforcement unknown.",
+        "primary-manager  manager  agent_cli=claude  runtime permission enforcement unknown.",
         "mission: none of its own; fleet show has the team's.", "Effective expertise: stage-role"]
 
     # A mission that is no text loads today, and the read still answers.

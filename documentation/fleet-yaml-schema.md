@@ -131,7 +131,7 @@ fleet:
       remote_control: true | false        # OPTIONAL — run with --remote-control (default: true for the fleet manager, false for every other bot)
       account_connectors: true | false    # OPTIONAL — false: the bot doesn't use the connections of its Claude account (default: unset, Claude Code decides)
       prompt_suggestions: true | false    # OPTIONAL — autocomplete suggestions (default: false)
-      channels: [<list>]                  # OPTIONAL — channel plugins (default: [plugin:telegram@...])
+      channels: [<list>]                  # OPTIONAL — channel plugins (Claude defaults to Telegram, Codex to [])
       extra_flags: [<string>, ...]        # OPTIONAL — additional Claude CLI flags
       claudna_version: <string>           # OPTIONAL — version hint exported as CLAUDNA_VERSION; does not pin the plugin
       claudron_vault_path: <string>       # OPTIONAL — Claudron vault path for this bot
@@ -1206,7 +1206,11 @@ defaults:
 
 ### `bots.<name>.agent_cli`
 
-String enum, `claude` (default) or `codex`. The agent CLI the bot runs under; composed into `bot.conf` as `CLAUDLOBBY_AGENT_CLI`, which names the rule the bot's session uid is derived with (#2145 §2.2; the doors that record the caller's session read it from #2145 P1 Half B). `codex` is accepted by the parser and **refused by the validator** (`execution adapter not shipped`) until the Codex execution adapter ships (#2149). An explicit `null` reads as `claude`; any other value outside the set fails to parse. Can be set in `defaults:`.
+Set `agent_cli: codex` on a bot or in `fleet.defaults`. A bot can override that choice with `agent_cli: claude`. Omitting it everywhere or setting it to `null` selects Claude Code. Any other value fails to parse.
+
+Run `claudlobby --json config validate --render` to see each bot’s instruction file, native settings and any holds without writing to its folder. A Codex bot receives `AGENTS.md`, skills under `.agents/skills`, tools under `tools` and project settings in `.codex/config.toml`. Its private home keeps its login, hook review and conversation history. A Claude bot keeps `CLAUDE.md` and its Claude settings.
+
+**Execution is still held in this build** (#2149). Codex needs an approved CLI and matching tool host for the bot’s role and platform, an explicit Codex model and effort, and operator review of its hooks. The initial profile supports no channels or configured MCP servers. Check inherited choices, including [the team’s hook settings](#fleetsystem_defaults), if the preview reports a hold. A held bot cannot be published or silently switched to Claude.
 
 `runtime:` was this key's draft spelling and is not read. A `runtime:` key in a bot stanza or under `defaults:` gets a `retired-key` warning naming `agent_cli:`, and is an **error** when its value is not the CLI the bot runs (`runtime: codex` would otherwise run `claude` in silence).
 
@@ -1214,7 +1218,7 @@ String enum, `claude` (default) or `codex`. The agent CLI the bot runs under; co
 
 ### `bots.<name>.remote_control`
 
-Boolean. Controls whether the bot runs with `--remote-control`, Claude Code's Remote Control session. Unset, it follows the bot's role: `true` for the fleet's manager (`fleet.manager`) and `false` for every other bot. An explicit value on the bot, or in `defaults:`, wins in either direction, so a worker opts in with `remote_control: true` and a fleet that wants it nowhere sets `defaults: {remote_control: false}`. `config explain bot.remote_control --bot <bot>` reports an unset value as `source: role_default`, decided by `fleet.manager`.
+Boolean. Controls whether the bot runs with `--remote-control`, Claude Code's Remote Control session. When omitted, it is enabled only for a Claude Code fleet manager. An explicit value on the bot, or in `defaults:`, wins in either direction, so a worker opts in with `remote_control: true` and a fleet that wants it nowhere sets `defaults: {remote_control: false}`. `config explain bot.remote_control --bot <bot>` reports an unset value as `source: role_default`, decided by `fleet.manager`.
 
 Two behaviours change with it. While Remote Control is up, Claude Code arms neither its own automatic continue nor its usage-limit menu at a usage limit; without it, both arm, and the menu's options can come in any order, usage credits first included. keepalive chooses "Stop and wait for limit to reset", or "Wait for limit to reset", only by that exact label (`keepalive.sh`, #996), and no framework send types into a pane while a menu holds it (`pane_is_menu` in `lib-common.sh`). And a plain-text answer to a Telegram message reaches Telegram through Remote Control's relay (`plane-rc-relay-out.sh`), so a bot without it answers through the channel's reply tool only.
 
@@ -1248,7 +1252,7 @@ Boolean (default `true`). Sets `prefersReducedMotion` in `settings.local.json`, 
 
 ### `bots.<name>.channels`
 
-List of channel plugin identifiers (default `["plugin:telegram@claude-plugins-official"]`). Each entry generates a `--channels <name>` CLI flag. Override to use a different messaging plugin or disable channels entirely with an empty list — an explicit `channels: []` wins over the default (presence-based override, fixed alongside #533; previously the empty list was silently ignored). Can be set in `defaults:`.
+List of channel plugin identifiers. Claude Code defaults to `["plugin:telegram@claude-plugins-official"]`. Codex defaults to `[]` and rejects a nonempty channel list, including one inherited from the fleet. Each entry generates a `--channels <name>` CLI flag. Override to use a different messaging plugin or disable channels entirely with an empty list — an explicit `channels: []` wins over the default (presence-based override, fixed alongside #533; previously the empty list was silently ignored). Can be set in `defaults:`.
 
 ### `bots.<name>.extra_flags`
 
@@ -1411,7 +1415,7 @@ rung reports the state of a checkout claudlobby does not own.
 - **Hard fail** — bot's `expertise:` list is empty or references missing files
 - **Hard fail** — `fleet.yaml` itself is invalid YAML or missing required keys
 - **Hard fail** — `<<` stands more than once in one table of `fleet.yaml` or `projects.yaml`. A table may have it once: put the shared blocks into one list, from the last `<<` to the first, as in `<<: [*second, *first]`
-- **Hard fail** — a bot's `agent_cli:` is not `claude` (`execution adapter not shipped`, until #2149)
+- **Hard fail** — a bot’s selected runtime is unqualified on this host or cannot enforce the requested configuration (#2149)
 - **Hard fail** — a bot lists a connector that needs its Claude account's connections, such as `gmail`, while its `account_connectors` is `false`
 - **Hard fail** — a leftover `runtime:` key (bot or `defaults:`) whose value is not the bot's `agent_cli` (warn, `retired-key`, when it matches)
 - **Warn** — bot references a `skill` / connector / `guardrail` / `protocol` / `resource` / `lesson` / `post_action` that doesn't exist (skipped during generate)

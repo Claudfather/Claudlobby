@@ -68,7 +68,8 @@ def service(worker, equipped, monkeypatch, request):  # noqa: F811
         (lifecycle.sys.platform, hashlib.sha256(binary.read_bytes()).hexdigest(),
          hashlib.sha256(host.read_bytes()).hexdigest())}))
     monkeypatch.setattr(lifecycle, "QUALIFIED_COORDINATORS", lifecycle.QUALIFIED_WORKERS)
-    # Synthetic service PIDs never select a process on the developer's Mac.
+    # Never resolve a synthetic service PID against an unrelated host process.
+    monkeypatch.setattr(lifecycle, "_PROC", paths.root / "fixture-proc")
     monkeypatch.setattr(lifecycle, "_mac_writer", lambda pid, retained: False)
     monkeypatch.setattr(lifecycle.composer, "_scheduler_tool_path", lambda _, **kw: str(binary.parent))
     args = SimpleNamespace(directory=str(cwd), label=spec.label, tmpdir=spec.environment["TMUX_TMPDIR"])
@@ -841,8 +842,7 @@ def test_only_live_first_launch_writer_can_recover_missed_hook(service, monkeypa
     assert native_session.read(cwd)["pending"]
 
 
-@pytest.mark.skipif(lifecycle.sys.platform != "darwin", reason="observes the macOS descriptor table")
-def test_mac_resume_needs_a_stable_writer_on_the_original_transcript(tmp_path, monkeypatch):
+def test_resume_needs_a_stable_writer_on_the_original_transcript(tmp_path, monkeypatch):
     from dataclasses import replace
 
     bot = SimpleNamespace(home=tmp_path / "home", cwd=tmp_path / "work", model="fixture-model")
@@ -855,10 +855,16 @@ def test_mac_resume_needs_a_stable_writer_on_the_original_transcript(tmp_path, m
         assert not lifecycle._resumed_writer(pid, retained)
     with path.open("a") as writer:
         assert lifecycle._resumed_writer(pid, retained)
-        assert not lifecycle._resumed_writer(pid, replace(
-            retained, checkpoint=dict(image, inode=image["inode"] + 1)))
-        with path.open("a"):
-            assert not lifecycle._resumed_writer(pid, retained)
+        wrong = replace(retained, checkpoint=dict(image, inode=image["inode"] + 1))
+        if lifecycle.sys.platform == "darwin":
+            assert not lifecycle._resumed_writer(pid, wrong)
+            with path.open("a"):
+                assert not lifecycle._resumed_writer(pid, retained)
+        else:
+            with pytest.raises(NativeSessionError, match="original Codex transcript"):
+                lifecycle._resumed_writer(pid, wrong)
+            with path.open("a"), pytest.raises(NativeSessionError, match="one live transcript writer"):
+                lifecycle._resumed_writer(pid, retained)
         verify = lifecycle.Continuation.verify
 
         def close_after_check(self, home, cwd):
@@ -866,7 +872,8 @@ def test_mac_resume_needs_a_stable_writer_on_the_original_transcript(tmp_path, m
             writer.close()
 
         monkeypatch.setattr(lifecycle.Continuation, "verify", close_after_check)
-        with pytest.raises(NativeSessionError, match="writer changed"):
+        reason = "writer changed" if lifecycle.sys.platform == "darwin" else "one live transcript writer"
+        with pytest.raises(NativeSessionError, match=reason):
             lifecycle._resumed_writer(pid, retained)
 
 
