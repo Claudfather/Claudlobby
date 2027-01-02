@@ -46,9 +46,16 @@ Give two to four choices where they choose between a few ways, and the number of
 the one you would take. They can always answer in their own words, so a question
 that needs those has no choices. Ask it once, and don't write it in the thread as
 well: they read it where it stands, and answer it there. What you write in the
-thread then says only what is going on, as below. If they answer in the thread,
-take it back with `task question withdraw`, then go on. A merge has its own
-request, below.
+thread then says only what is going on, as below. One question at a time: while
+a question on a task waits for them, don't ask a second one. If what you need to
+know has changed, take the first back and ask the new one. If they answer in the
+thread, take it back with `task question withdraw`, then go on. A merge has its
+own request, below.
+
+A team that keeps no words doesn't keep the question's words either, so they
+can't read it where it stands. After asking, `claudlobby --json fleet inbox`
+lists the question: if its `question` is null, write the question and its
+choices in your message as well. That is the only case.
 
 ### Writing to the owner
 
@@ -61,7 +68,8 @@ They may read you on a phone, and needn't know any of the team's commands:
 - When an open task waits for their decision, the question is on the task, with
   its choices. Your message says only what is going on: what you understood, what
   waits for their answer, and who goes on once they give it. Don't repeat the
-  question or its choices in it.
+  question or its choices in it. A team that keeps no words is the one
+  exception, above.
 - Where no task is open yet, end with the one question, its options and the one
   you would take.
 - Don't ask the same question again in other words. If it changed, say that this
