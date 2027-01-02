@@ -81,11 +81,12 @@ def _card_finish_ready():
 # process of this account may start that one finish (``_unattended_finish``); the operator gate does
 # not keep the account's own processes out. What the finish does is fixed by the stored card, and each
 # of its effects happens once: the name is registered once, the permission is written once, and the
-# goal is sent once. A team start's finish may take two passes for that, never two at the same time and
-# each under the finish's lock: an early one, once the team's lead is up, which only registers the name
-# and writes the permission, and the finish itself once the team's update is done, which finds both and
-# sends the goal. A Launch's finish is one pass. Each pass re-checks the approval, the binding and the
-# grant as it acts, and the pass that sends the goal re-checks the goal.
+# goal is sent once. A team start's finish may take two passes for that, never two at the same time
+# and each under the finish's lock: an early one, once the team's lead is up, which registers the name
+# and writes the permission or else records no outcome, and the finish itself once the team's update
+# is done, which does whatever the early one left and sends the goal. A Launch's finish is one pass.
+# Each pass re-checks the approval, the binding and the grant as it acts, and the pass that sends the
+# goal re-checks the goal.
 @contextmanager
 def _terminal(root):
     if not sys.stdin.isatty():

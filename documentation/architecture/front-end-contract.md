@@ -300,7 +300,7 @@ that doesn't exist, 405 for anything but a POST, 409 as told below, and 503 `una
 say, or already does 8 of these.
 
 **Permission:** the start of a new team allows messages. `context` goes through three answers on the way: 503
-`unavailable` while the bots are being made, 403 `denied` until messages are allowed, then 200. The 200 usually comes
+`unavailable` while the bots are being made, 403 `denied` until messages are allowed, then 200. The 200 can come
 while `team.start.state` in `setup/state` still reads `launching`: the computer allows messages as soon as the team's
 lead is up, while the other bots still start. So `context` decides whether a person can write, and
 `team.start.state` only words a refusal: `launching` means wait, and `goal_unsent` or `unfinished` means one more

@@ -761,11 +761,14 @@ def _theirs(conn, table, value):
     return None if held is None else (held["actor_uid"], held["actor_alias"]) == (value["actor_uid"], value["alias"])
 
 
-def _admit(store, card, ids, value):
+def _admit(store, card, ids, value, *, early=False):
     """Re-check and write in one immediate transaction: the grants and the record, or none of them.
 
     Messages, and with them answers to the bots' questions when this start's own card said so (``card.answers``):
-    both or neither. One that stands under another name stays as it is, and the other isn't given beside it."""
+    both or neither. One that stands under another name stays as it is, and the other isn't given beside it.
+
+    ``early`` (the early pass of a team start's finish) writes only when it allows. Any other outcome it answers and
+    leaves off the record, so the finish itself decides it when the team's update is done."""
     value = {**value, "fleet_uid": ids["fleet_uid"], "actor_uid": ids["actor_uid"],
              "lead_uid": ids["lead_uid"], "owner_revision": ids["owner"].revision}
     with store._connection(write=True) as conn:
@@ -786,7 +789,8 @@ def _admit(store, card, ids, value):
             value.update(state="allowed", goal=dict(NO_GOAL) if value["goal"] == NO_GOAL
                          else {"request_id": value["goal"]["request_id"], "state": "pending"}
                          if value["lead_uid"] is not None else {"state": "not_sent", "reason": "no_lead"})
-        card.save(conn, {**payload, "messages": value})
+        if not early or value["state"] == "allowed":
+            card.save(conn, {**payload, "messages": value})
     return value
 
 
@@ -1273,13 +1277,20 @@ def _card_pass(paths, store, grant, record, *, by, effects=None, early=False):
 
     ``early`` is the early pass of a team start (``_team_finished``), which only allows: the label, the
     registration and the one checked transaction that writes the permission (``_admit``), and then it
-    ends. A record that another pass has settled, allowed or refused, it leaves exactly as it is. It
-    never looks at the team's lead again and never comes to the goal, so it sends nothing and writes
-    nothing about the goal beyond what the permission's own record holds. The finish itself follows it
-    and carries on from that record, as after any finish that was cut off."""
+    ends. Where it does not allow (the name is taken, the approval no longer stands, a permission stands
+    under another name), it answers so and records no outcome: it leaves at most the label and the
+    registered name, as a finish that was cut off does, and the finish itself decides. A record that
+    another pass has settled, allowed or refused, it leaves exactly as it is. It never looks at the
+    team's lead again and never comes to the goal, so it sends nothing and writes nothing about the goal
+    beyond what the permission's own record holds. The finish itself follows it and carries on from that
+    record, as after any finish that was cut off."""
     card = _card(store, grant)
     effects = effects or _CardEffects(paths, store, card)
     request_id = getattr(card, "request_id", record["request_id"])
+
+    def refused(value):
+        # An outcome that does not allow is the finish's to record, never the early pass's.
+        return value if early else _keep(store, card, value)
     with _finish_lock(paths.root, request_id) as held:
         if not held:
             return {"state": "in_progress", "by": by}
@@ -1298,7 +1309,7 @@ def _card_pass(paths, store, grant, record, *, by, effects=None, early=False):
                     base = card.alias.removeprefix("human:")
                     name = numbered_name(base, effects.taken())
                     if name is None:
-                        return card_answer(store, card, _keep(store, card, {
+                        return card_answer(store, card, refused({
                             "state": "name_taken", "by": by, "alias": card.alias, "renamed": False,
                             "goal": dict(goal) if goal else _unsent(None, "name_taken")}))
                     # Written before anything is registered: a finish that dies resumes with this label.
@@ -1308,10 +1319,10 @@ def _card_pass(paths, store, grant, record, *, by, effects=None, early=False):
                 ids = effects.register(value["alias"], stands)
             except _Halt as halt:
                 start = value or {"by": by, "alias": card.alias, "renamed": False}
-                return card_answer(store, card, _keep(store, card, {**start, "state": halt.reason,
+                return card_answer(store, card, refused({**start, "state": halt.reason,
                     "reason": _REASONS[halt.reason],
                     "goal": dict(goal) if goal else _unsent(None, halt.reason)}))
-            value = _admit(store, card, ids, value)
+            value = _admit(store, card, ids, value, early=early)
         elif not early and hasattr(card, "request_id") and _unsettled(value):
             value = _lead_now(store, card, value, effects)
         if not early and value["state"] == "allowed" and value["goal"]["state"] in ("pending", "unknown"):

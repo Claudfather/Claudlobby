@@ -37,7 +37,8 @@ from tests import test_team_run as team_run
 from tests.conftest import constructed_env
 from tests.test_package_resources import _SETUP_BINDING, _run, _setup_status_entry, _stable_launcher
 from tests.test_plane_owner_setup import (  # noqa: F401  (fixtures, and the helpers they come with)
-    ACTOR_UID, ALIAS, FakeCard, _unattended, marked_setup, message_grants, preview_payload, setup_authority, team_setup)
+    ACTOR_UID, ALIAS, FLEET_UID, FakeCard, _unattended, marked_setup, message_grants, preview_payload, setup_authority,
+    team_setup)
 from tests.test_team_start import Started, _bots_that_stay_down, _edit_row, _saved, _sent_once
 from tests.test_update_operation import Store, _scope, record as plain_record
 
@@ -326,6 +327,8 @@ def main(argv):
         time.sleep(0.05)
     if not early:
         print(json.dumps(line))
+    if mode in ('ends', 'fails'):
+        (root / 'early-over').write_text('it ends now')  # its last act: what follows is only the way out
     return 6 if mode == 'fails' else 0
 """
 _FINISH = ["host", "owner", "setup", "--_finish-setup", *_SETUP_BINDING]
@@ -408,6 +411,9 @@ def test_the_waiter_runs_one_early_pass_on_the_cue_and_is_alone_before_the_finis
     assert not (root / "runs").exists(), "a record without the cue started an early pass"
     _status(root, lead_ready=_CUE)
     _until_file(root / "runs")
+    if early in ("ends", "fails"):
+        # It has to be over by itself before the waiter reads that the update is done, or the waiter ends it.
+        _until_file(root / "early-over")
     _read_again(root)
     _status(root, phase="done", lead_ready=_CUE)
     output, errors = process.communicate(timeout=60)
@@ -688,23 +694,77 @@ def test_an_early_pass_needs_the_record_s_proof_for_its_own_start_and_writes_not
 
 
 @pytest.mark.parametrize("changed", ["binding_snapshot", "owner_revision"])
-def test_an_early_pass_after_the_owner_or_the_link_changed_records_stale_as_the_finish_does(computer, monkeypatch, changed):
-    """Guards the one refusal that is recorded: a card approved under another owner or workspace link is stale for
-    good, so the early pass writes what today's finish writes, and the finish that follows adds nothing."""
+def test_an_early_pass_after_the_owner_or_the_link_changed_records_nothing_and_the_finish_records_stale(
+        computer, monkeypatch, changed):
+    """Guards `_card_pass` where the approval no longer stands: the early pass answers stale and leaves the start's
+    row as it found it, and the finish that follows records what it records without an early pass."""
     ids = computer.start()
     seen = {}
 
     def early():
         value = _row(computer)[changed]
         _edit_row(computer, ids["request_id"], **{changed: (value + 1 if changed == "owner_revision" else "other")})
+        seen["before"] = _row(computer)
         seen["answer"] = _early(computer, ids)["messages"]
         seen["row"] = _row(computer)
     _mid_start(computer, monkeypatch, early)
-    assert seen["answer"]["state"] == "stale" and seen["row"]["finish"] == {"starter": "computer"}
-    assert seen["row"]["messages"] == {"by": "computer", "alias": ALIAS, "renamed": False, "state": "stale",
-                                       "reason": "stale_binding", "goal": {"state": "not_sent", "reason": "stale"}}
-    assert computer.finish(ids, unattended=True)["messages"] == seen["answer"] and _row(computer) == seen["row"]
+    assert seen["answer"]["state"] == "stale"
+    assert seen["row"] == seen["before"] and "messages" not in seen["row"], "the early pass recorded an outcome"
+    assert computer.finish(ids, unattended=True)["messages"] == seen["answer"]
+    assert _row(computer)["messages"] == {"by": "computer", "alias": ALIAS, "renamed": False, "state": "stale",
+                                          "reason": "stale_binding", "goal": {"state": "not_sent", "reason": "stale"}}
+    assert _row(computer)["finish"] == {"starter": "computer"}
     assert computer.card.registered == [] and computer.card.sent == [] and message_grants(computer.access) == []
+
+
+def test_a_permission_under_another_name_that_is_gone_by_the_end_does_not_keep_the_finish_from_allowing(
+        computer, monkeypatch):
+    """Guards `_admit` with early: while the team starts, somebody at the terminal allows messages under another
+    name, and takes that back before every bot is up. The early pass, which met that permission, answers that it
+    is kept and records no outcome, so the finish allows under the card's name and sends the goal, as it would
+    have with no early pass."""
+    ids = computer.start()
+    other = ("actor_" + "4" * 32, "human:someone-else")
+    seen = {}
+
+    def early():
+        computer.access.allow_messages(expected_owner=computer.access.current_grant(), fleet_uid=FLEET_UID,
+                                       actor_uid=other[0], actor_alias=other[1])
+        seen["answer"] = _early(computer, ids)["messages"]
+        seen["row"] = _row(computer)
+    _mid_start(computer, monkeypatch, early)
+    assert (seen["answer"]["state"], seen["answer"]["goal"]) == ("kept", {"state": "not_sent", "reason": "other_grant"})
+    # What it leaves is what a finish that was cut off leaves: the name it chose, and no outcome.
+    assert seen["row"]["messages"] == {"state": "in_progress", "by": "computer", "alias": ALIAS, "renamed": False,
+                                       "goal": {"request_id": guide.goal_request_id(ids["request_id"])}}
+    assert seen["row"]["finish"] == {"starter": "computer"} and message_grants(computer.access) == [other]
+    assert computer.card.sent == []
+    computer.access._revoke_action("message", computer.access.current_grant(), FLEET_UID, None)
+    finished = computer.finish(ids, unattended=True)
+    assert finished["messages"] == {**ALLOWED, "goal": {"state": "sent"}}
+    _sent_once(computer)
+    assert message_grants(computer.access) == [(ACTOR_UID, ALIAS)]
+
+
+def test_an_early_pass_that_finds_every_name_taken_records_nothing_and_the_finish_decides(computer, monkeypatch):
+    """Guards `_card_pass` where no name is free: the early pass answers so and leaves the start's row as it found
+    it, and the finish, which finds the name free by then, allows under it."""
+    ids = computer.start()
+    base = ALIAS.removeprefix("human:")
+    seen = {}
+
+    def early():
+        computer.card.names = {base, *(f"{base}-{n}" for n in range(2, 10))}
+        seen["before"] = _row(computer)
+        seen["answer"] = _early(computer, ids)["messages"]
+        seen["row"] = _row(computer)
+        computer.card.names = set()
+    _mid_start(computer, monkeypatch, early)
+    assert seen["answer"]["state"] == "name_taken"
+    assert seen["row"] == seen["before"] and "messages" not in seen["row"], "the early pass recorded an outcome"
+    assert computer.card.registered == [] and message_grants(computer.access) == []
+    assert computer.finish(ids, unattended=True)["messages"] == {**ALLOWED, "goal": {"state": "sent"}}
+    _sent_once(computer)
 
 
 def test_a_lead_that_never_comes_up_gets_no_cue_and_no_permission(computer, monkeypatch):

@@ -1290,7 +1290,7 @@ def healthy_done(record):
 def lead_unit(record, team, manager):
     """The unit of the bot `manager` of team `team`, once this update has started it and seen it ready itself; else None.
 
-    That is what its row says when its restore is done with no error, it answered the readiness mark that this update
+    That is what its row says when its restore is done with no error, it holds the readiness mark that this update
     set right before its start, and nothing on the row says otherwise: no outcome of another kind (somebody else
     started it since, it was left out, it stays paused or stopped) and no stop that was asked for. None too when the
     record has not exactly one such bot. Reads only the record it is given."""
