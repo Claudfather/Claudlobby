@@ -89,6 +89,13 @@ _PANE_SEND = _STANDALONE / "pane_send.py"
 SESSION_ABSENT = "native session precheck dropped the send"
 # Its reason when a compaction outlived the wait of a send that can be repeated (#3041).
 COMPACTING = "recipient was still compacting after the wait; nothing was sent"
+# Its reason when the recipient's input box held text, and how long a send tries again for it. Another sender's text
+# can stand there for a moment after its Enter.
+BOX_HELD = "recipient input already held text; nothing was sent"
+_BOX_HELD_WAIT_S = 5
+_MENU_OPEN = "recipient pane showed a menu; nothing was sent"
+_COPY_MODE = "recipient pane was in tmux copy mode with a client attached; nothing was sent"
+_MODE_NOT_LEFT = "recipient pane stayed in a tmux mode after a cancel; nothing was sent"
 
 
 @dataclass(frozen=True)
@@ -253,18 +260,14 @@ _IDLE_LOCK_WAIT_S = 5
 # failed attempt's reason. The helper computes the wire proof before admission,
 # so those prepared bytes never crossed the pane and are not sent proof.
 _REFUSALS = {
-    b"pane_send: recipient-input-held; no payload or Enter was sent\n":
-        "recipient input already held text; nothing was sent",
+    b"pane_send: recipient-input-held; no payload or Enter was sent\n": BOX_HELD,
     b"pane_send: recipient-stopping; no payload or Enter was sent\n":
         "a stop is on record for the recipient (see its bot status); nothing was sent",
-    b"pane_send: recipient-menu-open; no payload or Enter was sent\n":
-        "recipient pane showed a menu; nothing was sent",
+    b"pane_send: recipient-menu-open; no payload or Enter was sent\n": _MENU_OPEN,
     b"pane_send: recipient-first-use; no payload or Enter was sent\n":
         "recipient waits at one of Claude's first-use screens (see its bot status); nothing was sent",
-    b"pane_send: recipient-copy-mode; no payload or Enter was sent\n":
-        "recipient pane was in tmux copy mode with a client attached; nothing was sent",
-    b"pane_send: recipient-mode-not-left; no payload or Enter was sent\n":
-        "recipient pane stayed in a tmux mode after a cancel; nothing was sent",
+    b"pane_send: recipient-copy-mode; no payload or Enter was sent\n": _COPY_MODE,
+    b"pane_send: recipient-mode-not-left; no payload or Enter was sent\n": _MODE_NOT_LEFT,
     b"pane_send: recipient-busy; no payload or Enter was sent\n": NOT_IDLE["busy"],
     b"pane_send: recipient-unreadable; no payload or Enter was sent\n": NOT_IDLE["unknown"],
 }
@@ -328,7 +331,9 @@ def send(package: PackageResources, destination: TransportDestination, *, messag
     destination's bot (_await_compaction, at most 60 s; ``lease`` stands in for
     compaction_lease), then while a start still has its own first input to type
     (_await_start, within the same 60 s). A start that takes longer fails the send as
-    a missing session does. ``timeout`` bounds the native call alone, not those waits.
+    a missing session does. A box that holds text refuses the native call with nothing typed, so
+    that one is made again, once a second for _BOX_HELD_WAIT_S: the send lock is free in between.
+    ``timeout`` bounds the native call alone, not those waits.
     """
     if not isinstance(destination, TransportDestination):
         raise ValueError("a frozen TransportDestination is required")
@@ -379,7 +384,12 @@ def send(package: PackageResources, destination: TransportDestination, *, messag
             _sleep(max(0, min(deadline - _clock(), _COMPACTION_POLL_S)))
         else:
             return TransportOutcome("failed", reason=NOT_IDLE["busy"])
-    return _submit(destination, payload, env, timeout=timeout, runner=runner, idle_only=idle_only)
+    first = _clock()
+    while True:
+        outcome = _submit(destination, payload, env, timeout=timeout, runner=runner, idle_only=idle_only)
+        if outcome.reason != BOX_HELD or _clock() - first >= _BOX_HELD_WAIT_S:
+            return outcome
+        _sleep(1)
 
 
 def _submit(destination, payload, env, *, timeout, runner, idle_only=False) -> TransportOutcome:
