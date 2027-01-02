@@ -7,10 +7,16 @@ The command list moved from the root `CLAUDE.md` ("Key Commands"), which keeps t
 | Question | Command |
 | --- | --- |
 | Which fleets are deployed here? | `claudlobby fleet list` |
-| Which bots are declared in a fleet? | `claudlobby --fleet F config bots` |
+| Which bots and agent CLIs does the fleet declare? | `claudlobby --fleet F config bots` |
 | Which bots will the seed provide? | `claudlobby --seed config bots` |
 | Which sessions are ready, absent or unknown? | `claudlobby bot list` |
 | Which sessions are ready in one fleet? | `claudlobby --fleet F bot list --running` |
+
+`config bots`, `bot show` and `bot capabilities` report the resolved `agent_cli`
+for each bot, including a selection inherited from fleet defaults. Omitted
+selections default to `claude`. This describes the authored configuration.
+Use `config validate` to check support before updating. For an unsupported
+CLI, these commands skip Claude settings and instruction measurements.
 
 **Breaking change.** Move scripts reading authored rosters from `--fleet F bot list`
 to `--fleet F config bots`. For seed reads, use `--seed config bots`.

@@ -1008,6 +1008,33 @@ def added_intent(tmp_path, monkeypatch, *, timer_owned=False):
     return row, AddedNative(directory)
 
 
+@pytest.mark.parametrize("blocked", [None, "occupied", "changed"])
+def test_new_services_save_their_absence_together_without_skipping_a_check(tmp_path, monkeypatch, blocked):
+    row, native = added_intent(tmp_path, monkeypatch, timer_owned=True)
+    store = Store(tmp_path, row)
+    rows = []
+    for name in ("first.service", "second.service", "third.service"):
+        unit = deepcopy(row)
+        unit.update(target=name, destination=str(native.directory / name))
+        unit["declaration"]["source"] = str(Path(row["declaration"]["source"]).with_name(name))
+        rows.append(unit)
+    keys = [unit["target"] for unit in rows]
+    store.record.update(consumers={unit["target"]: {"intent": unit} for unit in rows},
+                        scope=services.consumer_scope(rows))
+    if blocked:
+        if blocked == "occupied":
+            (native.directory / keys[1]).write_text("already here")
+        else:
+            rows[1]["enabled"] = False
+        with pytest.raises(UpdateError, match="already there|frozen scope"):
+            services.quiesce_together(store, keys, native)
+    else:
+        assert services.quiesce_together(store, keys, native) == []
+    done = [key for key, item in store.load()["consumers"].items() if item.get("stop") == "done"]
+    assert done == (keys[:1] if blocked else keys)
+    assert len(store.history) == 1
+
+
 def test_added_timer_owned_service_is_published_without_off_schedule_start(tmp_path, monkeypatch):
     row, native = added_intent(tmp_path, monkeypatch, timer_owned=True)
     store = Store(tmp_path, row)

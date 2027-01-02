@@ -489,7 +489,7 @@ def _start(tmp_path: Path, bot: Path, *, boot: str, mode: str = "resume", **env)
     events.unlink(missing_ok=True)
     script = START_PRELUDE + top + 'printf "%s" "${CLAUDLOBBY_START_CAUSE-unset}" > "$LEFT"\n' + spawn
     proc = _bash(tmp_path, script, boot=boot, BOT_DIR=bot, BOT_SERVICE="fixture-worker",
-                 TMUX_SOCKET="fixture-worker", TMUX_SESSION="worker", CLAUDE_CMD="claude",
+                 TMUX_SOCKET="fixture-worker", TMUX_SESSION="worker", _session_command="claude",
                  MODE=mode, EVENTS=events, ERRORS=errors, LEFT=left, **env)
     assert proc.returncode == 0, proc.stderr
     assert not errors.exists(), errors.read_text()

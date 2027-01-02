@@ -13,7 +13,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shlex
 import stat
 
 from ..command_result import CommandFailure, CommandOutput
@@ -364,18 +363,28 @@ def _config_current_drift(args) -> CommandOutput:
         root = Path(args.root).expanduser().resolve() if args.root is not None else package.installation.data_root
         stamp = runtime_read_stamp(root, package=package)
         snapshot = read_current_config(root, installation=package.installation, revision=package.source_revision)
-        prefix = None
+        prefixes, external = (), set()
         if args.bot or args.fleet:
+            from ..agent_cli import for_bot
             context = load_active_context(root, args.fleet, bot=args.bot, package=package)
-            prefix = context.paths.bot_runtime(args.bot) if args.bot else context.paths.runtime_fleet
+            bots = [args.bot] if args.bot else context.fleet.bots
+            prefixes = tuple(context.paths.bot_runtime(bot) for bot in bots)
+            if not args.bot:
+                prefixes += (context.paths.runtime_fleet,)
+            for bot in bots:
+                # A provider may keep one managed hook outside the workspace.
+                # Its parent directory, preferences and sessions stay private.
+                hook = for_bot(context.fleet.bots[bot]).private_hook_file(context.paths, bot)
+                if hook is not None:
+                    external.add(hook)
         changes = []
         for item in snapshot['owned_outputs']:
             target, desired = Path(item['target']), item['state']
-            if prefix is not None and not target.is_relative_to(prefix):
+            if prefixes and target not in external and not any(target.is_relative_to(p) for p in prefixes):
                 continue
             info = target.lstat() if target.exists() or target.is_symlink() else None
-            if desired['kind'] == 'directory' and info is not None and stat.S_ISDIR(info.st_mode):
-                # Never traverse mutable memory/projects beneath ensured dirs.
+            if desired['kind'] != 'tree' and info is not None and stat.S_ISDIR(info.st_mode):
+                # Only owned trees include children, even if a file became a directory.
                 before = {'node': {'kind': 'directory', 'mode': stat.S_IMODE(info.st_mode), 'entries': {}}}
             else:
                 before = path_state(target)

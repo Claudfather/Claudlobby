@@ -239,7 +239,8 @@ def test_a_switch_moves_a_whole_job_or_nothing(tmp_path, monkeypatch, paused):
     monkeypatch.setattr(services, "_freeze_added", lambda *args: {"kind": "added", "source": args[3]})
     before, now = ({"units": [{**unit, "enroll": on} for unit in units]} for on in (False, True))
     staged = {unit["source"]: (unit["source"], None, None) for unit in units}
-    services._follow_switches(rows, before, now, None, tmp_path, staged, set(), "Linux")
+    # The units that become new rows are looked at together first; this stand-in has no answer, so each has its own turn.
+    services._follow_switches(rows, before, now, UnitStates({}), tmp_path, staged, set(), "Linux")
     assert [(row.get("kind"), row.get("switch")) for row in rows] == (
         [(None, "paused"), (None, None)] if paused else [("added", "on")] * 2)
 

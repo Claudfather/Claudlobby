@@ -530,8 +530,12 @@ def test_an_entry_that_goes_missing_during_the_start_is_entered_again_before_the
     (home / ".claude/plugins").mkdir(parents=True)
     (home / ".claude/plugins/installed_plugins.json").write_text(
         '{"version":2,"plugins":{"a@M":[{"scope":"user","installPath":"/x","version":"1"}]}}')
-    text = (_from(source, 'cd "$BOT_DIR"', 'seed_claude_profile "$BOT_DIR"')
-            + _from(source[source.index("\nCLAUDE_CMD="):].split("\n", 2)[2], "", 'bot_session_spawn "$TMUX_SOCKET"'))
+    # Follow the Claude branch through the second seed, then the common spawn.
+    after_command = source[source.index("\nCLAUDE_CMD="):].split("\n", 2)[2]
+    spawn = 'bot_session_spawn "$TMUX_SOCKET"'
+    text = (_from(source, '\ncd "$BOT_DIR"', 'seed_claude_profile "$BOT_DIR"')
+            + _from(after_command, "", '_session_command="$CLAUDE_CMD"')
+            + _from(after_command, spawn, spawn))
     seen, launched = tmp_path / "seen", tmp_path / "launched"
     result = _bash(home, 'set -Eeuo pipefail; bot_session_spawn() { cp "$HOME/.claude.json" "$LAUNCHED"; }\n' + text,
                    BOT_DIR=bot, CLAUDE=claude, CLAUDE_CMD="claude", SEEN=seen, LAUNCHED=launched,
