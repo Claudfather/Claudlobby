@@ -11,7 +11,8 @@ from uuid import UUID
 
 from ..message_payload import MESSAGE_EMITTER
 from ..task_queries import TaskQueryError
-from ..task_questions import _REF, EMITTER, _end, answer_fields, choices_data, chosen, read_questions
+from ..task_questions import (_REF, _WHO_CAN_END, EMITTER, _end, answer_fields, choices_data, chosen,
+                              read_questions)
 from ..task_state import _rows
 
 SHOWN = 50
@@ -21,11 +22,12 @@ _TASK_SQL = (
     " UNION SELECT e.event_id, e.ingest_seq FROM assignments a JOIN events e INDEXED BY idx_events_task_assignment"
     " ON e.assignment_id=a.assignment_id WHERE a.work_item_id=:task AND e.kind='task' AND e.work_item_id IS NULL"
     " AND e.event='escalated' AND e.fleet_uid=:fleet) ORDER BY ingest_seq DESC LIMIT :limit")
-#: An answer is filed under the person who gave it, so this reads only what persons did.
-_ANSWERS_SQL = (
-    "SELECT e.source_ref FROM events e INDEXED BY idx_events_subject WHERE e.kind='system' AND e.subject_uid IN"
-    " (SELECT uid FROM identity_registry WHERE kind='actor' AND alias LIKE 'human:%')"
-    " AND e.emitter=:emitter AND e.event='question_answered' AND e.fleet_uid=:fleet"
+#: An answer is filed under the person who gave it and a taking back under the bot that did it, so this reads only what
+#: those did who can end a question.
+_ENDED_SQL = (
+    "SELECT e.source_ref FROM events e INDEXED BY idx_events_subject WHERE e.kind='system'"
+    f" AND e.subject_uid IN ({_WHO_CAN_END})"
+    " AND e.emitter=:emitter AND e.event IN ('question_answered','question_withdrawn') AND e.fleet_uid=:fleet"
     " ORDER BY e.ingest_seq DESC LIMIT :limit")
 
 _SENT_SQL = (
@@ -148,18 +150,24 @@ def task_questions(conn, task_id, *, root, host_uid, fleet, fleet_uid, waiting=(
 
 
 def room_answers(conn, *, root, host_uid, fleet, fleet_uid) -> dict:
-    """The newest answers that persons gave in one team, newest first. Only a proven one counts."""
-    refs = [row[0] for row in conn.execute(_ANSWERS_SQL, dict(emitter=EMITTER, fleet=fleet_uid, limit=SHOWN + 1))]
+    """What became of one team's questions lately, newest first: those that persons answered (``answers``), and those
+    that a bot took back (``taken_back``), so that a room can keep a question it showed. Only a proven end counts.
+    The window is for both together."""
+    refs = [row[0] for row in conn.execute(_ENDED_SQL, dict(emitter=EMITTER, fleet=fleet_uid, limit=SHOWN + 1))]
     ids = list(dict.fromkeys(ref.partition(":")[2] for ref in refs[:SHOWN] if isinstance(ref, str)))
-    team, rows, unread = _Team(conn, root, fleet, fleet_uid), [], False
+    team, answers, taken_back, unread = _Team(conn, root, fleet, fleet_uid), [], [], False
     for question in read_questions(conn, ids, root=root, host_uid=host_uid, fleet_uid=fleet_uid).values():
         if isinstance(question, TaskQueryError):
             unread = True
-        elif question.state == "answered":
-            rows.append({"question_id": question.question_id, "task_id": question.task_id, "asked_at": question.asked_at,
-                         "question": question.question, "choices": choices_data(question.choices),
-                         "answer": team.answer(question)})
-    return {"answers": rows, "answers_window": {"limit": SHOWN, "truncated": len(refs) > SHOWN, "unread": unread}}
+            continue
+        row = {"question_id": question.question_id, "task_id": question.task_id, "asked_at": question.asked_at,
+               "question": question.question, "choices": choices_data(question.choices)}
+        if question.state == "answered":
+            answers.append({**row, "answer": team.answer(question)})
+        elif question.state == "withdrawn":
+            taken_back.append({**row, "by": question.end.by.alias, "at": question.end.at})
+    return {"answers": answers, "taken_back": taken_back,
+            "answers_window": {"limit": SHOWN, "truncated": len(refs) > SHOWN, "unread": unread}}
 
 
 def answered_by(conn, msg_ids, *, root, host_uid) -> dict:

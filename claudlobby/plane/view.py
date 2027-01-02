@@ -724,7 +724,8 @@ def _with_answers(conn, channel: dict, fleet, root) -> dict:
     except SourceUnavailable:  # without this computer's own id nothing can be proven
         uid = None
     if uid is None:
-        return {**channel, "answers": [], "answers_window": {"limit": 0, "truncated": False, "unread": True}}
+        return {**channel, "answers": [], "taken_back": [],
+                "answers_window": {"limit": 0, "truncated": False, "unread": True}}
     return {**channel, **room_answers(conn, root=root, host_uid=host_uid, fleet=fleet, fleet_uid=uid[0])}
 
 

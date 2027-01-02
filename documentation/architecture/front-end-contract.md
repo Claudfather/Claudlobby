@@ -194,7 +194,7 @@ without a problem, in `others`.
 progress on the task does not end it. So one task can have up to 10 waiting: `waiting` has a row for each, and a card's
 `attention_question` is the one that has waited longest. `tasks/ID` has the task's `questions`, oldest first, each with its `state` and, once
 answered, its `answer`. `channel` has `answers` for one team, newest first, each with the bot's `question`, so a room needs no
-second read; asked for the whole computer, it leaves the field out. An `answer` says who gave it, when, on which road
+second read; asked for the whole computer, it leaves the field out. (`taken_back`, below, is beside it.) An `answer` says who gave it, when, on which road
 (`via`) and how far it got: `bot`, `notified`, `waits_for` and `later`, as under [Answering a question](#answering-a-question).
 - `text` is null with `withheld: true` when the team keeps no words.
 - **A question can offer choices.** Its `choices`, in `waiting`, `tasks/ID` and `answers`, are null or two to four of
@@ -205,8 +205,16 @@ second read; asked for the whole computer, it leaves the field out. An `answer` 
 - An `answer` has `chosen`: the `name` of the choice it took, or null when the person used their own words, when no
   words are kept and on a question without choices. The computer works it out, so don't compare the text yourself.
 - Each of `answers` has `asked_at`, so a question can stay where it was asked.
+- **A question that a bot took back stays readable.** Beside `answers`, `channel` has `taken_back` for one team: the
+  questions that a bot took back lately, the one taken back last first, each with `question_id`, `task_id`, `asked_at`,
+  `question`, `choices`, `by` (who took it back, such as `bot:web-app/lead`) and `at` (when). So a room can keep a question it showed, say
+  that it was taken back, and offer no answer to it. Asked for the whole computer, `channel` leaves the field out. A
+  computer that wasn't updated has no such key: that is "can't tell", never "none was taken back". `question` and
+  `choices` are null when the team keeps no words.
 - `questions_window` and `answers_window` go with them. `truncated` means that some are left out. `unread` means that one of
-  them can't be read, so an empty list does not prove that there is none.
+  them can't be read, so an empty list does not prove that there is none. `answers_window` is for `answers` and
+  `taken_back` together: its 50 are the last 50 questions that were answered or taken back, so `truncated` and `unread`
+  can be about either list, and many taken-back questions leave fewer answers. Don't word it as "answers" alone.
 - The message that carries an answer to its bot is in `threads` as well. `answers_question` on a message in `channel` is
   then the `question_id`, for one team and for the whole computer. When that answer is in `answers`, show the message as
   part of it, never as something the person wrote besides, and take how far it got from the answer and not from the

@@ -299,3 +299,9 @@ def test_checkin_reads_name_the_fleet():
         assert not bare.findall(flat), bare.findall(flat)
     for command in DOORS[:4]:
         assert command in skill_flat
+
+
+def test_a_post_about_a_recorded_question_does_not_repeat_it():
+    for text in (SKILL.read_text(), (REPO / "library" / "protocols" / "checkin.md").read_text()):
+        assert "the task waits for their answer" in _flat(text)
+        assert "not repeat the question or its options, unless `fleet inbox` lists" in _flat(text)

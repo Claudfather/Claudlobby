@@ -206,6 +206,13 @@ def test_nobody_answers_what_no_longer_waits_or_nothing_proves(site):
     shown, = site.read(f"tasks/{site.task.task_id}?fleet=example")["task"]["questions"]
     assert (shown["state"], shown["withdrawn_by"], shown["answer"]) == ("withdrawn", "bot:example/worker", None)
     assert (site.answers(), site.sent) == (1, [])
+    # The room keeps it: a question that a bot took back is no answer, and it is not lost.
+    room = site.read("channel?fleet=example")
+    taken, = room["taken_back"]
+    assert room["answers"] == [] and not room["answers_window"]["unread"]
+    assert taken == {"question_id": site.id, "task_id": site.task.task_id, "asked_at": shown["at"],
+                     "question": "Open on Sundays?", "choices": None, "by": "bot:example/worker", "at": taken["at"]}
+    assert taken["at"] >= taken["asked_at"] and "taken_back" not in site.read("channel")
 
 
 def test_a_busy_task_records_nothing_and_the_same_press_works_afterwards(site):
@@ -285,7 +292,7 @@ def test_a_team_that_keeps_no_words_is_answered_only_while_its_bot_runs(site):
 
 def test_the_room_reads_answers_through_the_index_of_the_person_who_gave_them(site):
     with closing(connect_ro(db_file(site.root))) as conn:
-        for sql in (question_reads._ANSWERS_SQL, question_reads._TASK_SQL, question_reads._SENT_SQL,
+        for sql in (question_reads._ENDED_SQL, question_reads._TASK_SQL, question_reads._SENT_SQL,
                     question_reads._REQUESTS_SQL):
             plan = " ".join(row[3] for row in conn.execute("EXPLAIN QUERY PLAN " + sql, dict(
                 emitter="e", fleet="f", task="t", limit=1, host="h", ids="[]", persons="[]")))
