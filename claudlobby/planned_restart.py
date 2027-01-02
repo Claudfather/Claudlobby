@@ -26,7 +26,7 @@ import time
 
 from uuid import UUID
 
-from .message_transport import SESSION_ABSENT
+from .message_transport import COMPACTING, SESSION_ABSENT
 from .plane.ids import ID_PATTERNS
 from .stop_record import read_line, replace_json, write_line
 
@@ -147,17 +147,26 @@ def hold(root: Path, record: dict) -> Path:
     return directory / name
 
 
-def held(root: Path) -> list[tuple[Path, dict]]:
+def held(root: Path, *, strict=False) -> list[tuple[Path, dict]]:
     """Held sends in the order they were held; an unreadable one is listed as {}."""
     try:
         directory = _held_dir(root, create=False)
+        paths = sorted(path for path in directory.iterdir() if path.name.endswith(".json"))
+    except FileNotFoundError:
+        return []
     except OSError:
+        if strict:
+            raise
         return []
     items = []
-    for path in sorted(directory.glob("*.json")):
+    for path in paths:
         try:
             value = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, ValueError):
+        except OSError:
+            if strict:
+                raise
+            value = {}
+        except (UnicodeError, ValueError):
             value = {}
         items.append((path, value if isinstance(value, dict) else {}))
     return items
@@ -195,17 +204,19 @@ def message_copy(route, *, request_id: str, message_id: str, kind: str, parent_m
             **({} if notes is None else {"notes": notes})}
 
 
-def held_record(route, *, marker: dict, **message) -> dict:
+def held_record(route, *, marker: dict, transmission_event_id: str, **message) -> dict:
     """The copy of a message held for the update that restarts its recipient."""
-    return {**message_copy(route, **message), "update_request_id": marker["request_id"]}
+    return {**message_copy(route, **message), "update_request_id": marker["request_id"],
+            "transmission_event_id": transmission_event_id}
 
 
-def route_again(root: Path, package, item: dict, *, resolve=None):
+def route_again(root: Path, package, item: dict, *, resolve=None, receipt=None):
     """The route that a kept message's request froze, resolved again. Raises when the request is another's."""
     from .message_context import resolve_held_route
     from .request_queries import read_request
 
-    receipt = read_request(Path(root), item["fleet_uid"], item["request_id"])
+    if receipt is None:
+        receipt = read_request(Path(root), item["fleet_uid"], item["request_id"])
     if receipt.message_id != item["message_id"] or receipt.route is None:
         raise ValueError("held message differs from its request")
     return (resolve or resolve_held_route)(
@@ -214,43 +225,98 @@ def route_again(root: Path, package, item: dict, *, resolve=None):
         operation=receipt.operation)
 
 
-def deliver_held(root: Path, package, *, resolve=None, send=None) -> dict[str, list[str]]:
-    """Send every held message once, in the order held, and forget it whatever happens.
+def remove_consumed(root: Path, consumed: dict) -> None:
+    """Only remove entries observed again in the private queue, never paths from a record."""
+    from .git_update import _sync
+    directory = _held_dir(root, create=False)
+    for path in sorted(directory.iterdir()):
+        if path.name.endswith(".json") and path.name in consumed:
+            path.unlink(missing_ok=True)
+    _sync(directory)
+
+
+def _confirmed_retry(receipt, attempt):
+    """Only an observed submission immediately after the held absence confirms delivery."""
+    return any(
+        prior.transmission_event_id == attempt and prior.transport is not None
+        and prior.transport.status == "failed" and prior.transport.reason in (SESSION_ABSENT, COMPACTING)
+        and retry.transport is not None and retry.transport.status == "submitted"
+        for prior, retry in zip(receipt.transmissions, receipt.transmissions[1:]))
+
+
+def deliver_held(root: Path, package, consumed=None, checkpoint=None, *, resolve=None, send=None) -> dict[str, dict[str, list[str]]]:
+    """Send every held message once, in the order held.
 
     Each goes through the ordinary send path under its original request UUID as an
     explicit retry of the attempt its recipient's absence failed, so the recipient sees
     it once. One that cannot go is reported, never tried again: a second try could not
     tell an uncertain first one apart. Returns the fleets' delivered and undelivered
-    recipients, keyed by selected fleet.
+    recipients, keyed by selected fleet. An updater supplies a consumed mapping so
+    it can save the outcomes and notice counts before removing the queue entries.
+    A busy request pauses the drain before a delivery attempt, preserving order.
     """
     from .application_messages import _alert_tiers
+    from .git_update import UpdateError
     from .message_operations import send_message
     from .message_payload import MessageBody
+    from .request_queries import read_request
+    from .request_receipts import ReceiptBusy, locked_request
 
     send = send_message if send is None else send
     report: dict[str, dict[str, list[str]]] = {}
-    for path, item in held(root):
+    for path, item in held(root, strict=consumed is not None):
         fleet = item.get("selected_fleet") or "unknown"
         outcome = report.setdefault(fleet, {"delivered": [], "undelivered": []})
         recipient = bot_of(str(item.get("recipient", ""))) or "a teammate"
+        if consumed is not None and path.name in consumed:
+            outcome[consumed[path.name]].append(recipient)
+            continue
         delivered = False
         try:
-            route = route_again(root, package, item, resolve=resolve)
-            tiers, _ = _alert_tiers(route)
-            result = send(route, package, MessageBody.from_input(item["body"]),
-                          request_id=item["request_id"], kind=item["kind"],
-                          parent_message_id=item.get("parent_message_id"),
-                          retry_uncertain=True, held_copy=True, trusted_tiers=tiers)
-            delivered = result.delivery == "submitted"
-        except Exception as exc:  # One held message never stops the others.
+            # Classify a previous retry and reserve a new attempt under one lock.
+            # An explicit retry may still be recording its transport outcome.
+            with locked_request(root, item["fleet_uid"], item["request_id"]) as store:
+                receipt = read_request(Path(root), item["fleet_uid"], item["request_id"])
+                if receipt.message_id != item["message_id"] or receipt.route is None or not receipt.transmissions:
+                    raise ValueError("held message differs from its request")
+                # Older updaters did not retain the attempt ID. Only their original
+                # attempt is safe to retry, never an intervening retry of that request.
+                attempt = item.get("transmission_event_id", receipt.transmissions[0].transmission_event_id)
+                if not isinstance(attempt, str) or not attempt:
+                    raise ValueError("held message has no original attempt")
+                if receipt.transmissions[-1].transmission_event_id != attempt:
+                    delivered = _confirmed_retry(receipt, attempt)
+                else:
+                    route = route_again(root, package, item, resolve=resolve, receipt=receipt)
+                    tiers, _ = _alert_tiers(route)
+                    result = send(route, package, MessageBody.from_input(item["body"]),
+                                  request_id=item["request_id"], kind=item["kind"],
+                                  parent_message_id=item.get("parent_message_id"),
+                                  retry_uncertain=True, require_durable_request=True,
+                                  _held_attempt=(attempt, path, item, store),
+                                  trusted_tiers=tiers)
+                    delivered = result.delivery == "submitted"
+                    if delivered and not result.request_persisted:
+                        # A submission without a retained observation is unconfirmed,
+                        # whether or not this updater is interrupted before its next save.
+                        receipt = read_request(Path(root), item["fleet_uid"], item["request_id"])
+                        delivered = _confirmed_retry(receipt, attempt)
+        except ReceiptBusy as exc:
+            # The sender may still be committing or withdrawing this hold.
+            raise UpdateError("held message request is busy, continue the same update") from exc
+        except Exception as exc:
             print(f"held-messages: one held message was not delivered ({type(exc).__name__})",
                   file=sys.stderr, flush=True)
-        finally:
-            try:
-                path.unlink()
-            except FileNotFoundError:
-                pass
-        outcome["delivered" if delivered else "undelivered"].append(recipient)
+        status = "delivered" if delivered else "undelivered"
+        outcome[status].append(recipient)
+        if consumed is None:
+            path.unlink(missing_ok=True)
+        else:
+            consumed[path.name] = status
+            if checkpoint is not None:
+                # A failed reservation can leave no new receipt. Save its outcome
+                # before the next item, or continuation could send out of order.
+                checkpoint()
     return report
 
 

@@ -849,6 +849,24 @@ and every code the choices can be refused with.
 - **Offer Start only while `state` has `team.choices`,** and it is at least the `form` you send. A computer that leaves it
   out is older: offer its update instead. The number is the highest form it can start, so it can start every form up to
   that one, and a later form needs no new key.
+- **`runs_as` says which account the bots' commands run in,** always with these three keys. `account` is its name: 1 to
+  32 of the characters `A-Z a-z 0-9 . _ -`, or null for any other name, which the computer never cuts or rewrites.
+  `team_account` is true only when the root step of the website's setup notes that it prepared this account as the bots'
+  own, and `account` is then `claudlobby`; a computer set up by hand has false, whatever the account is called.
+  `administrator` is `not_seen` unless the account is in an administrator group; then it is `free` when the account acts
+  as administrator without a password, so a bot could, and `password` when it needs its password. The computer asks only
+  about an account in such a group, so rights that a rule gives an account by its name alone read `not_seen`.
+- **No value of `runs_as` means that an account has no administrator rights,** and a page never says so, nor that an
+  account was set up without them. The computer can't see that without root. Where `team_account` is true, a page may
+  say what the setup did: it made this account the bots' own, made sure it is in no group but its own and found no
+  sudo rule that names it. That was one look at setup: a rule that reaches the account another way (for
+  everybody, by its number, through an alias), or a later one, doesn't show in it.
+- **The first line of `can` says it in a sentence that is true on every computer:** "Run commands on this computer as
+  NAME.", with "account number N" in place of the name where `account` is null. After it comes nothing, or ", which has
+  administrator rights without a password", or ", which has administrator rights behind its password". The card of
+  [one more bot](#one-more-bot-for-a-team) has `runs_as` and this line too. An older computer has no `runs_as`.
+- **A yes to a team's start stands on the `runs_as` its card showed.** The computer doesn't look at the account again
+  for it.
 - **Form 2 asks for answers too.** It is form 1 with `"answers": true`, and no other value. The card then has `answers:
   true`: say before the yes that the person can write to the team's bots and answer their questions from here. The one yes
   allows both under the card's name, or neither. It approves nothing: a merge or another request keeps its own card. Form

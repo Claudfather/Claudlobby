@@ -5,12 +5,15 @@ file in the units folder hides a runtime mask, a definition counts once the mana
 unmask loads all definitions again, a waiting timer that is masked by then has failed, a masked unit doesn't start, and
 a held timer's one elapse runs its service's loaded ExecCondition=. A joint call can be cut off or fail before it did
 anything, half way, or after all of it.
+
+The preparation of an update also looks at all the units that its candidate adds at once, where it asked for each.
 """
 import base64
 from copy import deepcopy
 import hashlib
 import json
 import os
+from pathlib import Path
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -637,3 +640,118 @@ def test_a_joint_call_refuses_what_it_does_not_take_before_it_asks_systemd(compu
     with pytest.raises(SupervisorRefused):
         getattr(computer.adapter, method)(*args)
     assert not (computer.base / "calls").read_text()
+
+
+# The preparation of an update looks at all units that its candidate adds at once.
+
+NEW = (*NEW_TIMERS, *NEW_JOBS)
+READS = ("show", "list-unit-files", "list-units")
+CHANGES = ("mask", "unmask", "stop", "start", "reset-failed", "daemon-reload")
+#: What systemd is asked for one read of its folders and of the names of its units.
+CATALOG = [["show"], ["list-unit-files"], ["list-units"]]
+
+
+class Addition:
+    """An update whose candidate adds the four new units of team alpha, at its preparation."""
+
+    def __init__(self, computer, monkeypatch):
+        self.computer, self.staged = computer, {}
+        for name in NEW:
+            timer = name.endswith(".timer")
+            content = (b"[Timer]\nOnCalendar=hourly\n[Install]\nWantedBy=timers.target\n" if timer
+                       else b"[Service]\nExecStart=/bin/true\n")
+            source = computer.generated / name
+            item = {"platform": "Linux", "source": str(source), "sha256": hashlib.sha256(content).hexdigest(),
+                    "mode": 0o644, "phase": "producers", "scope": "fleet", "fleet": "alpha", "bot": None,
+                    "working_directory": str(computer.generated.parent), "enroll": True,
+                    "service": name.replace(".timer", ".service") if timer else None}
+            self.staged[name] = (SimpleNamespace(source=source, environment=()), item, content)
+        self.candidate = {"supervision": {"manager": "Linux", "domain": "", "directory": str(computer.units)},
+                          "units": [item for _, item, _ in self.staged.values()]}
+        monkeypatch.setattr(services.platform, "system", lambda: "Linux")
+        monkeypatch.setattr(services, "staged_git_declarations", lambda *_: tuple(self.staged.values()))
+
+    def freeze(self):
+        """As the preparation of a first start freezes them: every unit is new."""
+        return services.freeze_service_intent(None, self.computer.adapter, self.computer.units,
+                                              candidate_snapshot=self.candidate, rendered=object())
+
+    def alone(self, name):
+        """As one of them is frozen when systemd is asked for it by itself."""
+        return services._freeze_added(self.candidate, self.computer.adapter, self.computer.units, *self.staged[name],
+                                      set(NEW_JOBS))
+
+
+def test_new_units_are_frozen_after_one_look_at_all_of_them(computer, monkeypatch):
+    """The preparation asks systemd once for all units that a candidate adds, and reads its folders and names once.
+    Before, it asked for each unit by itself, after three such reads. What it writes down of each unit is the same."""
+    addition = Addition(computer, monkeypatch)
+    rows = addition.freeze()
+    assert computer.calls(*READS, *CHANGES) == [["show", *NEW], *CATALOG]
+    assert [row["absence"] for row in rows] == [
+        {"manager": "Linux", "target": name, "destination": str(computer.units / name), "absent": True,
+         "native": "not-found not-found inactive"} for name in NEW]
+    assert rows == [addition.alone(name) for name in NEW]
+    assert [call for call in computer.calls(*READS) if call[1:]] == [["show", name] for name in NEW]
+
+
+def test_the_units_of_a_job_that_is_switched_on_are_frozen_after_one_look_at_both(computer, monkeypatch):
+    addition = Addition(computer, monkeypatch)
+    job = ("n.timer", "n.service")
+    rows = [{"target": name, "installed": [], "declaration": {"scope": "fleet", "bot": None,
+                                                              "source": str(computer.generated / name)}} for name in job]
+    off = {"units": [{**item, "enroll": False} for _, item, _ in addition.staged.values()]}
+    staged = {str(entry[0].source): entry for entry in addition.staged.values()}
+    services._follow_switches(rows, off, addition.candidate, computer.adapter, computer.units, staged, set(NEW_JOBS), "Linux")
+    assert computer.calls(*READS, *CHANGES) == [["show", *job], *CATALOG]
+    assert rows == [{**addition.alone(name), "switch": "on"} for name in job]
+
+
+@pytest.mark.parametrize("how", ["runs", "file"])
+@pytest.mark.parametrize("name", [NEW[0], NEW[1], NEW[-1]], ids=["first", "middle", "last"])
+def test_a_new_unit_that_is_there_already_refuses_the_preparation_as_it_did(computer, monkeypatch, name, how):
+    addition = Addition(computer, monkeypatch)
+    if how == "runs":  # systemd has it and no file says so: only its answer tells
+        computer.state(active={**computer.state()["active"], name: "active"})
+    else:
+        (computer.units / name).write_text("of another installation\n")
+    folder = sorted(path.name for path in computer.units.iterdir())
+    with pytest.raises((UpdateError, RuntimeEvidenceError)) as refused:
+        addition.freeze()
+    assert computer.calls(*READS, *CHANGES) == [["show", *NEW], *CATALOG], "the look's own answer refuses, and nothing changed"
+    assert str(refused.value) == (
+        f"absence {name}: added native target absence is unproved" if how == "runs" else
+        f"the service {name} is already there on this account: another installation has it, or left it behind")
+    with pytest.raises(type(refused.value)) as alone:
+        addition.alone(name)
+    assert str(alone.value) == str(refused.value)
+    assert sorted(path.name for path in computer.units.iterdir()) == folder
+
+
+@pytest.mark.parametrize("answer", ["refuses", "times out", "another number", "none for one"])
+def test_new_units_that_the_look_at_all_has_no_answer_for_are_asked_for_alone(computer, monkeypatch, answer):
+    addition = Addition(computer, monkeypatch)
+    look = computer.adapter.observe_units
+
+    def without(asks):
+        if answer == "refuses":
+            raise SupervisorRefused("incomplete systemd batch")
+        if answer == "times out":
+            raise subprocess.TimeoutExpired("systemctl", 30)
+        answers = look(asks)
+        return answers[:-1] if answer == "another number" else (answers[0], None, *answers[2:])
+    computer.adapter.observe_units = without
+    rows = addition.freeze()
+    del computer.adapter.observe_units
+    asked = [["show", *NEW]] if answer in ("another number", "none for one") else []
+    alone = [NEW[1]] if answer == "none for one" else NEW
+    assert computer.calls(*READS, *CHANGES) == [*asked, *CATALOG, *(["show", name] for name in alone)]
+    assert rows == [addition.alone(name) for name in NEW]
+
+
+def test_a_mac_a_lone_new_unit_and_a_template_get_no_look_at_many():
+    """A Mac has no such look (``Launchd.observe_units``), one unit gains nothing by it, and a template has no state."""
+    adapter, folder = object(), Path("/units")  # a look at many would ask this adapter, which can't answer
+    assert services._new_look([folder / "a.plist", folder / "b.plist"], "Darwin", adapter) is adapter
+    assert services._new_look([folder / "a.service", folder / "job-failed@.service"], "Linux", adapter) is adapter
+    assert services._new_look([], "Linux", adapter) is adapter

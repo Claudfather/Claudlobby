@@ -287,7 +287,7 @@
             ],
             "project": null,
             "can": [
-              "Run commands on this computer under your account.",
+              "Run commands on this computer as example.",
               "Look things up on the web.",
               "Send you one first message, with one first question."
             ],
@@ -303,7 +303,12 @@
             "gaps": [],
             "restart": [],
             "plan_id": "00000000-0000-4000-8000-000000000002",
-            "expires_at": 1800001800.0
+            "expires_at": 1800001800.0,
+            "runs_as": {
+              "account": "example",
+              "team_account": false,
+              "administrator": "not_seen"
+            }
           }
         }
       ],
@@ -406,7 +411,7 @@
             ],
             "project": "online-store",
             "can": [
-              "Run commands on this computer under your account.",
+              "Run commands on this computer as example.",
               "Look things up on the web.",
               "Change files in their own copies of the project, on branches of their own.",
               "Install what the project needs, and run its tests and build.",
@@ -426,7 +431,12 @@
             "gaps": [],
             "restart": [],
             "plan_id": "00000000-0000-4000-8000-000000000003",
-            "expires_at": 1800001800.0
+            "expires_at": 1800001800.0,
+            "runs_as": {
+              "account": "example",
+              "team_account": false,
+              "administrator": "not_seen"
+            }
           }
         }
       ],
@@ -529,7 +539,7 @@
             ],
             "project": "online-store",
             "can": [
-              "Run commands on this computer under your account.",
+              "Run commands on this computer as example.",
               "Look things up on the web.",
               "Change files in their own copies of the project, on branches of their own.",
               "Install what the project needs, and run its tests and build.",
@@ -549,7 +559,12 @@
             "gaps": [],
             "restart": [],
             "plan_id": "00000000-0000-4000-8000-000000000004",
-            "expires_at": 1800001800.0
+            "expires_at": 1800001800.0,
+            "runs_as": {
+              "account": "example",
+              "team_account": false,
+              "administrator": "not_seen"
+            }
           }
         }
       ],
@@ -976,7 +991,7 @@
             ],
             "project": "online-store",
             "can": [
-              "Run commands on this computer under your account.",
+              "Run commands on this computer as example.",
               "Look things up on the web.",
               "Change files in their own copies of the project, on branches of their own.",
               "Install what the project needs, and run its tests and build.",
@@ -997,7 +1012,12 @@
             "restart": [],
             "kept_file": "~/.local/share/claudlobby-browser/data/local/online-store/fleet.yaml.set-aside-00000000-0000-4000-8000-000000000007",
             "plan_id": "00000000-0000-4000-8000-000000000008",
-            "expires_at": 1800001800.0
+            "expires_at": 1800001800.0,
+            "runs_as": {
+              "account": "example",
+              "team_account": false,
+              "administrator": "not_seen"
+            }
           }
         }
       ],
@@ -1103,7 +1123,7 @@
             ],
             "project": "online-store",
             "can": [
-              "Run commands on this computer under your account.",
+              "Run commands on this computer as example.",
               "Look things up on the web.",
               "Change files in their own copies of the project, on branches of their own.",
               "Install what the project needs, and run its tests and build.",
@@ -1124,7 +1144,12 @@
             "restart": [],
             "answers": true,
             "plan_id": "00000000-0000-4000-8000-000000000010",
-            "expires_at": 1800001800.0
+            "expires_at": 1800001800.0,
+            "runs_as": {
+              "account": "example",
+              "team_account": false,
+              "administrator": "not_seen"
+            }
           }
         }
       ],

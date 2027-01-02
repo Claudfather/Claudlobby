@@ -222,6 +222,29 @@ def test_the_card_of_one_more_bot_says_what_nobody_does(made):
         assert (card["nobody_checks"], card["nobody_changes"]) == nobody, marks
 
 
+@pytest.mark.parametrize("known", [
+    {"account": "ada", "team_account": False, "administrator": "free"},
+    {"account": "ada", "team_account": False, "administrator": "password"},
+    {"account": None, "team_account": False, "administrator": "free"},
+    {"account": "claudlobby", "team_account": True, "administrator": "not_seen"},
+])
+def test_the_first_line_of_both_cards_says_what_their_runs_as_holds(made, monkeypatch, known):
+    """A screen has no words of its own for ``runs_as``, so a yes is to what the first line says: the account's name or
+    number, and that it has administrator rights where the data says so. On each card both come from one look."""
+    from claudlobby import runs_as
+    looks = []
+    monkeypatch.setattr(runs_as, "facts", lambda: looks.append(1) or dict(known))
+    it, team, paths = made(_choices(["cast.dee", "cast.sol", "cast.ivo"]))
+    ivo = {"from": "cast.ivo", "name": "Pat", "voice": None, "model": "opus", "job": ""}
+    for card in (it.card, one_more(ivo, made.package).card(team, "pat2", paths)):
+        assert card["runs_as"] == known and card["can"][0] == runs_as.sentence(known)
+        assert [line for line in card["can"] if line.startswith("Run commands")] == card["can"][:1]
+    assert len(looks) == 2, "one look for each card"
+    says = {"free": "without a password", "password": "behind its password"}.get(known["administrator"])
+    assert says in it.card["can"][0] if says else "administrator" not in it.card["can"][0]
+    assert (known["account"] or "account number") in it.card["can"][0]
+
+
 #: The teams that are told how to share the work when another bot joins, and the project that a team gets with it.
 GROW = {"chief": ((["cast.max"], {}), "tea-shop"), "site": ((_marks("project-team"), {"team": "project-team"}), None)}
 
@@ -393,7 +416,8 @@ def test_the_card_says_what_the_file_holds(made):
     it, _, _ = made(value, taken=("tea-shop",))
     card = it.card
     assert set(card) == {"team", "mission", "lead", "bots", "project", "can", "asks_first", "connected", "nobody_checks",
-                         "nobody_changes", "gaps"}
+                         "nobody_changes", "gaps", "runs_as"}
+    assert card["runs_as"] == {"account": "example", "team_account": False, "administrator": "not_seen"}
     assert (card["team"], card["project"], card["mission"]) == ({"name": "tea-shop-2", "shown": "Tea shop"}, "tea-shop-2", "Sell tea.")
     assert card["bots"][1] == {"name": "pat1", "shown": "Pat1", "from": "online-store.seo", "own_job": False, "model": "opus",
                                "job": "Helps people find your pages when they search.", "voice": "deadpan-wit", "does": "changes"}
@@ -403,7 +427,7 @@ def test_the_card_says_what_the_file_holds(made):
         "Is told to change no files in the project.", "Looks after open work from time to time, without being asked."]}
     assert card["connected"] == "No inbox, calendar, shop or account is connected for them."
     assert card["can"] == [
-        "Run commands on this computer under your account.", "Look things up on the web.",
+        "Run commands on this computer as example.", "Look things up on the web.",
         "Change files in their own copies of the project, on branches of their own.",
         "Install what the project needs, and run its tests and build.", "Write to each other and hand work on.",
         "Send you one first message, with one first question."]

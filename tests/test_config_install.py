@@ -122,6 +122,66 @@ def test_current_update_publication_resumes_without_a_second_journal(proposal, m
     assert not (plan.data_root / "state/activations").exists()
 
 
+def test_install_and_cleanup_share_a_checkpoint_before_any_removal(proposal, monkeypatch):
+    plan, _, _, _, settings, installation = proposal
+    with _publication_store(plan, installation) as store:
+        install.prepare_publication(plan, store)
+        save, steps = store.save, []
+
+        def record(value):
+            row = next(item for item in value["publication"]["rows"] if item["target"] == str(settings))
+            work = row.get("work")
+            if work:
+                steps.append((row["status"], work.get("cleaning", False)))
+                if work.get("cleaning"):
+                    assert Path(work["path"]).is_dir()
+                    assert settings.read_bytes() == b"candidate settings\n"
+                    raise InterruptedError("before cleanup checkpoint")
+            save(value)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "save", record)
+            with pytest.raises(InterruptedError, match="before cleanup checkpoint"):
+                install.apply_publication(plan, store)
+        row = next(item for item in store.load()["publication"]["rows"] if item["target"] == str(settings))
+        workspace = Path(row["work"]["path"])
+        assert workspace.is_dir() and not row["work"].get("cleaning")
+    with _publication_store(plan, installation) as store:
+        assert install.apply_publication(plan, store) == "applied"
+        assert not workspace.exists()
+        assert settings.read_bytes() == b"candidate settings\n"
+    assert steps == [("installing", False), ("applied", True)]
+
+
+def test_a_folder_the_update_made_keeps_its_own_checkpoint(proposal, monkeypatch):
+    """Something may write into a new folder as soon as it is there. A run that goes on after an interruption then
+    takes the folder as made, with what is in it."""
+    plan, runtime, _, _, _, installation = proposal
+    made = runtime / "bot/data"
+    with _publication_store(plan, installation) as store:
+        install.prepare_publication(plan, store)
+        save, steps = store.save, []
+
+        def record(value):
+            row = next(item for item in value["publication"]["rows"] if item["target"] == str(made))
+            work = row.get("work")
+            if work:
+                steps.append((row["status"], work.get("cleaning", False)))
+                if work.get("cleaning"):
+                    raise InterruptedError("before cleanup checkpoint")
+            save(value)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "save", record)
+            with pytest.raises(InterruptedError, match="before cleanup checkpoint"):
+                install.apply_publication(plan, store)
+    assert steps == [("installing", False), ("applied", False), ("applied", True)]
+    (made / "notes.md").write_bytes(b"a bot's own\n")
+    with _publication_store(plan, installation) as store:
+        assert install.apply_publication(plan, store) == "applied"
+    assert (made / "notes.md").read_bytes() == b"a bot's own\n"
+
+
 def test_interrupted_tree_resume_uses_frozen_bytes_and_preserves_mutable_children(proposal, monkeypatch):
     plan, runtime, external, _, _, installation = proposal
     original_replace = install._replace
