@@ -47,8 +47,8 @@ in the brief's `work.items[].assignment`, in `fleet status`'s `work_assignments`
 assignment ID in the inbox's `work.instructions_states`. The newest delivery counts.
 - `none`: no delivery is on record.
 - `waits`: nothing was typed yet, and they go in by themselves once the bot is free
-  (`assignment deliver --when-idle`). `assignment show` has the end of the wait under
-  `delivery.waiting`.
+  (`assignment deliver --when-idle`), or once its input box takes them. `assignment show`
+  has the end of the wait under `delivery.waiting`.
 - `typed`: they were typed, or may have been, and nothing shows yet that they arrived.
 - `received`: they arrived. That is not the bot's acceptance.
 - `not_in`: every attempt failed, or they arrived cut or altered.
@@ -416,6 +416,12 @@ number, at most 1440). For a recipient that is not free the answer reads
 `delivery=held` with `held_for`, `held_until` and `waiting_before`; the message goes
 in once when it is free, and `message receipt` and `request show` have it under
 `waiting`. If it does not go in, the framework tries for a day to tell the sender why.
+
+`delivery=held` with `held_for=box` comes without that option. The recipient's input box
+took no message, `transport_reason` says why, and nothing was typed. This message, or an
+assignment's instructions, now waits up to 120 minutes and goes in once, as soon as the
+box takes it, also while the recipient works. A later message of yours to the same bot
+goes in behind it. Do not send it again.
 
 The same text to several bots of one team is one command with `--to` for each, up to 10:
 
