@@ -645,7 +645,7 @@ def read_instructions(conn: sqlite3.Connection, assignments, waiting=frozenset()
 
     The newest delivery counts, as in assignment_delivery.
     ``none``: no delivery is on record.
-    ``waits``: nothing was typed yet, and they go in once their bot is free. ``waiting`` holds the messages that wait
+    ``waits``: nothing was typed yet, and they go in once their bot can take them. ``waiting`` holds the messages that wait
     (waiting_messages.message_ids), looked up before this read: one that goes in meanwhile then has its attempt on record.
     ``typed``: an attempt typed them, or may have, and nothing shows yet that they arrived.
     ``received``: they arrived.

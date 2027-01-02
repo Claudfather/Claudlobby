@@ -408,7 +408,7 @@ def test_open_work_says_how_far_its_instructions_got(paths: Paths, monkeypatch):
     from claudlobby import task_queries
     task_id, asg = _land(paths, _dispatch("alex", NOW - 500, NOW + 5000, task_id="t-instructions"))
     told = {"none": "no delivery of this assignment is on record",
-            "waits": "they go in by themselves once the bot is free",
+            "waits": "they go in by themselves as soon as the bot can take them",
             "not_in": "did not arrive, or not as they were written"}
     copy = paths.root / "state/waiting-messages/acme/alex" / f"0-msg_{'a' * 32}.json"
     copy.parent.mkdir(parents=True)

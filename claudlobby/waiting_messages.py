@@ -1,4 +1,4 @@
-"""The copies of messages that wait until their recipient is free (#3578).
+"""The copies of messages that wait until their recipient is free (#3578), or until its input box takes them (#2842).
 
 One file per message, ``state/waiting-messages/<team>/<bot>/<time>-<request>-<sender>@<its team>-<message>.json``, in the
 folder of the bot it goes to and readable by this user only. The names alone say what waits, from whom, for whom and in which
@@ -24,6 +24,8 @@ from .stop_record import replace_json
 FOLDER = "state/waiting-messages"
 #: The answer of a send whose message waits.
 CODE = "held_until_idle"
+#: What a copy waits for, its ``held_for``, in words: a free bot, or an input box that takes the message it refused before.
+UNTIL = {"idle": "{} is free", "box": "{}'s input box takes it"}
 _NAME = re.compile(r"(\d{20})-([0-9a-f-]{36})-([^@]+)@(.+)-(msg_[0-9a-f]{32})")
 
 
@@ -34,6 +36,10 @@ class Named(NamedTuple):
     sender_bot: str
     sender_fleet: str
     message_id: str
+
+    @property
+    def sender(self) -> tuple[str, str]:
+        return self.sender_bot, self.sender_fleet
 
 
 def named(path: Path) -> Named | None:
@@ -117,8 +123,21 @@ def find(root: Path, message_id: str) -> Path | None:
     return next((Path(root) / FOLDER).glob(f"*/*/*-{message_id}.json"), None)
 
 
+def for_the_box(path: Path) -> bool:
+    """Does this copy wait for an input box? Those go in before the ones that wait for a free bot."""
+    try:
+        return (read(path) or {}).get("held_for") == "box"
+    except (OSError, ValueError):
+        return False
+
+
+def _turn(path: Path) -> tuple[bool, str]:
+    """Where this copy stands in its bot's line."""
+    return not for_the_box(path), path.name
+
+
 def standing(root: Path, message_id: str) -> dict | None:
-    """What a reader says of a message that waits: until when, and how many wait before it for the same bot."""
+    """What a reader says of a message that waits: for what, until when, and how many go in before it at the same bot."""
     path = find(root, message_id)
     try:
         item = None if path is None else read(path)
@@ -126,6 +145,6 @@ def standing(root: Path, message_id: str) -> dict | None:
         return None
     if item is None:
         return None
-    before = sum(1 for other in path.parent.glob("*.json") if other.name < path.name and named(other))
+    before = sum(named(other) is not None and _turn(other) < _turn(path) for other in path.parent.glob("*.json"))
     until = datetime.fromtimestamp(item["until"], timezone.utc).isoformat(timespec="seconds")
-    return {"held_for": "idle", "held_until": until, "waiting_before": before}
+    return {"held_for": item.get("held_for", "idle"), "held_until": until, "waiting_before": before}

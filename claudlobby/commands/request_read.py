@@ -127,7 +127,7 @@ def _read(root, fleet, request_id, *, identity=None, recipient=None, local_recov
     from ..paths import InvalidPathSelector
     from ..releases import ReleaseError
     from ..request_queries import RequestQueryError, read_request
-    from ..waiting_messages import standing
+    from ..waiting_messages import UNTIL, standing
 
     release_id = None
     try:
@@ -175,8 +175,8 @@ def _read(root, fleet, request_id, *, identity=None, recipient=None, local_recov
         waits = standing(destination.paths.root, view.message_id) if view.message_id else None
         if waits is not None:
             data["waiting"] = waits
-            lines += (f"waits until its recipient is free, at the latest until {waits['held_until']}, "
-                      f"with {waits['waiting_before']} before it",)
+            lines += (f"waits until {UNTIL[waits['held_for']].format('its recipient')}, at the latest until "
+                      f"{waits['held_until']}, with {waits['waiting_before']} before it",)
         if message is not None:
             data["message"] = message
             # Native paths from the frozen route stay private.

@@ -98,7 +98,7 @@ def _read(args) -> CommandOutput:
     from ..plane.migrations import DowngradeError
     from ..plane.schema_state import PendingMigrationError
     from ..releases import ReleaseError
-    from ..waiting_messages import standing
+    from ..waiting_messages import UNTIL, standing
 
     release_id = None
     try:
@@ -148,8 +148,9 @@ def _read(args) -> CommandOutput:
             if observation.code is not None:
                 failure = (observation.code, observation.reason or "message receipt is incomplete")
                 if waits is not None:
-                    failure = (observation.code, "the message was not typed yet: it waits until its recipient is free, at the "
-                                                 f"latest until {waits['held_until']}")
+                    until = UNTIL[waits["held_for"]].format("its recipient")
+                    failure = (observation.code, f"the message was not typed yet: it waits until {until}, at the latest until "
+                                                 f"{waits['held_until']}")
             lines = note_prefix(data, (f"{observation.message_id}\t{observation.receipt_observation}\t"
                                        f"{observation.integrity_verdict}",),
                                 args.message_id, observation.message_id)

@@ -272,7 +272,8 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
 def _answer(result) -> CommandOutput:
     data = result.data
     if data.get("delivery") == "held":
-        # Its recipient is restarting for an update, or is not free (--when-idle). The framework delivers this once.
+        # Its recipient is restarting for an update, is not free (--when-idle), or its input box refused this. The
+        # framework delivers it once.
         more = "" if data.get("held_for") == "idle" else " Do not resend it or escalate."
         return CommandOutput(data, release_id=result.release_id,
                              lines=(f"{data['message_id']}\trecording={data['recording']}\tdelivery=held",

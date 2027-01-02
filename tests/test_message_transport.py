@@ -339,7 +339,8 @@ def test_real_native_types_nothing_into_a_menu(screen, reason):
     (b"pane_send: recipient-unreadable; no payload or Enter was sent\n", 4, 4, "failed"),
     (b"pane_send: recipient-unreadable; no payload or Enter was sent\n", 4, 1, "unknown"),
 ])
-def test_held_refusal_requires_coherent_native_proof(destination, marker, reported, actual, expected):
+def test_held_refusal_requires_coherent_native_proof(destination, monkeypatch, marker, reported, actual, expected):
+    monkeypatch.setattr(transport, "_BOX_HELD_WAIT_S", 0)
     calls = []
     def runner(command, **kwargs):
         calls.append(command)
@@ -349,6 +350,56 @@ def test_held_refusal_requires_coherent_native_proof(destination, marker, report
     assert result.status == expected and len(calls) == 1
     if expected == "failed":
         assert result.wire_sha256 is result.wire_bytes is None
+
+
+class _Box:
+    """The helper's answers to one send after the other, on a clock that only a wait moves."""
+
+    def __init__(self, monkeypatch, *refusals):
+        self.refusals, self.tries, self.time = list(refusals), [], 100.0
+        monkeypatch.setattr(transport, "_clock", lambda: self.time)
+        monkeypatch.setattr(transport, "_sleep", self.sleep)
+
+    def sleep(self, seconds):
+        self.time += seconds
+
+    def __call__(self, command, **kwargs):
+        self.tries.append(self.time - 100)
+        refusal = self.refusals.pop(0) if len(self.refusals) > 1 else self.refusals[0]
+        code = 4 if refusal else 0
+        return subprocess.CompletedProcess(
+            command, code, f"transport-v1\tinvoked\ntransport-v1\tresult\t{code}\t{HASH}\t42\n".encode(),
+            f"pane_send: {refusal}; no payload or Enter was sent\n".encode() if refusal else b"")
+
+    def send(self, destination, **options):
+        return transport.send(source_package(), destination, message_id=MSG, body="new", runner=self,
+                              lease=lambda *a: None, **options)
+
+
+def test_text_that_leaves_the_box_within_seconds_does_not_refuse_the_send(destination, monkeypatch):
+    """Another sender's text stands in the box for a moment after its Enter."""
+    box = _Box(monkeypatch, "recipient-input-held", "recipient-input-held", None)
+    assert box.send(destination).status == "submitted"
+    assert len(box.tries) == 3 and box.tries[-1] <= 3
+
+
+def test_a_box_that_stays_full_refuses_the_send_after_five_seconds(destination, monkeypatch):
+    box = _Box(monkeypatch, "recipient-input-held")
+    assert box.send(destination) == transport.TransportOutcome(
+        "failed", reason="recipient input already held text; nothing was sent")
+    assert box.tries[-1] == 5 and len(box.tries) <= 6
+
+
+@pytest.mark.parametrize("refusal", ["recipient-menu-open", "recipient-first-use", "recipient-stopping",
+                                     "recipient-copy-mode", "recipient-unreadable"])
+def test_only_text_in_the_box_is_looked_at_again(destination, monkeypatch, refusal):
+    box = _Box(monkeypatch, refusal, None)
+    assert box.send(destination).status == "failed" and box.tries == [0]
+
+
+def test_what_the_second_look_finds_is_the_answer(destination, monkeypatch):
+    box = _Box(monkeypatch, "recipient-input-held", "recipient-stopping", None)
+    assert "a stop is on record" in box.send(destination).reason and len(box.tries) == 2
 
 
 def test_only_an_idle_only_send_asks_the_native_helper_to_refuse_a_running_turn(destination):
