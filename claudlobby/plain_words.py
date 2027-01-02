@@ -1,5 +1,7 @@
 """Text people and bots wrote, on a terminal: nothing in it may act on the screen or turn its direction."""
 
+from __future__ import annotations
+
 import json
 import re
 from datetime import datetime
