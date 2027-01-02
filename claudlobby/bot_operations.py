@@ -32,6 +32,7 @@ from uuid import uuid4
 from . import first_use, handoff_file, leave_alone, planned_restart, stop_request
 from .supervision_inventory import _target
 from .standalone.supervision_runtime import RuntimeEvidenceError, assert_quiescent, unit_start_budget
+from .config import FleetConfig
 from .config_plan import path_state
 from .config_units import current_git_declarations
 from .loader import parse_frontmatter
@@ -1748,11 +1749,11 @@ def _refuse_while_stopping(root: Path, bot_dir: Path, bot: str) -> None:
                                 f"bot status {bot} says what it waits for", skip_reason="stopping")
 
 
-def _stop_look(root: Path, fleet: str, spec, adapter) -> tuple[str | None, str | None]:
+def _stop_look(root: Path, fleet: FleetConfig, spec, adapter) -> tuple[str | None, str | None]:
     """A recorded stop shares the sender's lock. Only a missing or idle session can stop."""
     from .message_transport import TransportDestination, compaction_lease
     from .paths import tmux_socket_for_bot
-    from .standalone import pane_state
+    from .standalone import codex_pane, pane_state
     from .standalone.pane_process import background_command, matches_pattern
     from .standalone.pane_send import Pane, send_lock
 
@@ -1765,7 +1766,10 @@ def _stop_look(root: Path, fleet: str, spec, adapter) -> tuple[str | None, str |
     try:
         if not bot_dir.is_absolute() or tmux_socket_for_bot(bot_dir) != spec.label:
             return unreadable
-        destination = TransportDestination(root, fleet, spec.label, bot_dir.name, Path(tmpdir))
+        selected = fleet.bots.get(bot_dir.name)
+        if selected is None:
+            return unreadable
+        destination = TransportDestination(root, fleet.name, spec.label, bot_dir.name, Path(tmpdir))
         pane = Pane(destination.socket, destination.session)
         tmux = adapter._tmux()
         if not tmux:
@@ -1804,9 +1808,14 @@ def _stop_look(root: Path, fleet: str, spec, adapter) -> tuple[str | None, str |
                 return "compaction", None
             if opened.exists():
                 return "step", None
-            frame = pane_state.read_frame(capture)
-            busy = matches_pattern(frame or "", os.environ.get("KEEPALIVE_BUSY_PATTERNS"))
-            reason = pane_state.stop_wait(frame, extra_busy=busy)
+            if selected.agent_cli == "codex":
+                reason = codex_pane.stop_wait(capture)
+            elif selected.agent_cli == "claude":
+                frame = pane_state.read_frame(capture)
+                busy = matches_pattern(frame or "", os.environ.get("KEEPALIVE_BUSY_PATTERNS"))
+                reason = pane_state.stop_wait(frame, extra_busy=busy)
+            else:
+                return unreadable
             if reason != "background_command":
                 return reason, None
             try:
@@ -1819,7 +1828,7 @@ def _stop_look(root: Path, fleet: str, spec, adapter) -> tuple[str | None, str |
         return unreadable
 
 
-def _begin_stop(root: Path, fleet: str, spec, adapter, request_id: str, *, look: bool):
+def _begin_stop(root: Path, fleet: FleetConfig, spec, adapter, request_id: str, *, look: bool):
     """The stop on record, begun; or a pair of what it waits for, noted on it; or None when
     it was taken back. Under the lifecycle lock, just before the first effect."""
     while True:
@@ -2037,7 +2046,7 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                 resumed = standing is not None and standing.begun
                 # With no unit nothing of ours runs the bot: this only records the stop,
                 # and never waits.
-                begun = _begin_stop(root, destination.fleet.name, spec, adapter, _request_id,
+                begun = _begin_stop(root, destination.fleet, spec, adapter, _request_id,
                                     look=bool(unit.installed))
                 if not isinstance(begun, stop_request.StopRequest):
                     waits_for, waits_on = begun or (None, None)

@@ -5,7 +5,7 @@ input is in. The next start that finds the mark counts one in data/.start-cut-of
 raises the critical alert (emit_failure_alert: a plane event, the manager's pane, Telegram)
 and goes on. The line that removes the mark removes the count.
 
-Each start runs start-bot.sh's own text: from the comment above the mark to the next part
+Each Claude start runs start-bot.sh's own text from the marker assignment to the next part
 after the old session is closed and, when it gets that far, the line that removes the mark.
 Stubbed as in test_launch_refused.py; the alert's plane event lands on a served scratch
 plane and its Telegram send on the tg-post stub.
@@ -30,7 +30,7 @@ RECORDED = 'bot_tmux() { case "$*" in *kill-session*) echo "old session closed" 
 def _text():
     """The lines at the mark, and the line that removes it."""
     source = START_BOT.read_text()
-    start = source.index("# A fresh session's first input is this start's own")
+    start = source.index('_starting="$CLAUDLOBBY_ROOT/state/pane-send/')
     end = source.index('rm -f "${_starting:-}"')
     return source[start:source.index("# A turn a restart cut off.", start)], source[end:source.index("\n", end) + 1]
 
@@ -49,7 +49,7 @@ def _starts(tmp_path, scratch_plane_env, causes, *, bot="worker", prelude=""):
             env = constructed_env(
                 **scratch_plane_env(root, socket=socket), FLEET_NAME="tf", BOT_ID=bot, BOT_DIR=folder, NATIVE=native,
                 RECORD=record, TG_CAPTURE=tmp_path / "tg-capture", TMUX_SOCKET=f"{bot}-socket", TMUX_SESSION=bot,
-                TMUX_TMPDIR=tmp_path / "tmux", _native_mode="fresh", _start_cause=cause.split()[0])
+                TMUX_TMPDIR=tmp_path / "tmux", _provider="claude", _native_mode="fresh", _start_cause=cause.split()[0])
             script = PRELUDE + RECORDED + prelude + at_the_mark + (removes_it if cause.endswith(" ready") else "")
             run = subprocess.run(["bash", "-c", script], env=env, cwd=folder, capture_output=True, text=True,
                                  timeout=120)

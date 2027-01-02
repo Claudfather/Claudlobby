@@ -1782,8 +1782,22 @@ def _restored_start(installation, record, directory, environment):
     raw = _path(render).read_bytes()
     if hashlib.sha256(raw).hexdigest() != record["config_fingerprint"]:
         raise FencedError("cannot verify the approved settings during restore")
-    account = directory / environment["CLAUDE_CONFIG_DIR"] / "settings.json"
     plan = json.loads(raw)
+    if environment.get("CLAUDLOBBY_AGENT_CLI", "claude") == "codex":
+        # The native launcher derives the private home from the fleet, never
+        # from an inherited CODEX_HOME. This file is input only. The hook is
+        # the only managed output beside it, outside the bot's project.
+        runtime = directory.parent.parent
+        state = runtime / "fleet" if runtime == installation.data_root / "runtime" else runtime
+        account = state / "codex" / directory.name / "config.toml"
+        hook = account.with_name("hooks.json")
+        matches = [row["state"] for row in record["candidate_config"]["owned_outputs"]
+                   if row["target"] == str(hook)]
+        if len(matches) != 1:
+            raise FencedError("missing native hook during restore")
+        _check_restored_file(hook, matches[0], "native hook")
+    else:
+        account = directory / environment["CLAUDE_CONFIG_DIR"] / "settings.json"
     if plan["effects"]["restore_accounts"][str(directory)] != str(account):
         raise FencedError("selected account changed during restore")
     _check_restored_input(plan, account, "account settings")

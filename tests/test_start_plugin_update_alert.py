@@ -112,7 +112,10 @@ def _start_text() -> str:
     source = START_BOT.read_text()
     step = source[source.index("\n", source.index("\nCLAUDE_CMD=") + 1) + 1:]
     spawn = 'bot_session_spawn "$TMUX_SOCKET"'
-    step = step[:step.index("\n", step.index(spawn)) + 1]
+    # Exercise the Claude command handoff and the shared spawn without
+    # including the closing fi of the enclosing provider selection.
+    end = step.index("\n", step.index('_session_command="$CLAUDE_CMD"')) + 1
+    step = step[:end] + step[step.index(spawn):step.index("\n", step.index(spawn)) + 1]
     last = source.index('echo "$BOT_LABEL started"')
     tail = source[source.rindex("esac\n", 0, last) + len("esac\n"):]
     return step + tail

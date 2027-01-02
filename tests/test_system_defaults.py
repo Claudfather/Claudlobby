@@ -190,6 +190,79 @@ class TestSystemDefaultsConfig:
 
 
 class TestLoadFleetSystemDefaults:
+    def test_stock_claude_hooks_do_not_reach_codex_peers(self, tmp_path):
+        path = _write_fleet(tmp_path, """\
+            fleet:
+              name: mixed
+              manager: lead
+              system_defaults: {hooks: false}
+              defaults: {agent_cli: codex}
+              bots:
+                lead: {expertise: [eng], manages: [worker, analyst]}
+                worker: {expertise: [eng], reports_to: lead}
+                analyst:
+                  expertise: [eng]
+                  agent_cli: claude
+                  reports_to: lead
+                  system_defaults: {hooks: true}
+            """)
+        fleet, defaults = load_fleet(path)
+        assert not defaults.get("hooks")
+        assert not fleet.bots["lead"].hooks and not fleet.bots["worker"].hooks
+        hooks = fleet.bots["analyst"].hooks
+        assert hooks == _load_system_defaults()["defaults"]["hooks"]
+        assert [h["command"] for h in hooks["UserPromptSubmit"]].count(
+            "$CLAUDLOBBY_NATIVE_DIR/plane-dispatch-in.sh") == 1
+
+    def test_runtime_selects_only_its_own_unset_channels_and_remote_control(self, tmp_path):
+        from claudlobby.config import scalar_config_origin
+
+        path = _write_fleet(tmp_path, """\
+            fleet:
+              name: mixed
+              manager: lead
+              defaults: {agent_cli: codex}
+              bots:
+                lead: {expertise: [eng]}
+                worker: {expertise: [eng], agent_cli: claude}
+            """)
+        fleet, defaults = load_fleet(path)
+        lead, worker = fleet.bots["lead"], fleet.bots["worker"]
+        assert lead.channels == [] and lead.remote_control is False
+        assert scalar_config_origin(path, defaults, "remote_control", bot="lead") == ("built_in", None)
+        assert worker.channels == ["plugin:telegram@claude-plugins-official"]
+        assert worker.remote_control is False
+
+        # An explicitly inherited channel must reach validation even on
+        # a provider that cannot run it. Never silently drop policy.
+        path.write_text(path.read_text().replace(
+            "{agent_cli: codex}", "{agent_cli: codex, channels: [explicit], remote_control: true}"))
+        fleet, defaults = load_fleet(path)
+        lead = fleet.bots["lead"]
+        assert lead.channels == ["explicit"] and lead.remote_control is True
+        assert scalar_config_origin(path, defaults, "remote_control", bot="lead")[0] == "fleet.defaults"
+
+    @pytest.mark.parametrize("provider,fleet_setting,bot_setting", [
+        ("codex", "{hooks: false}", "true"),
+        ("claude", "false", "true"),
+        ("claude", "true", "false"),
+        ("claude", "{hooks: false}", "'true'"),
+    ])
+    def test_stock_hooks_cannot_cross_providers_or_disable_guards(
+            self, tmp_path, provider, fleet_setting, bot_setting):
+        path = _write_fleet(tmp_path, f"""\
+            fleet:
+              name: mixed
+              system_defaults: {fleet_setting}
+              bots:
+                worker:
+                  expertise: [eng]
+                  agent_cli: {provider}
+                  system_defaults: {{hooks: {bot_setting}}}
+            """)
+        with pytest.raises(ValueError, match="worker.*system_defaults.*hooks"):
+            load_fleet(path)
+
     def test_system_defaults_inject_hooks(self, tmp_path):
         root = tmp_path / "claudlobby"
         fleet_path = _write_fleet(

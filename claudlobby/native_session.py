@@ -1,4 +1,4 @@
-"""Exact Claude continuation metadata; no model requests or transcript discovery.
+"""Exact native continuation metadata; no model requests or transcript discovery.
 
 The native SessionStart hook supplies identity. Lifecycle owners separately prove
 an idle private pane, stop it, and recheck the retained bounded transcript prefix.
@@ -82,6 +82,8 @@ def read(bot_dir):
     try:
         value = json.loads(raw)
         fields = {"schema", "session_id", "transcript", "account", "cwd", "label", "tmpdir", "process", "pending", "checkpoint"}
+        if isinstance(value, dict) and value.get("agent_cli") == "codex":
+            fields.update(("agent_cli", "provider_start"))
         if (set(value) not in (fields, fields | {"provider_start"})
                 or "provider_start" in value and (not isinstance(value["provider_start"], str)
                     or not value["provider_start"].startswith(("Darwin:", "Linux:"))
@@ -217,6 +219,16 @@ def observe(adapter, bot_dir, label, tmpdir, *, caller=None, process_start=False
     value = {"process": f"{pane.created}:{pane.pid}", "idle": pane.idle}
     if process_start:
         value["process_start"] = pane.start
+    elif caller is None and (Path(bot_dir) / "data" / NAME).is_file():
+        # A shared idle poll gets the process from the supervisor. Its
+        # Claude box verdict cannot classify another provider's terminal.
+        prior = read(bot_dir)
+        if prior and prior.get("agent_cli") == "codex":
+            from .codex_lifecycle import at_rest
+            context, account = _context(adapter.package, adapter.package.installation.data_root, bot_dir, label)
+            if account is not None:
+                raise NativeSessionError("Codex receipt does not match the published provider")
+            value["idle"] = at_rest(context, bot_dir, label, tmpdir, prior, value["process"])
     return value
 
 
@@ -328,9 +340,13 @@ def _adopted_value(bot_dir, label, tmpdir, account, current, identity):
 
 
 def checkpoint_account(bot_dir, label, adapter, *, context=None):
-    """Validate current composition/provider once before a bounded idle wait."""
+    """Resolve a Claude account or the committed Codex context before a bounded idle wait."""
     if context is None:
         context, account = _context(adapter.package, adapter.package.installation.data_root, bot_dir, label)
+        if account is None:
+            # Codex has no Claude account or PID record. Only the managed Git
+            # publication above can select it, never a receipt or environment.
+            return context
     else:
         from .composer import account_dir
         from .isolation import expand_home
@@ -346,9 +362,18 @@ def checkpoint_account(bot_dir, label, adapter, *, context=None):
 
 
 def checkpoint(bot_dir, label, tmpdir, adapter, *, operation_id, account=None):
+    from .context import Context
+
     if account is None:
         account = checkpoint_account(bot_dir, label, adapter)
     original = read(bot_dir)
+    if isinstance(account, Context):
+        from .codex_lifecycle import checkpoint_session
+
+        value = checkpoint_session(account, bot_dir, label, tmpdir, adapter, original)
+        image = value["checkpoint"]
+        _write(bot_dir, value, expected=original)
+        return {"kind": "native-session-v1", "operation_id": operation_id, "session": value, "transcript": image}
     value = None if original is None else _binding(original, bot_dir, label, tmpdir, account)
     # A launch stays pending when its SessionStart capture never lands (#2748). Adopt
     # it from the provider's PID record, by the rule the readiness confirm uses.
@@ -389,14 +414,30 @@ def verify(bot_dir, proof):
     if not isinstance(proof, dict) or set(proof) != {"kind", "operation_id", "session", "transcript"} or proof["kind"] != "native-session-v1":
         raise NativeSessionError("native checkpoint proof is invalid")
     value = proof["session"]
+    if value.get("agent_cli") == "codex":
+        from .codex_lifecycle import verify_checkpoint
+
+        if read(bot_dir) != value or value["checkpoint"] != proof["transcript"]:
+            raise NativeSessionError("Codex checkpoint differs from the retained session")
+        verify_checkpoint(bot_dir, value)
+        return
     _binding(value, bot_dir, value["label"], value["tmpdir"])
     if read(bot_dir) != value or not _is_still(value, proof["transcript"]):
         raise NativeSessionError("native checkpoint session/transcript differs from the original proof")
 
 
 def verify_live(bot_dir, proof, adapter):
-    """Recheck an adopted legacy process immediately before its native stop."""
+    """Recheck a process-bound session immediately before its native stop."""
     value = proof["session"]
+    if value.get("agent_cli") == "codex":
+        from .codex_lifecycle import checkpoint_session
+
+        verify(bot_dir, proof)
+        context, account = _context(adapter.package, adapter.package.installation.data_root, bot_dir, value["label"])
+        if account is not None or checkpoint_session(
+                context, bot_dir, value["label"], value["tmpdir"], adapter, value) != value:
+            raise NativeSessionError("Codex session changed before stop")
+        return
     if "provider_start" not in value:
         return
     verify(bot_dir, proof)
@@ -427,6 +468,10 @@ def renew(bot_dir, label, tmpdir, account):
     became current names no launch (#2924). A session without a transcript took
     no input and saved no handoff, so the one it replaced is named again.
     """
+    from .context import Context
+
+    if isinstance(account, Context):
+        raise NativeSessionError("Codex requires continuation of its original session")
     current = read(bot_dir)
     value = _new_session(bot_dir, label, tmpdir, account)
     if current is not None:
@@ -530,6 +575,13 @@ def confirm(bot_dir, *, expected=None):
         raise NativeSessionPending("native SessionStart has not confirmed the retained launch")
     if value["process"] is None:
         raise NativeSessionError("native SessionStart has not confirmed the retained launch")
+    if expected is not None and expected.get("agent_cli") == "codex":
+        from .codex_lifecycle import verify_checkpoint
+
+        if (value.get("agent_cli") != "codex" or
+                (value["process"], value["provider_start"]) == (expected["process"], expected["provider_start"])):
+            raise NativeSessionError("Codex restart has not confirmed a replacement process")
+        verify_checkpoint(bot_dir, expected)
     return value
 
 
@@ -561,19 +613,26 @@ def _adopt_launch(bot_dir, label, tmpdir, account, adapter, launch):
 
 
 def _context(package, root, bot_dir, label):
-    from .active_config import read_current_config, load_active_context
+    from .active_config import read_current_config, snapshot_context
     from .composer import account_dir
     from .isolation import expand_home
+    if package.installation is None or package.source_revision is None:
+        raise NativeSessionError("native session requires a managed Git revision")
     snapshot = read_current_config(root, installation=package.installation, revision=package.source_revision)
     rows = [row for row in snapshot["units"] if row["scope"] == "bot" and row["working_directory"] == str(bot_dir)
             and row["admission"].get("unit") == label]
     if not rows:
         raise NativeSessionError("native session target is not in committed configuration")
     row = rows[0]
-    context = load_active_context(root, row["fleet"], bot=row["bot"], package=package)
+    # Keep the unit, manifest and managed file fingerprints on one publication.
+    context = snapshot_context(root, row["fleet"], snapshot["fleets"][row["fleet"]], bot=row["bot"], package=package)
     bot = context.fleet.bots[row["bot"]]
+    if bot.agent_cli == "codex":
+        from . import agent_cli, codex_permissions
+        codex_permissions.require_published_policy(snapshot, bot_dir, agent_cli.for_bot(bot))
+        return context, None  # Codex owns a private home, never a Claude account.
     if bot.agent_cli != "claude":
-        raise NativeSessionError("native continuation currently requires Claude Code")
+        raise NativeSessionError("unsupported native continuation provider")
     account = expand_home(account_dir(bot, context.fleet), Path.home())
     if account is None or not account.is_absolute():
         raise NativeSessionError("native account path is unavailable")
@@ -626,6 +685,13 @@ def entry(args):
         package = get_resources()
         root, bot_dir = Path(args.root), Path(args.directory)
         context, account = _context(package, root, bot_dir, args.label)
+        if account is None:
+            from .codex_config import profile_holds
+            from .codex_lifecycle import entry as codex_entry
+
+            if profile_holds(context.fleet.bots[context.bot_id], context.fleet, context.paths):
+                raise NativeSessionError("unsupported managed Codex worker profile")
+            return codex_entry(context, args, Adapter(package))
         if args.action == "capture":
             capture(bot_dir, args.label, Path(args.tmpdir), account, Adapter(package), json.load(sys.stdin), caller=os.getpid())
         elif args.action == "confirm":
@@ -647,7 +713,7 @@ def entry(args):
     except NativeSessionPending as exc:
         print("native continuation pending: " + str(exc), file=sys.stderr)
         return 75
-    except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as exc:
         print("native continuation unavailable: " + str(exc), file=sys.stderr)
         if args.action == "capture":
             unrecorded = _record_refused(Path(args.root), context, args.label, str(exc))
