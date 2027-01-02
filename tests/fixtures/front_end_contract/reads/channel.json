@@ -1,6 +1,6 @@
 {
   "door": "GET /api/owner/connected/read/channel?fleet=NAME&limit=1..500",
-  "about": "A team's conversation in threads, newest thread first; inside a thread the oldest message is first. 120 messages unless `limit` says otherwise; a number out of range becomes the nearest one allowed. `checkins` holds the last 10. `answers` holds the last 50 answers people gave, newest first, when one team is asked for.",
+  "about": "A team's conversation in threads, newest thread first; inside a thread the oldest message is first. 120 messages unless `limit` says otherwise; a number out of range becomes the nearest one allowed. `checkins` holds the last 10. When one team is asked for, `answers` holds the answers people gave and `taken_back` the questions a bot took back, each newest first: the last 50 of both together, which `answers_window` is about. An older computer has no `taken_back` key, which means \"can't tell\", not \"none\".",
   "command_line": "`claudlobby message list --since TIME`, `claudlobby message show ID`, `claudlobby checkin list` for `checkins`.",
   "guesses": {
     "answer.data.threads[].messages[].delivery": "Compares what the bot's terminal received with what was sent. `unconfirmed` means no proof came back, not that it was lost.",
@@ -793,7 +793,7 @@
       }
     },
     "what-a-person-answered": {
-      "about": "Two answers from the website. The bot has the first; the second waits because the bot shows a menu. The messages that carry them to the bot are in `threads` too, and begin with \"Answer to question\" and the `question_id`.",
+      "about": "Two answers from the website. The bot has the first; the second waits because the bot shows a menu. The messages that carry them to the bot are in `threads` too, and begin with \"Answer to question\" and the `question_id`. `taken_back` has one more question, which the lead took back: who did and when, and no answer.",
       "world": "question_answers",
       "request": "GET /api/owner/connected/read/channel?fleet=web-app",
       "status": 200,
