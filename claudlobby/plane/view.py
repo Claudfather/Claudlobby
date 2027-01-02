@@ -2533,6 +2533,21 @@ def create_app(
                                  "the service manager could not be read; `claudlobby host supervision failed` says why"})
         return JSONResponse({"state": SOURCE_OK, "provenance": about, "data": found})
 
+    @app.get("/api/connectors")
+    def connectors(fleet: str | None = None):
+        """One team's connectors and their keys, as its files, its running bots and the last tests say now."""
+        from .connectors_read import asked_team, read_connectors
+        # Who may read, and of which team, is settled before anything is started for it.
+        probe = envelope(lambda c: asked_team(c, root, paths.package, fleet))
+        if probe["state"] != SOURCE_OK:
+            return JSONResponse(probe)
+        found = read_connectors(root, paths.package, fleet)
+        about = {"source": "connector keys list", "checked_at": _now_iso()}
+        if found is None:
+            return JSONResponse({"state": "unavailable", "provenance": about, "remediation":
+                                 "the list could not be made; `claudlobby --fleet TEAM connector keys list` says why"})
+        return JSONResponse({"state": SOURCE_OK, "provenance": about, "data": found})
+
     @app.get("/api/identities")
     def identities(fleet: str | None = None):
         return JSONResponse(

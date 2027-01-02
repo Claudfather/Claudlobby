@@ -642,6 +642,92 @@
           ]
         }
       }
+    },
+    "the-team-of-reads-connectors": {
+      "about": "The team of `reads/connectors`, at the moment of `a-key-with-an-open-problem` there. The Linear key has the same `id` and the same `help` in both reads.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/keys?fleet=crew",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 6,
+          "last_ingest_at": "2027-01-15T07:10:00.123456+00:00"
+        },
+        "data": {
+          "problems": [
+            {
+              "id": "LINEAR_API_KEY@fleet/crew",
+              "service": "linear",
+              "key": "LINEAR_API_KEY",
+              "place": "team",
+              "place_bot": null,
+              "teams": [
+                {
+                  "fleet": "crew",
+                  "bots": [
+                    "crew/tester",
+                    "crew/writer"
+                  ]
+                }
+              ],
+              "help": {
+                "code": "set_key",
+                "command": "claudlobby --fleet crew connector keys set LINEAR_API_KEY",
+                "window": {
+                  "fleet": "crew",
+                  "bot": null,
+                  "key": "LINEAR_API_KEY"
+                }
+              },
+              "why": "rejected",
+              "fix_key": "LINEAR_API_KEY",
+              "since": "2027-01-15T07:10:00+00:00"
+            }
+          ],
+          "more": false,
+          "others": [
+            {
+              "id": "RAILWAY_TOKEN@fleet/crew",
+              "service": "railway",
+              "key": "RAILWAY_TOKEN",
+              "place": "team",
+              "place_bot": null,
+              "teams": [
+                {
+                  "fleet": "crew",
+                  "bots": [
+                    "crew/lead"
+                  ]
+                }
+              ],
+              "help": {
+                "code": "set_key",
+                "command": "claudlobby --fleet crew connector keys set RAILWAY_TOKEN",
+                "window": {
+                  "fleet": "crew",
+                  "bot": null,
+                  "key": "RAILWAY_TOKEN"
+                }
+              },
+              "state": "works",
+              "checked_at": "2027-01-15T07:10:00+00:00"
+            }
+          ],
+          "more_others": false,
+          "checks": [
+            {
+              "fleet": "crew",
+              "hourly": true,
+              "checked_at": "2027-01-15T07:10:00+00:00",
+              "unsure": 0
+            }
+          ],
+          "unread": []
+        }
+      }
     }
   }
 }

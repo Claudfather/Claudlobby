@@ -10,7 +10,7 @@ website only opens it.
 - **The examples:** [`tests/fixtures/front_end_contract/`](../../tests/fixtures/front_end_contract/), one JSON file for each thing you can ask.
 - **What keeps them true:** [`tests/test_front_end_contract.py`](../../tests/test_front_end_contract.py) asks the real handlers and fails when an answer stops matching its example.
 - **Getting a session:** connecting, renewing and signing out are in [Connected read sessions](owner-connected-read.md) and are not repeated here.
-- **Over the website's page:** a device that isn't on Tailscale gets a session that can do less. It has the reads `overview`, `fleets`, `waiting`, `keys`, `jobs`, `finished`, `presence`, `tasks`, one task, `channel`, `inventory`, `org` and `equipment`, and the steps of a message and of an answer to a question. Everything else answers 403, setup too, and it is over 12 hours after its sign-in ([what it may do](owner-connected-read.md#a-session-for-a-connection-over-the-websites-page)). Such a screen doesn't offer the rest.
+- **Over the website's page:** a device that isn't on Tailscale gets a session that can do less. It has the reads `overview`, `fleets`, `waiting`, `keys`, `connectors`, `jobs`, `finished`, `presence`, `tasks`, one task, `channel`, `inventory`, `org` and `equipment`, and the steps of a message and of an answer to a question. Everything else answers 403, setup too, and it is over 12 hours after its sign-in ([what it may do](owner-connected-read.md#a-session-for-a-connection-over-the-websites-page)). Such a screen doesn't offer the rest.
 
 ## Read an example
 
@@ -56,7 +56,8 @@ channel, and there the test sends the last line. An update's `expected_uid` is a
 computer's recorder runs is staged too, and `setup/requests` reads its waiting approvals from a second test computer.
 In the setup cases that can't be read, the test damages the computer's real file. In `runs/computer` the short-lived
 listener that hands out the two codes is a stand-in. In `setup/root` the whole computer is one: its accounts, packages,
-services and Tailscale are invented, and only the step that looks at them is real.
+services and Tailscale are invented, and only the step that looks at them is real. In `reads/connectors` the team crew and
+its catalog of five services are invented, and the process that lists them does its work inside the test.
 
 ## The cases every screen needs
 
@@ -80,6 +81,8 @@ services and Tailscale are invented, and only the step that looks at them is rea
 | A key that doesn't work, or a job that failed | `one-key-that-two-teams-use` in `reads/keys`; `jobs-that-failed` in `reads/jobs` |
 | A team's keys, also those that work | `others` in `one-key-that-two-teams-use` and `every-key-works` in `reads/keys` |
 | Whether the keys and the jobs are well can't be told | `one-key-that-two-teams-use` (`unsure`), `a-check-that-is-off` and `a-team-it-cannot-read-in-full` in `reads/keys`; `it-cannot-tell` in `reads/jobs` |
+| A team's connectors and keys as they are now, and what it could add | `a-team-whose-keys-work`, `a-key-with-an-open-problem`, `a-bot-that-runs-with-another-value` and `github-in-use` in `reads/connectors` |
+| A team's connectors can't be told, or not all of them | `it-cannot-tell` and `a-key-of-no-connector` (`cannot_tell`) in `reads/connectors` |
 
 Four rules follow from them:
 
@@ -106,6 +109,7 @@ out of range becomes the nearest one allowed. The website's road to a computer i
 | `tasks` | `fleet`, `cursor` | 200 on a page, then `task_page.next_cursor`; each card's last 5 assignments; 50 issues beside the cards; with one team's first page its open `goals`, 20 of its newest 100, each with its newest 200 open tasks, then `more_goals` | `task list --state all`, 100 on a page |
 | `waiting` | `fleet` | 100, oldest first, then `more`; no next page | `task permission list` for the requests and `inbox` for the questions, one team at a time |
 | `keys` | `fleet` | 100 that don't work, oldest first, then `more`; 100 others, by service, then `more_others`; no next page | `connector keys list`, one team at a time |
+| `connectors` | `fleet`, one team, required | one team; the list is made anew, in 10 of the 15 seconds | `connector keys list`, which also says where each value is kept |
 | `jobs` | nothing | none | `host supervision failed`, which lists bots too |
 | `finished` | `since`, required; `state`, `completed` unless it says `failed` or `cancelled`; `fleet`, `cursor` | 50, newest first, then `next_cursor` | `task list --state completed --since TIME`, one team at a time |
 | `tasks/ID` (`wi_` and 32 hex digits) | `fleet`, one team, required, up to 240 characters | 100 assignments with 100 events each, 500 events, 100 issues, 50 questions (all that wait, then the newest), 8 report messages; past 2 MiB the oldest questions that no longer wait go first, then the oldest reports, then `report_threads` and `reports_window` are missing; an assignment's `brief` that no longer fits is null; a task over 2 MiB without them is `unavailable` | `task show ID`; `task question show` for a question |
@@ -146,7 +150,7 @@ run, and a question the [`answer` action](#answering-a-question).
 
 **`keys` and `jobs` are what a person has to put right on the computer.** Their `data` never has a value or a part of
 one, a line of a log or a path. A problem's row goes away by itself once the thing works again. `keys` also lists the keys
-without a problem, in `others`.
+without a problem, in `others`. It is the part of `connectors` that the hourly check recorded, for every team at once.
 - A row of `problems` is one key in one `place`: `computer` for what every team there reads, `team`, or `bot`. `place_bot`
   names that bot, and is null when several bots each have one of their own. `teams` are those that have it from
   there, with the bots that need it. `since` is when it was found. `id` names the row: the key and where it is set, and the
@@ -188,6 +192,61 @@ without a problem, in `others`.
   fell over once is `restarting` for a few seconds: show it when a second read, a minute later, still has it. On a Mac such a
   service isn't listed.
 - An answer whose own `state` is `unavailable` means that the service manager gave none. That is "can't tell", never "all is well".
+
+**`connectors` is one team's connectors and keys as they are now.** `keys` has what the hourly check recorded.
+`connectors` looks: at the team's files, at its running bots and at the last test of each key. So a key that a person saved
+by hand is there at once, and each bot says whether it runs with the saved value. The computer makes the list anew for
+each read, in a process of its own that ends with its answer, and gives that 10 of the read's 15 seconds. Read it when the
+screen opens and after a press, never in rounds. Its `data` never has a value or a part of one, a path, a line of a log or
+the words of a check. It does show which services a team uses and which bots use them, also to a session over the
+website's page, which reads it for the computer's own teams, as it reads `keys`.
+- `services` has each connector that a bot of the team lists, and each that one of its keys belongs to. `id` is the
+  catalog's own short name. `name` is what a person calls the service, or null for one that the catalog doesn't have: show
+  the `id` then. `bots` are those that list it or use one of its keys. Two services can have one `name`: `github` and
+  `github-app`, whose keys are the three values of the team's GitHub App.
+- A key is one value from one place. `place` says where the value comes from: `computer` and `installation` are files that
+  other teams read too, `team` is the team's own, `bot` is a file of `place_bot` alone (its Telegram channel's too),
+  `team_file` is what the team's settings file gives `place_bot` itself, and `claude_settings` is a Claude settings file.
+  It is null when nothing gives a value. `set` is true, false, or null when that can't be told.
+- `state` is what the last test of the value in that place said: `works`, `fails`, `no_answer` (the provider gave none),
+  `not_tested` (nothing tests such a key) or `never_tested` (not since it is in that place). It is null for a key that is
+  not set, and when the last tests can't be read. `checked_at` is when that test was, or null.
+- While a problem is open for the key, `since`, `why` and `fix_key` are what `keys` says of it. They are null otherwise.
+  `help` is there either way, in the shape it has in `keys`: what sets or replaces the key, with the row that
+  [the computer's own window](#the-window-that-takes-a-key) opens for. It is null for `claude_settings`, which no step of
+  this road changes.
+- `id` is the one that `keys` gives the same key, so a problem's row there and a key here are the same one. Two keys here
+  can have one `id`: the Telegram tokens of several bots are one row in `keys`. `place_bot` tells them apart.
+- `bots` on a key are those that use it from that place. `runs_with` says what the bot's running session has: `current`
+  (the saved value), `another`, `none`, `not_running`, or `not_known` (the bot was not seen, or reads the value in a way
+  that a look doesn't show). `restart` is true when a restart would give the bot the saved value. Say so in words: this
+  read starts nothing. `instead` names the key that the bot has in the place of this one, where one of two is enough, so a
+  key that is not set is no fault for that bot.
+- `other_keys` has the team's keys that belong to no connector, in the same shape. `used_for` says what each is for: a
+  `kind` of `telegram` (a bot's token, and `name` is the bot), `tool` (a tool of that name reads it) or `project` (a
+  project's own secret), with its `name`.
+- `github` says how the team's own GitHub App stands, by what is saved on the computer and by each bot's settings.
+  Nothing asks GitHub, so it doesn't say which repositories the App reaches. `state` is `not_linked`; `waits` (an App was
+  made and its number and key are saved, and where it is installed is not yet); `linked_unused` (all three are saved, and
+  no bot signs in as the App); or `in_use` (all three are saved, and `bots` sign in as it). It is null when only a part is
+  saved, and `cannot_tell` says so. `bots` are those whose settings sign them in as the App, whatever the `state`.
+- `sign_ins` has what the bots sign in with that is no key of a service. Claude's is an account (`place` is `account`, and
+  `key` and `set` are null: `presence` says `signed_out`) or a key by name, with the place of its line. `refused` names
+  each bot that Claude refused, since when, and whether that was this sign-in (`current`), `another`, or `not_known`.
+  GitHub's is the computer's own sign-in, listed when a bot uses it. It has a `state`, the `id` and `help` of its row in
+  `keys`, and `since` and `why` while its problem is open.
+- `could_add` has each service of the catalog that the team doesn't have: `id`, `name`, and `keys`, the names under which
+  the keys it can't sign in without would be saved. `keys` is null for a service whose own file can't be read. Nothing on
+  this road adds a service yet.
+- `cannot_tell` names what could not be read, so that nothing that is missing reads as "none". `what` and `why` are
+  codes. `tool` with `unreadable`: which keys the tool `tool` of `bot` reads is not known. They are not listed, and until
+  the tool can be read nobody can set or remove a key of the team. `last_tests` with `unreadable`: every `state` is null
+  and no problem is shown. `problems` with `unreadable` or `not_in_shape`: a problem that is open may not be shown.
+  `github` with `partly_saved` or `not_read`: see `github`.
+- An answer whose own `state` is `unavailable` means that the list could not be made. That is "can't tell", never "no
+  connectors": keep the last answer on screen with its time. An empty `services` under `ok` is a team without connectors.
+  `unknown` means that no team was named, or one that this computer doesn't have.
+- Of the two rows in `keys` that are no key, `github-sign-in` is in `sign_ins` here, and `alert-chat` is only in `keys`.
 
 **Questions and answers read back.** A question waits until it is answered, the bots take it back or its task ends;
 progress on the task does not end it. So one task can have up to 10 waiting: `waiting` has a row for each, and a card's
@@ -251,7 +310,7 @@ Look at the HTTP status, then at `state`. A `state` other than `ok` can come wit
 | none | | The computer didn't answer. |
 | 200 | `ok` | `data` is the answer, and may be empty. |
 | 200 | `idle` | Nothing is recorded for that bot or team. It does not mean a resting bot. |
-| 200 | `unknown`, `not_found`, `invalid` | No such team (or none named, for `tasks/ID`), no such task, or a page cursor that lapsed or isn't one. |
+| 200 | `unknown`, `not_found`, `invalid` | No such team (or none named, for `tasks/ID` and `connectors`), no such task, or a page cursor that lapsed or isn't one. |
 | 200 | `unreadable` | The records took too long. Asking again may work. `presence` still sends `data` then, with `recorded_unavailable: true`. |
 | 200 or 503 | `unavailable` | The answer can't be given now. |
 | 400 | `invalid_request` | A read or a query key that doesn't exist, or a task id that isn't one. |
@@ -401,7 +460,7 @@ A person types a key in a window that their own computer serves, so no page of t
 the window and learns nothing from it. The examples are in `actions/key-window`.
 
 1. **The app asks for a pass at the press:** `POST /api/owner/connected/key-window`, with the headers of an action and the row
-   from `keys`, a key's `help.window`, sent back as it came. To paste several keys at once, send the team with `bot` and
+   from `keys` or `connectors`, a key's `help.window`, sent back as it came. To paste several keys at once, send the team with `bot` and
    `key` null, or one bot's name and `key` null.
 2. **`/workspace` opens the tab and sends the pass.** The app can't: its frame may neither open a tab nor send a form. It hands
    over the pass and which saved computer it is for, and never an address. `/workspace` looks up that computer's address. It
@@ -1149,6 +1208,14 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | a key's `help.code` | `set_key`, `change_shared_file`, *`change_team_file`*, *`change_bot_file`*, *`sign_in_github`*, *`alert_chat`* |
 | the `state` of a key in `others` | `works`, `no_answer`, `not_tested`, *`fails`* |
 | a team's `hourly` in `keys` | true, false, *null*: can't tell |
+| a key's `place` in `connectors` | `team`, `bot`; *`computer`*, *`installation`*, *`team_file`*, *`claude_settings`*; *null*: nothing gives it a value; `account` for Claude's sign-in |
+| a key's `set` in `connectors` | true, *false*, *null*: can't tell |
+| a key's `state` in `connectors` | `works`, `fails`, `never_tested`, *`no_answer`*, *`not_tested`*; null: it is not set, or the last tests can't be read |
+| `runs_with` | `current`, `another`, `not_known`, *`none`*, *`not_running`*; null for an account |
+| `github.state` in `connectors` | `not_linked`, `waits`, `linked_unused`, `in_use`, *null*: can't tell |
+| `used_for[].kind` of a key in `other_keys` | `telegram`, *`tool`*, *`project`* |
+| `what` and `why` in `cannot_tell` | `tool` with `unreadable`; *`last_tests`* with *`unreadable`*; *`problems`* with *`unreadable`* or *`not_in_shape`*; *`github`* with *`partly_saved`* or *`not_read`* |
+| `service` in `sign_ins`, and `sign_in` of a bot in `refused` | `claude`, *`github`*; *`current`*, *`another`*, *`not_known`* |
 | a job's `help.code` | `show_failed` |
 | `stopping` | null, `waiting`, `unreadable` |
 | `stopping_waits_for` | null, *`step`*, *`queued_message`*, *`background_command`*, *`compaction`*, *`unsent_message`* (a message sits in its box), *`unreadable_screen`*, *`other_command`* and *`update`* (it comes after them), *`failed_try`* (the last try to stop it did not work), *`team`* (a lead that stops after its team, and still takes messages). Null while a stop waits means nobody has looked yet, or that it is being stopped now. |

@@ -943,6 +943,8 @@ UNRESOLVED = {
     "claudlobby/owner_address.py": 3,
     # git, on Linux through util-linux's prlimit, and systemd-run with the page browser's service
     "claudlobby/page_picture.py": 2,
+    # the installed environment's own Python, on Claudlobby's launcher: `connector keys list` for a screen
+    "claudlobby/plane/connectors_read.py": 1,
     "claudlobby/plane/owner_ingress.py": 1,
     # Claude's own staged program: the sign-in, and the one question that tries the new one
     "claudlobby/plane/provider_signin.py": 2,

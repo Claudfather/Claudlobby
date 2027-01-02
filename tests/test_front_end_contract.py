@@ -9,10 +9,11 @@ their answers. ``test_the_samples_are_what_the_handlers_answer`` compares them w
 """
 from __future__ import annotations
 
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, redirect_stdout
 from dataclasses import replace
 from datetime import datetime, timezone
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -25,9 +26,11 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 import pytest
 
-from claudlobby import answers_to_send, application_messages, application_questions, git_projects, message_operations, message_transport
+from claudlobby import answers_to_send, application_messages, application_questions, git_projects, key_problems, message_operations
+from claudlobby import message_transport
 from claudlobby import git_update as updater, page_picture, stop_request, task_operations as tasks, task_questions
 from claudlobby import task_permissions as permissions, workstream_operations
+from claudlobby.__main__ import main as cli
 from claudlobby.bot_left import keys_of
 from claudlobby.bot_operations import BotLifecycleError
 from claudlobby.checkin_contract import DELTA_COUNTS
@@ -35,14 +38,17 @@ from claudlobby.checkin_operations import validate_content
 from claudlobby.commands import host_owner_setup as guide, owner_stdio
 from claudlobby.commands.owner_setup_consent import StdioGuideConsent
 from claudlobby.commands.owner_stdio import OwnerStdio, StdioRefused
-from claudlobby.config import BotConfig, FleetConfig, ProjectConfig, SystemDefaultsConfig
+from claudlobby.config import (GITHUB_APP_ENV_VARS, BotConfig, ConnectorEntry, FleetConfig, ProjectConfig, SystemDefaultsConfig,
+                               TelegramConfig)
 from claudlobby.context import Context
+from claudlobby.credentials import Declared, needed_by_the_app
 from claudlobby.first_use import FirstUse
 from claudlobby.git_update import UpdateError
+from claudlobby.github_login import APP
 from claudlobby.message_transport import SESSION_ABSENT, TransportOutcome
 from claudlobby.paths import Paths
-from claudlobby.plane import (owner_answers, owner_key_window, owner_source, problems_read, provider_signin, registry_emit, starter_team, team_answer,
-                              team_lead, team_off, team_projects, view)
+from claudlobby.plane import (connectors_read, owner_answers, owner_key_window, owner_source, problems_read, provider_signin,
+                              registry_emit, starter_team, team_answer, team_lead, team_off, team_projects, view)
 from claudlobby.plane.db import connect, connect_ro, db_file
 from claudlobby.plane.emit_api import emit_batch
 from claudlobby.plane.identity import resolve, resolve_party
@@ -69,6 +75,8 @@ from tests import (test_host_install as host, test_host_start_again as again, te
                    test_fleet_stop as fleet_stop, test_team_running as running_team,
                    test_team_start as team_start)
 from tests.connected_session import approve_signin, issue, session_headers
+from tests.fixtures.fake_provider import decl
+from tests.fixtures.key_crew import BEFORE, FLEET as CREW, KEY, NEW_KEY, OLD_KEY, Crew
 from tests.front_end_contract import (NOW, WRITE, Moment, Samples, difference, ids, load, numbered, paths, sample_files,
                                       taken, write)
 from tests.package_fixtures import source_package
@@ -484,6 +492,102 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
         monkeypatch.setattr("claudlobby.failed_units.read_failed_units", problem_rows.refuses(OSError("gone")))
         ask(read, "it-cannot-tell", "jobs")
     team.conn.close(), shop.conn.close()
+
+    # A team's connectors are listed by a process that the read starts for each answer. Here the team is the one of
+    # ``tests/fixtures/key_crew.py``, with its real files, levels and records and a catalog of five services, and what
+    # that process would print is made in this one.
+    at_crew = tmp_path / "crew"
+    crewed = at_crew / "root"
+    crewed.mkdir(parents=True)
+    samples.say(crewed.resolve(), DATA)
+    initialize_plane(crewed)
+    ensure_host_uid(crewed / "state")
+    catalog = tmp_path / "catalog"
+    for name, title, needs in (
+            ("github", "GitHub MCP", {"GITHUB_PAT": True}),
+            ("github-app", "GitHub MCP (App identity)", dict.fromkeys(GITHUB_APP_ENV_VARS, True)),
+            ("linear", "Linear MCP", {KEY: True}), ("notion", "Notion MCP", {"NOTION_TOKEN": True}),
+            ("railway", "Railway", {"RAILWAY_TOKEN": True, "RAILWAY_PROJECT_ID": False})):
+        (catalog / "connectors" / name).mkdir(parents=True)
+        (catalog / "connectors" / name / "connector.yaml").write_text(f"title: {title}\nkeys:\n" + "".join(
+            f"  {key}:\n    description: A value of this service\n    secret: {str(secret).lower()}\n"
+            for key, secret in needs.items()))
+    with monkeypatch.context() as staged:
+        crew = Crew(at_crew, "http://127.0.0.1:9", staged.setattr, staged.setenv)
+        crew.paths = crew.contexts[0].paths = replace(crew.paths, package=replace(crew.paths.package, library=catalog))
+        staged.setattr(problems_read, "_teams", lambda *_: {CREW: True})
+
+        def listed(root, _package, fleet):
+            printed = io.StringIO()
+            with redirect_stdout(printed):
+                failed = cli(["--root", str(root), "--fleet", fleet, "connector", "keys", "list", "--json", "--for-screen"])
+            return None if failed else printed.getvalue().encode()
+
+        def tested(*rows, **ago):
+            moment.ago(**ago)
+            key_problems.report(SimpleNamespace(fleet=crew.fleet, paths=crew.paths), key_check.check(*rows),
+                                now=datetime.fromtimestamp(moment.at, timezone.utc))
+            moment.at = NOW
+
+        staged.setattr(connectors_read, "_printed", listed)
+        linear = [key_check.row(bot=bot) for bot in ("tester", "writer")]
+        for bot in ("tester", "writer"):
+            crew.fleet.bots[bot].connectors = [ConnectorEntry("linear")]
+        tested(*linear, hours=3)
+        with connected(crewed, profile, []) as read:
+            its = "connectors?fleet=" + CREW
+            ask(read, "a-team-whose-keys-work", its)
+            crew.fleet.bots["lead"].connectors = [ConnectorEntry("railway")]
+            crew.needs["lead"] = [decl("RAILWAY_TOKEN", "mcp/railway")]
+            crew.level.write_text(BEFORE + "RAILWAY_TOKEN=made-up-railway-token\n")
+            crew.started("lead")
+            ask(read, "a-key-that-was-never-tested", its)
+            railway = key_check.row(bot="lead", key="RAILWAY_TOKEN", service="railway")
+            tested(*(replace(row, result="rejected", detail="HTTP 401") for row in linear), railway, minutes=50)
+            ask(read, "a-key-with-an-open-problem", its)
+            ask(read, "the-team-of-reads-connectors", "keys?fleet=" + CREW)
+            crew.level.write_text(crew.level.read_text().replace(OLD_KEY, NEW_KEY))
+            crew.started("writer")
+            tested(*linear, railway, minutes=10)
+            ask(read, "a-bot-that-runs-with-another-value", its)
+
+            def only(*shown, rest_as_in):
+                before = read(its).json()["data"]
+
+                def short(answer):
+                    rest = {part: held for part, held in answer["data"].items() if part not in shown}
+                    assert rest == {part: before[part] for part in rest}
+                    for part in rest.keys() - {"fleet"}:
+                        del answer["data"][part]
+                    return (f"Only {' and '.join('data.' + part for part in shown)} {'is' if len(shown) == 1 else 'are'} shown. "
+                            f"The other parts are as in {rest_as_in}.")
+                return short
+
+            only_github = only("github", rest_as_in="a-bot-that-runs-with-another-value")
+
+            (crew.paths.fleet_config_dir / "keys").mkdir()
+            (crew.paths.fleet_config_dir / "keys/github-app.pem").write_text("made-up\n")
+            for case, lines in (("github-waits-for-its-repositories", "GITHUB_APP_ID=1234567\nGITHUB_APP_PRIVATE_KEY_PATH="
+                                 f"{crew.paths.fleet_config_dir}/keys/github-app.pem\n"),
+                                ("github-linked-and-unused", "GITHUB_APP_INSTALLATION_ID=7654321\n")):
+                crew.level.write_text(crew.level.read_text() + lines)
+                samples.http("reads/connectors", case, read(its), "GET " + READS + its, only_github)
+            crew.fleet.bots["writer"].connectors.append(ConnectorEntry("github", server=False, login=APP))
+            crew.needs["writer"] = [*crew.needs["writer"], *needed_by_the_app()]
+            crew.started("writer")
+            ask(read, "github-in-use", its)
+            the_rest = only("other_keys", "cannot_tell", rest_as_in="github-in-use")
+            lead = crew.fleet.bots["lead"]
+            lead.channels, lead.telegram = ["telegram"], TelegramConfig(handle="crew_lead_bot")
+            (crew.home / ".claude/channels/telegram-crew_lead_bot").mkdir(parents=True)
+            (crew.home / ".claude/channels/telegram-crew_lead_bot/.env").write_text("TELEGRAM_BOT_TOKEN=made-up-token\n")
+            crew.needs["writer"] = Declared(crew.needs["writer"])
+            crew.needs["writer"].unread["report"] = "made-up words of a file that can't be read"
+            samples.http("reads/connectors", "a-key-of-no-connector", read(its), "GET " + READS + its, the_rest)
+            ask(read, "no-team-named", "connectors")
+            ask(read, "not-a-team-of-this-computer", "connectors?fleet=shop")
+            staged.setattr(connectors_read, "_printed", lambda *_: None)
+            ask(read, "it-cannot-tell", its)
 
     busy = computer("busy")
     team = Team(busy, moment)

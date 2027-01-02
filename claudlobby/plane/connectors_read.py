@@ -1,0 +1,101 @@
+"""One team's connectors and keys as they are now: the ``connectors`` read of the front end.
+
+What makes that list (``key_listing.read_listing``) reads the files that have the keys in them, and while it looks at the
+running bots it holds every variable of each one. The service that answers the read runs for months and is the one the
+website talks to, so it never makes the list itself. For each read it starts the installation's own
+``connector keys list`` in its form for a screen, as a process of its own that ends with its answer, and passes on what
+that printed. The form has no value and no part of one (``commands/connector_keys_read._screen``), so none reaches this
+process.
+
+A process that can't be started, that fails, that takes longer than ``SECONDS`` or that prints anything but such a list
+leaves the read with nothing to say: None, which the read answers as "can't tell". That is never an empty list, which is
+a team without connectors.
+"""
+
+from __future__ import annotations
+
+from contextlib import suppress
+import json
+import os
+import signal
+import subprocess
+
+#: How long the list may take, inside a read's 15 seconds.
+SECONDS = 10
+#: More than a list can come to. A process that prints more has printed something else.
+_MOST_BYTES = 2 * 1024 * 1024
+#: The parts of the list, each with the kind of its value.
+_PARTS = {"fleet": str, "services": list, "other_keys": list, "github": dict, "sign_ins": list, "could_add": list,
+          "cannot_tell": list}
+
+
+def asked_team(conn, root, package, fleet) -> str:
+    """The team that the read is asked about, which has to be one: named, on this computer's records, and one of this
+    installation's own, by the rule of ``keys`` (``problems_read.own_teams``). Raises ``view.UnknownFleet`` for any
+    other, before anything is started for it."""
+    from .owner_key_window import _A_TEAM
+    from .problems_read import own_teams
+    from .view import UnknownFleet, _fleet_scope
+
+    if not isinstance(fleet, str) or fleet == "all" or not _A_TEAM.fullmatch(fleet):
+        raise UnknownFleet("name one team of this computer to read its connectors")
+    _fleet_scope(conn, fleet)
+    own_teams(root, package, fleet)
+    return fleet
+
+
+def _command(root, package, fleet: str) -> list[str]:
+    """The installation's own CLI for this list, as ``team_running`` starts it for a team's start: at the path the
+    installation has for it, with the Python its launcher names. Without a recorded installation it is the CLI beside
+    this interpreter. Never one that is looked up on PATH."""
+    asks = ["--root", str(root), "--fleet", fleet, "connector", "keys", "list", "--json", "--for-screen"]
+    installation = package.installation
+    if installation is None:
+        from ..standalone.resources import selected_cli
+
+        return [str(selected_cli()), *asks]
+    from ..standalone.installation import _entry_python
+
+    python, _ = _entry_python(installation)
+    return [str(python), "-I", "-S", "-B", str(installation.cli), *asks]
+
+
+def read_connectors(root, package, fleet: str) -> dict | None:
+    """The list for ``fleet``, which ``asked_team`` has let through, as its own process printed it. None when that can't
+    be told. Nothing that the process says beside the list is kept or passed on: a refusal's words can hold a path."""
+    said = _printed(root, package, fleet)
+    return None if said is None else _the_list(said, fleet)
+
+
+def _printed(root, package, fleet: str) -> bytes | None:
+    """What the command printed, when it ended well and in time. Its errors go nowhere."""
+    try:
+        process = subprocess.Popen(_command(root, package, fleet), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL, cwd="/", start_new_session=True, close_fds=True)
+    except (OSError, RuntimeError, ValueError):  # no CLI there, or one that can't be started
+        return None
+    with process:
+        try:
+            said, _ = process.communicate(timeout=SECONDS)
+        except subprocess.TimeoutExpired:
+            # It is still there, so the group that it began is still its own: it ends with whatever it started.
+            with suppress(OSError):
+                os.killpg(process.pid, signal.SIGKILL)
+            return None
+    return said if process.returncode == 0 and len(said) <= _MOST_BYTES else None
+
+
+def _the_list(said: bytes, fleet: str) -> dict | None:
+    """The list in what the command printed, when that is the answer of a list that went well, for this team, with each
+    part of the kind it has. None for anything else."""
+    try:
+        answer = json.loads(said)
+        went_well = answer["ok"] is True and answer["command"] == "connector.keys.list"
+        found = answer["data"]
+    except (ValueError, KeyError, TypeError, RecursionError):  # no JSON, or no answer of a command
+        return None
+    if not (went_well and isinstance(found, dict) and found.keys() == _PARTS.keys()
+            and all(type(found[part]) is kind for part, kind in _PARTS.items()) and found["fleet"] == fleet
+            and all(isinstance(one, dict) for part, kind in _PARTS.items() if kind is list for one in found[part])):
+        return None
+    return found

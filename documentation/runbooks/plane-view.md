@@ -180,6 +180,12 @@ checked. `/api/jobs` is the installation's own failed jobs, by its service manag
 kinds and times only. What a row says and how to read "all is well" from them is in the
 [front-end contract](../architecture/front-end-contract.md#reads).
 
+`/api/connectors?fleet=NAME` is one team's connectors and keys as they are now: what
+`claudlobby --fleet NAME connector keys list` says, without where a value is kept. The daemon never
+reads a key file itself. For each answer it starts that command of its own installation, in a form
+for a screen, and passes on what it printed. When the command fails or takes longer than 10 seconds,
+the answer's `state` is `unavailable`, never an empty list.
+
 `/api/finished?since=TIME` is what the teams finished at or after a moment the caller names, newest
 first, 50 at a time, with each result's own words. TIME needs its zone; the host never works out
 "today". `state=failed` and `state=cancelled` give those instead. It reads what ended since then, by

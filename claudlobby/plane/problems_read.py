@@ -59,6 +59,16 @@ def _teams(root, package) -> dict[str, bool] | None:
         return None
 
 
+def own_teams(root, package, fleet: str | None = None) -> dict[str, bool] | None:
+    """The same, for a read that is asked about ``fleet``: it refuses one that is no team of this installation, where that
+    can be told. ``keys`` and ``connectors`` both ask here, so a session reads of its own computer's teams only."""
+    teams = _teams(root, package)
+    if teams is not None and fleet is not None and fleet not in teams:
+        from .view import UnknownFleet
+        raise UnknownFleet(f"no fleet '{fleet}' on this computer now; it has: " + ", ".join(sorted(teams)))
+    return teams
+
+
 def _last_answers(conn, fleet: str) -> tuple[str | None, list[tuple[Group, str]]]:
     """When the newest whole key check of ``fleet`` was recorded, and what is known of each key since, with the time of
     that answer: ``last_run`` on the connection of this read. Raises for answers that can't be read."""
@@ -73,6 +83,15 @@ def _last_answers(conn, fleet: str) -> tuple[str | None, list[tuple[Group, str]]
     return whole and _parse(whole).isoformat(), [
         (group, max(times[group.problem, group.result, group.at_fault]).isoformat())
         for group in group_results([answer for _at, answer in answers.values()])]
+
+
+def _id(key: str, level: str, at_fault: str | None, bot: str | None, fleet: str) -> str:
+    """What names a row: the key and where it is set (``KeyResult.problem``), and the team unless it is one problem for all
+    of them. ``bot`` is the one whose own that place is. The ``connectors`` read names a key by this too, so a row there
+    and a row here with one ``id`` are the same key."""
+    problem = KeyResult(bot, key, "", level, "", "").problem
+    # Another value at fault may be a team's own, so only the key itself is one problem for all of them.
+    return problem if (level in _SHARED or key == SIGN_IN) and not at_fault else f"{problem}/{fleet}"
 
 
 def _help(key: str, level: str, at_fault: str | None, bot: str | None, fleet: str) -> dict:
@@ -109,9 +128,7 @@ def _row(fleet: str, data: dict) -> dict:
         raise ValueError("a key's record is not one")
     shared = level in _SHARED or key == SIGN_IN
     return {
-        # Another value at fault may be a team's own, so only the key itself is one problem for all of them.
-        "id": problem if shared and not at_fault else f"{problem}/{fleet}",
-        "service": service, "key": key,
+        "id": _id(key, level, at_fault, bot, fleet), "service": service, "key": key,
         "place": "computer" if shared else "bot" if level in (*_ONE_BOTS, "channel") else "team", "place_bot": bot,
         "teams": [{"fleet": fleet, "bots": [f"{fleet}/{name}" for name in bots]}],
         "help": _help(key, level, at_fault, bot, fleet)}
@@ -160,10 +177,7 @@ def read_keys(conn, root, package, fleet: str | None = None) -> dict:
     that can't be read. So no row means "every key works" only with ``unread`` empty, ``more`` false, and for each team
     a recent check with nothing unsure.
     """
-    teams = _teams(root, package)
-    if teams is not None and fleet is not None and fleet not in teams:
-        from .view import UnknownFleet
-        raise UnknownFleet(f"no fleet '{fleet}' on this computer now; it has: " + ", ".join(sorted(teams)))
+    teams = own_teams(root, package, fleet)
     names = sorted(teams) if teams is not None else [
         name for name in aliases_of_kind(conn, "fleet") if not name.startswith("_") and _NAME.fullmatch(name)]
     rows, others, checks, unread = {}, {}, [], []
