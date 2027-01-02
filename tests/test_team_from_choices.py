@@ -406,7 +406,7 @@ def test_the_card_says_what_the_file_holds(made):
         "Run commands on this computer under your account.", "Look things up on the web.",
         "Change files in their own copies of the project, on branches of their own.",
         "Install what the project needs, and run its tests and build.", "Write to each other and hand work on.",
-        "Send you one first message, asking what to do first."]
+        "Send you one first message, with one first question."]
     assert (card["nobody_checks"], card["nobody_changes"], card["gaps"]) == (False, False, [])
     assert card["asks_first"] == ["adding work to your project", "deploying", "spending money", "deleting data",
                                   "sending a message to anyone outside the team"]

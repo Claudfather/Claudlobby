@@ -864,7 +864,9 @@ and every code the choices can be refused with.
   run ends as `preview_lapsed` and a new press brings a new card. (Every first start says `preview_lapsed`; a team or a bot
   added later says `plan_changed` for the same thing.) On the computer it stays open for as long as the run may
   last, 30 minutes; the website's page has to leave it open that long too.
-- **The mission is not a message.** Nothing is sent for the person. The lead greets them and asks what to do first.
+- **The mission is not a message.** Nothing is sent for the person. The lead greets them once: with a mission it
+  says what it takes the mission to be and asks one first question about it, and without one it asks what to do
+  first. The card's line for it is "Send you one first message, with one first question."
 - **Asked twice:** a `team_id` whose start still stands ends as `already_started`, before the choices are looked at. So the same
   id with other choices says it too, and nothing is written. It has the `team` and where its `start` is: `launching`,
   `running` or `unfinished`. With a new `team_id`, another first team answers `busy` while it launches, `team_exists` once it

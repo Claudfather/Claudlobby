@@ -527,7 +527,7 @@ def _card(choices: Choices, named: Names, content: bytes, package, shipped, seat
     made = {bot["does"] for bot in (bots if alone else members)} & _CHANGES
     checked = any(bot["does"] == "checks" for bot in members)
     can = [*_can(check, changes, alone, None if alone else "Write to each other and hand work on."),
-           "Send you one first message, asking what to do first."]
+           "Send you one first message, with one first question."]
     missing = ({"engineer"} if not made else set()) | ({"reviewer"} if not checked else set())
     return {"team": {"name": named.team, "shown": fleet.display_name}, "mission": fleet.mission or None,
             "lead": {"name": fleet.manager, "may": lead_does(fleet, paths, content)}, "bots": bots, "project": named.project, "can": can,
