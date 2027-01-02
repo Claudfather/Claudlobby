@@ -43,8 +43,8 @@ class ComputerWindow(AppWindow):
 
     @property
     def is_saved(self) -> bool:
-        """Whether the link that this is about is saved."""
-        return self._of is not None and self._new is None
+        """Whether this window saved a link. One that was there before, which it only shows, is nothing that it did."""
+        return self._made is not None and self._new is None
 
     def open(self, again: bool = False) -> dict:
         def step() -> dict:

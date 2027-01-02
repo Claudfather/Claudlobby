@@ -42,8 +42,9 @@ class Link:
 class Stand:
     """How the link of one account stands now. ``state`` is one of these:
 
-    - ``linked``: the App reaches these ``projects``, perhaps none;
-    - ``waits``: for the person to do something at GitHub, which is to choose projects, or to end a suspension;
+    - ``linked``: the App reaches these ``projects``, or all that the account has and will have;
+    - ``waits``: for the person to do something at GitHub, which is to choose projects (it reaches none), or to end a
+      suspension;
     - ``not_told``: GitHub refused or didn't answer, or what is saved can't be read. ``why`` and ``hint`` have the words.
     """
 
@@ -144,8 +145,10 @@ def stand(session, app, link: Link) -> Stand:
     if there is None or there.suspended:
         return Stand(link.account_id, there.account if there else link.account, "waits", suspended=there is not None,
                      page=app.install_page)
-    return Stand(link.account_id, there.account, "linked", page=app.install_page, all_projects=there.all,
-                 lacks=tuple(there.lacking(NEEDS)), projects=projects(session, app, there, link.key))
+    found = projects(session, app, there, link.key)
+    # Without a project it waits for the person to choose some, and a screen that reads `--json` has to see that too.
+    return Stand(link.account_id, there.account, "linked" if there.all or found else "waits", page=app.install_page,
+                 all_projects=there.all, lacks=tuple(there.lacking(NEEDS)), projects=found)
 
 
 def told(stands: list[Stand], word: str = "") -> dict:

@@ -111,6 +111,8 @@ async def answer(receive, *, link: str | None, process: Callable[[], KeyProcess 
         return {"state": "away", "back": await away(asked["account"])}
     if type(step) is not str or step not in STEPS[link] or not _fits(asked, STEPS[link][step]):
         raise InvalidRequest
+    if link and step == "made" and not _AN_ACCOUNT.fullmatch(asked["account"]):  # the page's own word, as with "away"
+        raise InvalidRequest
     if not await ask(step, asked):
         return {"state": "busy"}
     return await _told(process(), until)

@@ -108,7 +108,8 @@ def test_github_is_linked_and_nobody_types_or_sees_a_key(root, github, page, fak
     assert one.look()["state"] == "waits" and not one.window.is_done
     github.installations, chosen = [github.on("acme")], github.repositories
     github.repositories = []
-    assert (none := one.look())["state"] == "waits" and none["accounts"][0]["state"] == "linked"
+    # A link that reaches no project waits, in the data that a screen reads as in the words.
+    assert (none := one.look())["state"] == "waits" and none["accounts"][0]["state"] == "waits"
     github.repositories = chosen
     done = one.look()
     assert done["state"] == "linked" and one.window.is_done and file.read_bytes() == before
@@ -194,7 +195,8 @@ def test_the_first_link_that_waits_for_the_person_comes_before_a_new_one(root, g
         "suspended": ("waits", "acme paused this at GitHub", "Lift that in the settings there"),
         "gone": ("gone", "GitHub doesn’t know this link any more", "It was for acme. The App or its key was deleted there."),
         "no answer": ("waits", "Waiting for GitHub", "GitHub didn’t say how it stands: GitHub: HTTP 503.")}[case]
-    assert (state["state"], state["is_saved"], view["title"]) == (comes_to, True, title)
+    # The link was there before: this window shows it and saved nothing.
+    assert (state["state"], state["is_saved"], view["title"]) == (comes_to, False, title)
     _says(view, says)
     if case == "gone":
         _says(there([state], {"page": "pagehide"}, **OF_THE_PC)["views"][-1], "Nothing was changed.")
@@ -354,6 +356,10 @@ def test_what_else_stands_in_the_way(root, github, page, keys, monkeypatch):  # 
     one = page()
     state = one.go("../acme")
     assert (state["state"], state["linked"]) == ("ready", []) and "no name of an account" in state["why"]
+    # The step that takes the new App checks the account too: it decides whose App this may be, and a terminal prints it.
+    state = page().made(CODE, "acme\x1b[2J")
+    assert (state["state"], state["account"], state["is_saved"]) == ("not_made", "", False)
+    assert "no name of an account" in state["why"] and not _file(root).exists()
     _link(root, keys)
     one = page()
     assert (waits := one.open())["state"] == "waits"

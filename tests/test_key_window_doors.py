@@ -550,7 +550,11 @@ def test_the_way_back_ends_with_the_owner_or_the_link_that_it_was_for(service, c
     {"step": "go", "account": "acme", "workflows": True, "kind": ["person"]}, {"step": "made", "code": "x"},
     {"step": "made", "code": None, "account": "acme"}, {"step": "keep", "number": 1}, {"step": "enter", "values": {}, "shown": []},
     {"step": "away"}, {"step": "away", "account": 1}, {"step": "away", "account": ""}, {"step": "away", "account": 'x" y'},
-    {"step": "away", "account": "a" * 101}, {"step": "away", "account": "acme\n"}], ids=str)
+    {"step": "away", "account": "a" * 101}, {"step": "away", "account": "acme\n"},
+    # The step that takes the new App is given the account by the page itself: another form is no step either.
+    {"step": "made", "code": "x", "account": ""}, {"step": "made", "code": "x", "account": 'x" y'},
+    {"step": "made", "code": "x", "account": "a" * 101}, {"step": "made", "code": "x", "account": "acme\n"},
+    {"step": "made", "code": "x", "account": "acme\x1b[2J"}], ids=str)
 def test_what_is_no_step_of_the_window_for_github_is_refused(service, asked):
     token, process = service.link()
     assert service.ask(token, content=json.dumps(asked).encode()).status_code == 400

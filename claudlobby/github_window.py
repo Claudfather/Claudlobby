@@ -24,7 +24,8 @@ from typing import Any, Callable
 from . import github_computer
 from .command_result import CommandFailure
 from .connector_changes import KeyChanges, read_file
-from .github_app import MOST_OF_A_NAME, NEEDS, App, Installation, New, NotTold, Reach, look_up, reach, take, to_make, whose
+from .github_app import (_ACCOUNT, MOST_OF_A_NAME, NEEDS, App, Installation, New, NotTold, Reach, look_up, reach, take, to_make,
+                         whose)
 from .github_link import begin_link, not_reached, of_others, owners, saved, users
 from .key_checks import _SEARCH_PATH
 from .key_listing import in_words
@@ -62,6 +63,8 @@ class AppWindow(Window):
         """Take the App that the person just confirmed at GitHub, which sent them back with ``code``. It was to be one of
         ``account``. Whatever keeps its key from coming, there may be such an App at GitHub now, of no use here."""
         def step() -> dict:
+            if not _ACCOUNT.fullmatch(account):  # it decides whose App this may be, and a terminal prints it
+                return self._not_made({"why": "that is no name of an account at GitHub", "hint": None})
             self._chosen = account
             try:
                 session = self._ask_with()
