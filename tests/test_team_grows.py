@@ -70,7 +70,7 @@ def test_a_chief_of_staff_gets_its_first_other_bot_and_a_project(chief):
             "Give the others their work, and follow how it goes.", "Put a change into the project, after your OK for each one.",
             "Read the files in its own copy of the project.", "Write to you on Telegram, once you connect it.", *STEP,
             "Write to other bots, also those of other teams.", "Write files outside projects.", "Plan when it wakes up."]}],
-        "can": ["Run commands on this computer under your account.", "Look things up on the web.",
+        "can": ["Run commands on this computer as example.", "Look things up on the web.",
                 "Change files in its own copy of the project, on branches of its own.",
                 "Install what the project needs, and run its tests and build.", "Write to the others and hand work on."],
         "nobody_checks": True, "nobody_changes": False}
@@ -98,7 +98,7 @@ def test_the_website_team_gets_the_rules_for_several_jobs(site):
     assert _about(card) == {
         "lead": "lee", "leads": SHARES, "project": None,
         "others": [{"bot": "lee", "can": STEP, "no_longer": ["Change files in the project."]}],
-        "can": ["Run commands on this computer under your account.", "Look things up on the web.",
+        "can": ["Run commands on this computer as example.", "Look things up on the web.",
                 "Write to the others and hand work on."], "nobody_checks": False, "nobody_changes": False}
     done, now = site.work(), _kept(site)
     assert (done["phase"], done["health_errors"]) == ("done", {}) and site.told()["bot_change"]["state"] == "done"

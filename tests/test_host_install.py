@@ -1428,6 +1428,19 @@ def _outcome(record, **job):
     return json.dumps({"update": record, "job": job or {"dispatch": "started"}})
 
 
+def _bot(fleet, bot, wait=None, intent=None, **progress):
+    """One bot's row of an update record, under its unit's name: what the updater froze of it before a start (its
+    unit waits `wait` seconds before it starts, a lead the fewest) and what the restore has marked since
+    (`progress`)."""
+    key = f"{fleet}.{bot}.service"
+    unit = "[Service]\n" + ("" if wait is None else f"ExecStartPre=/bin/sleep {wait}\n") + "ExecStart=/bin/true\n"
+    return key, {"intent": {"target": key, "kind": "added", "manager": "Linux", "disposition": "running",
+                            "bot_binding": [f"/teams/{fleet}/{bot}", f"{fleet}-{bot}", f"/teams/{fleet}/{bot}/tmp"],
+                            "declaration": {"fleet": fleet, "bot": bot},
+                            "candidate": {"content": {"base64": base64.b64encode(unit.encode()).decode()}},
+                            **(intent or {})}, **progress}
+
+
 STATUS_KEYS = {"schema_version", "operation", "state", "recorded_revision", "installed_revision",
                "receipt_is_ancestor", "binding_sha256", "setup", "interpreter", "update"}
 REQUEST_ID = "00000000-0000-4000-8000-000000000001"

@@ -210,7 +210,7 @@ def test_a_bot_that_works_alone_gets_a_lead_on_one_card(ivo):
     assert _about(card) == {
         "lead": "dee", "leads": SHARES, "project": None,
         "others": [{"bot": "ivo", "can": [WRITES_TO_OTHERS, PLANS], "no_longer": [WORK, MERGES, TELEGRAM]}],
-        "can": ["Run commands on this computer under your account.", "Look things up on the web.",
+        "can": ["Run commands on this computer as example.", "Look things up on the web.",
                 "Write to the others and hand work on.", RAISES], "nobody_checks": True, "nobody_changes": False}
     assert "adding work to your project" in card["asks_first"]
     assert card["names"] == {"teams": {TEAM: "Tea shop"}, "bots": {f"{TEAM}/ivo": "Ivo"}}
@@ -268,7 +268,7 @@ def test_one_that_gives_advice_gets_a_lead_and_its_first_project(sol):
         "lead": "dee", "leads": [SHARES[0], *SHARES[2:]],  # nobody changes files, so nobody asks before a change
         "project": {"name": TEAM, "origin": {"local": f"~/claudfather-projects/{TEAM}.git"}},
         "others": [{"bot": "sol", "can": [READS, WRITES_TO_OTHERS, PLANS], "no_longer": [WORK, TELEGRAM]}],
-        "can": ["Run commands on this computer under your account.", "Look things up on the web.",
+        "can": ["Run commands on this computer as example.", "Look things up on the web.",
                 "Write to the others and hand work on.", RAISES], "nobody_checks": True, "nobody_changes": True}
     done = sol.work()
     assert (done["phase"], done["health_errors"], _runs_it(sol)) == ("done", {}, "dee")
