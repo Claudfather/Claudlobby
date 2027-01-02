@@ -2231,6 +2231,19 @@ wait_bridge_ready_state() {
 # entirely, nothing matches and the gate fails CLOSED (a timeout, never a
 # false-ready). Poll-count, not clock, so a slow bridge spawns no date fork.
 #
+# It looks twice a second, so its caller learns of a ready bot within half a
+# second of the line. The ceiling is counted in those half seconds: <ceiling_s>
+# of waiting is exactly twice as many waits, whatever the number. The step was
+# 3 s before, so a ready bot was seen up to 3 s late and a ceiling of 7 waited 9.
+# Only the read of the log runs at every look. The two looks that start other
+# programs (is the token there, does a first-use screen stand) keep their old
+# pace of one in six looks, every 3 s, the first look included, and run at
+# the last look too: a bot that never gets ready must not cost a small
+# computer six times those processes, and a wait that ends at its limit has
+# always asked why.
+# The waits are counted and no clock is read, so the wait lasts its ceiling
+# plus the time the looks themselves take.
+#
 # Limitation (#696 finding 2, narrow): the marker is written just before the
 # restart, so a bot that is ITSELF still mid-boot when rolled (has not reached
 # its own BRIDGE_READY) can have its old process append a real BRIDGE_READY after
@@ -2239,7 +2252,7 @@ wait_bridge_ready_state() {
 wait_bridge_ready() {
     local bot_dir="${1:?Usage: wait_bridge_ready <bot_dir> <ceiling_s> <fence_token>}"
     local ceiling="${2:-180}" token="${3:?wait_bridge_ready needs a fence token}"
-    local outcome="${4:-channel}" log="$bot_dir/logs/startup.log" waited=0 step=3 after
+    local outcome="${4:-channel}" log="$bot_dir/logs/startup.log" waits=0 after asks
     WAIT_BRIDGE_READY_OUTCOME=
     case "$outcome" in channel|no_handle|expected_no_token) ;; *) return 2 ;; esac
     while :; do
@@ -2264,18 +2277,28 @@ wait_bridge_ready() {
                         WAIT_BRIDGE_READY_OUTCOME=session; return 0 ;;
                 esac ;;
         esac
+        # The looks that start other programs: at every sixth look, and at the
+        # last one, so a wait never ends at its limit without having asked why.
+        asks=0
+        if [ "$((waits % 6))" -eq 0 ] || [ "$((waits / 2))" -ge "$ceiling" ]; then asks=1; fi
         case "$after" in
             *BRIDGE_REFUSED*) WAIT_BRIDGE_READY_OUTCOME=refused; return 1 ;;
             *BRIDGE_UNVERIFIED*) WAIT_BRIDGE_READY_OUTCOME=unknown; return 1 ;;
             *'BRIDGE_MISSING no_token'*)
-                if [ "$(bot_token_state "$bot_dir")" = none ]; then WAIT_BRIDGE_READY_OUTCOME=no_token; return 1; fi ;;
+                if [ "$asks" = 1 ] && [ "$(bot_token_state "$bot_dir")" = none ]; then
+                    WAIT_BRIDGE_READY_OUTCOME=no_token; return 1
+                fi ;;
             *FIRST_USE*)
-                WAIT_BRIDGE_READY_OUTCOME="$(bot_first_use "$bot_dir" || true)"
-                [ -z "$WAIT_BRIDGE_READY_OUTCOME" ] || return 1 ;;
+                if [ "$asks" = 1 ]; then
+                    WAIT_BRIDGE_READY_OUTCOME="$(bot_first_use "$bot_dir" || true)"
+                    [ -z "$WAIT_BRIDGE_READY_OUTCOME" ] || return 1
+                fi ;;
         esac
-        [ "$waited" -ge "$ceiling" ] && return 1
-        sleep "$step"
-        waited=$((waited + step))
+        # Two waits are one second. Nothing is computed with the ceiling, so it
+        # is compared as its caller wrote it.
+        [ "$((waits / 2))" -ge "$ceiling" ] && return 1
+        sleep 0.5
+        waits=$((waits + 1))
     done
 }
 
