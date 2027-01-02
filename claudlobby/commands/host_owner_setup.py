@@ -983,9 +983,9 @@ _STARTER_REFUSED = ("CLAUDLOBBY_RELEASE_ID", "CLAUDLOBBY_ARTIFACT_ID")
 
 #: The computer's own finish (the unattended ``--_finish-setup``) ends by itself this many seconds after
 #: it starts. What it waits for is bounded, and the longest is the goal's send (``deliver_bound_message``):
-#: the box read (5 s), the recipient's compaction (60 s), the native send (30 s, then up to 3 s to stop
-#: it), the receipt wait (10 s) and at most two Enter repairs (15 s press, 12 s recheck each): about
-#: 160 s, plus 5 s for each busy Plane connection on the way. Its one operator gate, in
+#: the box read (5 s), the recipient's compaction (60 s), a box that holds text (5 s), the native send
+#: (30 s, then up to 3 s to stop it), the receipt wait (10 s) and at most two Enter repairs (15 s press,
+#: 12 s recheck each): about 165 s, plus 5 s for each busy Plane connection on the way. Its one operator gate, in
 #: ``_unattended_finish``, comes first and takes up to ``supervision_inventory.SETTLE_S`` (120 s: the
 #: Launch's services and timers may still be loading when the waiter sees the update DONE) plus one read;
 #: nothing later in the finish reads the gate again. Together about 290 s, added up from these limits and

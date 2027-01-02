@@ -92,7 +92,7 @@ def test_one_call_preserves_stdin_and_rejects_ambient_shell_and_trace_controls(d
     command, kwargs = calls[0]
     worker = Path(transport.__file__).with_name("standalone") / "pane_send.py"
     assert command == [sys.executable, "-I", "-S", "-X", "utf8", str(worker),
-                       destination.socket, destination.session]
+                       "claude", destination.socket, destination.session]
     assert body not in " ".join(command) and kwargs["input"] == body.encode()
     env = kwargs["env"]
     assert set(env) == {"PATH", "LC_ALL", "CLAUDLOBBY_ROOT", "FLEET_NAME", "TMUX_TMPDIR",
@@ -339,7 +339,8 @@ def test_real_native_types_nothing_into_a_menu(screen, reason):
     (b"pane_send: recipient-unreadable; no payload or Enter was sent\n", 4, 4, "failed"),
     (b"pane_send: recipient-unreadable; no payload or Enter was sent\n", 4, 1, "unknown"),
 ])
-def test_held_refusal_requires_coherent_native_proof(destination, marker, reported, actual, expected):
+def test_held_refusal_requires_coherent_native_proof(destination, monkeypatch, marker, reported, actual, expected):
+    monkeypatch.setattr(transport, "_BOX_HELD_WAIT_S", 0)
     calls = []
     def runner(command, **kwargs):
         calls.append(command)
@@ -349,6 +350,56 @@ def test_held_refusal_requires_coherent_native_proof(destination, marker, report
     assert result.status == expected and len(calls) == 1
     if expected == "failed":
         assert result.wire_sha256 is result.wire_bytes is None
+
+
+class _Box:
+    """The helper's answers to one send after the other, on a clock that only a wait moves."""
+
+    def __init__(self, monkeypatch, *refusals):
+        self.refusals, self.tries, self.time = list(refusals), [], 100.0
+        monkeypatch.setattr(transport, "_clock", lambda: self.time)
+        monkeypatch.setattr(transport, "_sleep", self.sleep)
+
+    def sleep(self, seconds):
+        self.time += seconds
+
+    def __call__(self, command, **kwargs):
+        self.tries.append(self.time - 100)
+        refusal = self.refusals.pop(0) if len(self.refusals) > 1 else self.refusals[0]
+        code = 4 if refusal else 0
+        return subprocess.CompletedProcess(
+            command, code, f"transport-v1\tinvoked\ntransport-v1\tresult\t{code}\t{HASH}\t42\n".encode(),
+            f"pane_send: {refusal}; no payload or Enter was sent\n".encode() if refusal else b"")
+
+    def send(self, destination, **options):
+        return transport.send(source_package(), destination, message_id=MSG, body="new", runner=self,
+                              lease=lambda *a: None, **options)
+
+
+def test_text_that_leaves_the_box_within_seconds_does_not_refuse_the_send(destination, monkeypatch):
+    """Another sender's text stands in the box for a moment after its Enter."""
+    box = _Box(monkeypatch, "recipient-input-held", "recipient-input-held", None)
+    assert box.send(destination).status == "submitted"
+    assert len(box.tries) == 3 and box.tries[-1] <= 3
+
+
+def test_a_box_that_stays_full_refuses_the_send_after_five_seconds(destination, monkeypatch):
+    box = _Box(monkeypatch, "recipient-input-held")
+    assert box.send(destination) == transport.TransportOutcome(
+        "failed", reason="recipient input already held text; nothing was sent")
+    assert box.tries[-1] == 5 and len(box.tries) <= 6
+
+
+@pytest.mark.parametrize("refusal", ["recipient-menu-open", "recipient-first-use", "recipient-stopping",
+                                     "recipient-copy-mode", "recipient-unreadable"])
+def test_only_text_in_the_box_is_looked_at_again(destination, monkeypatch, refusal):
+    box = _Box(monkeypatch, refusal, None)
+    assert box.send(destination).status == "failed" and box.tries == [0]
+
+
+def test_what_the_second_look_finds_is_the_answer(destination, monkeypatch):
+    box = _Box(monkeypatch, "recipient-input-held", "recipient-stopping", None)
+    assert "a stop is on record" in box.send(destination).reason and len(box.tries) == 2
 
 
 def test_only_an_idle_only_send_asks_the_native_helper_to_refuse_a_running_turn(destination):
@@ -592,7 +643,7 @@ def _start(destination, package, log, after, **env):
            "PLANE_EMIT_DISABLED": "1", "SESSION_RESUME_COMMAND": "/resume-it", "STARTUP_PROMPT": "Begin.",
            "CLAUDE_BIN": str(Path(__file__).resolve().parent / "fixtures/input-box-stub.py"),
            "CLAUDE_FLAGS": f"--log {shlex.quote(str(log))}",
-           "_sb_plugin_startup_policy": "manage", "_start_cause": "test", **env}
+           "_provider": "claude", "_sb_plugin_startup_policy": "manage", "_start_cause": "test", **env}
     telegram = 'wait_bridge_ready_state() { until [ -e "$BOT_DIR/up" ]; do sleep 0.05; done; printf up; }\n'
     with (root / "out").open("wb") as out:
         return subprocess.Popen(["/bin/bash", "-c", '. "$0"; set -euo pipefail\n' + telegram + script,
@@ -614,7 +665,7 @@ def test_a_message_sent_while_a_start_waits_for_telegram_goes_in_after_the_start
     session, waits, then types what only a fresh session gets."""
     with _private_recipient("-start-") as (_, wait_for, log, destination, package):
         root, bot = destination.root, _start_folder(destination)
-        start = _start(destination, package, log, "\nCLAUDE_FLAGS=", _native_mode=mode, _native_session_id="")
+        start = _start(destination, package, log, "# Keep the shared start marker", _native_mode=mode, _native_session_id="")
         waits = threading.Event()
         monkeypatch.setattr(transport, "_sleep", lambda seconds: (waits.set(), time.sleep(0.02)))
 
@@ -705,11 +756,12 @@ def test_the_start_after_one_that_was_cut_off_gives_the_first_input_once(went_in
                 if says in line] and not list((root / "state/pane-send").glob("*.starting"))
 
 
+@pytest.mark.parametrize("cli", ["claude", "codex"])
 @pytest.mark.parametrize(("alive", "minutes", "sends", "ends"),
                          [(True, 0, 0, 60.0), (True, 61, 1, 10.0), (False, 0, 1, 10.0)],
                          ids=["still-starting", "a-mark-of-over-an-hour", "a-start-that-died"])
 def test_a_start_holds_a_message_back_until_60_s_after_the_send_began(
-        destination, monkeypatch, alive, minutes, sends, ends):
+        destination, monkeypatch, alive, minutes, sends, ends, cli):
     """A compaction that took 10 of those seconds counts in. A mark of over an hour is from a start that was cut
     off, whoever has its process ID now."""
     died = subprocess.Popen(["true"])
@@ -727,8 +779,11 @@ def test_a_start_holds_a_message_back_until_60_s_after_the_send_began(
         calls.append(command)
         return subprocess.CompletedProcess(command, 1, b"", b"")
 
-    outcome = transport.send(source_package(), destination, message_id=None, body="a task",
+    outcome = transport.send(source_package(), replace(destination, agent_cli=cli),
+                             message_id=MSG if cli == "codex" else None, body="a task",
                              runner=runner, lease=lambda *_: next(leases, None))
+    if calls:
+        assert calls[0][-3:] == [cli, destination.socket, destination.session]
     assert (len(calls), now) == (sends, [ends])
     if not sends:
         assert outcome == transport.TransportOutcome("failed", reason=transport.SESSION_ABSENT)

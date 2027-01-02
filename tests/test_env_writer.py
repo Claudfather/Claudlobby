@@ -454,7 +454,9 @@ def test_a_reserved_name_is_refused_and_can_be_removed(tmp_path):
 
 def test_every_name_bot_conf_sets_is_reserved():
     """Read from the code that writes bot.conf, so a name added there and not here fails."""
-    code = "\n".join(line for owner in (composer.compose_bot_conf, boot.bot_conf_lines)
+    writers = (composer.compose_bot_conf, boot.bot_conf_lines, composer._bot_identity_lines,
+               composer._fleet_identity_lines, composer._operating_policy_lines)
+    code = "\n".join(line for owner in writers
                      for line in inspect.getsource(owner).splitlines() if not line.lstrip().startswith("#"))
     names = set(re.findall(r"""["'](?:export )?([A-Z][A-Z0-9_]*)=""", code)) | set(HEADLESS_TRIM_VARS)
     names |= set(re.findall(r'"([A-Z][A-Z0-9_]+)"', inspect.getsource(context.native_environment)))

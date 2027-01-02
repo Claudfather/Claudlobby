@@ -245,7 +245,7 @@ def _compacting(monkeypatch):
     monkeypatch.setattr(message_transport, "compaction_lease", lambda *_: lease[0])
 
     def run(command, *, input, **_):
-        if len(command) == 8 and command[5].endswith("/pane_send.py"):
+        if len(command) == 9 and command[5].endswith("/pane_send.py") and command[6] == "claude":
             typed.append(input)
             answer = b"transport-v1\tinvoked\ntransport-v1\tresult\t0\tsha256:" + b"a" * 64 + b"\t99\n"
         else:  # a look at the pane: a turn runs in it, the compaction or the next one, and its box is empty
@@ -498,6 +498,49 @@ def test_a_message_that_waits_is_kept_shown_and_sent_by_the_minute_job(active, m
                         "--when-idle", "5", expected=0)["data"]
     assert reply["delivery"] == "held" and len(calls) == 1
     assert minute("manager") == f"waiting-messages: {reply['message_id']} to manager: unclear\n" and len(calls) == 2
+
+
+def test_a_message_that_the_input_box_refuses_waits_and_the_minute_job_sends_it(active, monkeypatch, capsys):  # noqa: F811
+    """The whole way over the command line (#2842). The exit is 0, and the answer says that the message waits."""
+    root, host = active
+    _generated(monkeypatch, root, host.installation)
+    box, typed, real = ["held"], [], message_operations.send_message
+    reason = "recipient input already held text; nothing was sent"
+
+    def transport(package, destination, *, body, **options):
+        if box[0] == "held":
+            return TransportOutcome("failed", reason=reason)
+        typed.append(body)
+        return TransportOutcome("submitted", "sha256:" + "a" * 64, 99, 0)
+
+    monkeypatch.setattr(message_operations, "send_message", lambda *args, **options: real(
+        *args, transport=transport, notify=lambda *a, **k: None, clear=lambda *a, **k: None, **options))
+    monkeypatch.setattr(message_transport, "place_for_a_message", lambda *a, **k: box[0])
+    monkeypatch.setattr(message_transport, "read_box", lambda *a, **k: box[0])
+    monkeypatch.setattr(message_transport, "send", lambda *a, **k: TransportOutcome("submitted", "sha256:" + "a" * 64, 99, 0))
+    (root / "runtime/bots/worker/data/.observed").touch()
+
+    def minute():
+        assert main(["--root", str(root), "_waiting-messages-tick", "example"]) == 0
+        return capsys.readouterr().out
+
+    request_id = str(uuid4())
+    waits = _call(capsys, root, "--to", "worker", "--text", "Private refused message", "--request-id", request_id,
+                  expected=0)["data"]
+    assert (waits["delivery"], waits["held_for"], waits["transport"]) == ("held", "box", "failed")
+    assert waits["transport_reason"] == reason
+    assert "this message waits until worker's input box takes it" in waits["delivery_note"]
+    sent = waits["message_id"]
+    until = f"waits until its recipient's input box takes it, at the latest until {waits['held_until']}"
+    assert main(["--root", str(root), "--json", "message", "receipt", sent, "--destination", "example/worker"]) == 9
+    assert until in json.loads(capsys.readouterr().out)["error"]["message"]
+    assert main(["--root", str(root), "request", "show", request_id]) == 0
+    assert f"{until}, with 0 before it" in capsys.readouterr().out
+    assert minute() == "waiting-messages: none went in\n" and typed == []
+    box[0] = "empty"
+    assert minute() == f"waiting-messages: {sent} to worker: unclear\n", "no bot runs here, so no receipt comes"
+    assert len(typed) == 1 and "Private refused message" in typed[0]
+    assert minute() == "waiting-messages: none went in\n" and len(typed) == 1
 
 
 def test_when_idle_refuses_what_it_cannot_do_before_anything_is_recorded(active, monkeypatch, capsys):  # noqa: F811

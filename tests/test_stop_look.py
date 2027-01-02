@@ -55,7 +55,7 @@ def look(tmp_path, monkeypatch):
     (tmp_path / "args").write_text("")
     (tmp_path / "comm").write_text("")
 
-    def run(screen=None, marks={".turn-ended": 600}, says="", **env):
+    def run(screen=None, marks={".turn-ended": 600}, says="", agent_cli="claude", **env):
         for name, age in marks.items():
             (bot / "data" / name).touch()
             os.utime(bot / "data" / name, (time.time() - age,) * 2)
@@ -69,7 +69,8 @@ def look(tmp_path, monkeypatch):
             for key, value in env.items():
                 patch.setenv(key, value)
             spec = SimpleNamespace(bot_dir=bot, label=LABEL, environment={"TMUX_TMPDIR": str(tmp_path)})
-            reason, name = _stop_look(tmp_path, "example", spec, Adapter())
+            fleet = SimpleNamespace(name="example", bots={bot.name: SimpleNamespace(agent_cli=agent_cli)})
+            reason, name = _stop_look(tmp_path, fleet, spec, Adapter())
             return reason + "\t" + (name or "") if reason == "background_command" else reason or "none"
     run.dir = tmp_path
     return run
@@ -92,6 +93,28 @@ def test_a_bot_doing_nothing_never_keeps_a_stop_waiting(look, name):
     ("unknown-blank", "unreadable_screen")])
 def test_each_sign_on_the_screen_alone_keeps_it_waiting(look, name, waits):
     assert look((SCREENS / f"{name}.txt").read_text()) == waits
+
+
+@pytest.mark.parametrize("body, status, waits", [
+    ("\x1b[2mAsk Codex to do anything\x1b[0m", "Worked for 10s", "none"),
+    ("Ask Codex to do anything", "", "unsent_message"),
+    ("typed draft\n  second line", "", "unsent_message"),
+    ("\x1b[2mAsk Codex to do anything\x1b[0m", "• Working (2s • esc to interrupt)", "step"),
+    ("\x1b[2mAsk Codex to do anything\x1b[0m", "Resuming session…", "unreadable_screen"),
+])
+def test_codex_stop_distinguishes_a_dim_hint_from_an_unsent_draft(look, body, status, waits):
+    # The same words are a draft unless the installed CLI has styled them as its hint.
+    screen = (f"{status}\n{RULE}\n\x1b[1m›\x1b[0m {body}\n{RULE}\n"
+              "  session · model low\n  ↩ for agents · ? for shortcuts\n")
+    assert look(screen, agent_cli="codex", KEEPALIVE_BUSY_PATTERNS="session") == waits
+
+
+def test_codex_stop_preserves_activity_and_rejects_incomplete_screens(look):
+    screen = _screen("session · model low\n  ? for shortcuts", box="› \x1b[2mAsk Codex to do anything\x1b[0m")
+    assert look(screen.replace("model low", "1 background command"), agent_cli="codex") == "background_command\t"
+    assert look(_screen(""), agent_cli="codex") == "unreadable_screen"
+    assert look(screen, agent_cli="unknown") == "unreadable_screen"
+    assert look(screen, marks={".turn-open": 0}, agent_cli="codex") == "step"
 
 
 def test_a_queued_message_keeps_it_waiting(look):

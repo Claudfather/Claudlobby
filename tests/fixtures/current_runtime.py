@@ -60,7 +60,11 @@ def current_runtime(tmp_path, monkeypatch, request):
     monkeypatch.setattr(admission.RuntimeIdentity, "current", classmethod(lambda cls:
         cls(installation.cli, installation.native, "", installation, revision)))
     bots = {"worker": "testing", "manager": "orchestration", **getattr(request, "param", {})}
-    roster = "".join(f"    {bot}: {{expertise: [{expertise}]}}\n" for bot, expertise in bots.items())
+    # Existing cases name an expertise. A mixed-runtime case can provide
+    # the bot declaration directly without editing a published manifest.
+    roster = "".join(f"    {bot}: {json.dumps(value)}\n" if isinstance(value, dict)
+                     else f"    {bot}: {{expertise: [{value}]}}\n"
+                     for bot, value in bots.items())
     manifest = root / "fleet.yaml"
     manifest.write_text("fleet:\n  name: example\n  manager: manager\n  service_prefix: com.example\n"
                         "  bots:\n" + roster)
@@ -95,9 +99,15 @@ def current_runtime(tmp_path, monkeypatch, request):
         for name, (content, mode) in files.items():
             builder.file(working / name, content, mode=mode)
         import shlex
-        builder.file(working / "bot.conf", "".join(f"export {k}={shlex.quote(v)}\n" for k,v in unit_env.items()).encode())
-        builder.directory(working / ".claude")
-        builder.file(working / ".claude/settings.local.json", b'{"permissions":{"deny":["Write"]}}\n')
+        codex = isinstance(bots[bot], dict) and bots[bot].get("agent_cli") == "codex"
+        bot_env = {**unit_env, "CLAUDLOBBY_AGENT_CLI": "codex"} if codex else unit_env
+        config = "".join(f"export {k}={shlex.quote(v)}\n" for k, v in bot_env.items())
+        builder.file(working / "bot.conf", config.encode())
+        if codex:
+            builder.file(working / "AGENTS.md", b"Check the assignment.\n")
+        else:
+            builder.directory(working / ".claude")
+            builder.file(working / ".claude/settings.local.json", b'{"permissions":{"deny":["Write"]}}\n')
         for name in ("data", "memory", "logs", "projects"):
             builder.directory(working / name)
     rendered = builder.freeze(revision)

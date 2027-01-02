@@ -86,8 +86,6 @@ _ABS_TOKEN_RE = re.compile("/" + _ABS_TOKEN_CHAR + "+")
 # design and are surfaced separately by freshbox's externals report.
 _WIRING_STATIC = (
     "bot.conf",
-    ".mcp.json",
-    ".claude/settings.local.json",
     ".gitconfig",
 )
 
@@ -268,8 +266,13 @@ def improper_fleet_paths(
 
 
 def _wiring_files(bot: BotConfig, fleet: FleetConfig) -> list[str]:
+    from .agent_cli import for_bot
+
+    layout = for_bot(bot)
     return [
         *_WIRING_STATIC,
+        *([".mcp.json"] if layout.claude_compat else []),
+        *layout.project_policy,
         f"{fleet.service_prefix}.{bot.bot_id}.service",
         f"{fleet.service_prefix}.{bot.bot_id}.plist",
     ]
@@ -315,7 +318,10 @@ def audit_bot_paths(
     findings: list[PathFinding] = []
     for rel in _emitted_scan_files(bot, fleet, paths):
         try:
-            text = (bot_dir / rel).read_text()
+            target = bot_dir / rel
+            if bot.agent_cli != "claude" and (target.resolve() != target or not target.is_file()):
+                continue  # The native inventory reports a redirected or missing file.
+            text = target.read_text()
         except (OSError, UnicodeDecodeError):
             continue  # file absent (e.g. no .mcp.json) or binary — nothing to scan
         if rel == ".claude/settings.local.json":

@@ -415,6 +415,11 @@ def send_committed_native_attempt(route: MessageRoute, package: PackageResources
     parties = {route.caller.alias: route.caller.uid, route.peer.alias: route.peer.uid}
     if intent.operation.startswith("assignment."):
         transport = partial(transport, repeatable=True)
+        # The manager may still be finishing the turn that assigned this work.
+        # Wait only on the first linked report attempt, never on a self-report.
+        if (intent.operation != "assignment.deliver" and route.peer_destination.agent_cli == "codex"
+                and route.caller.uid != route.peer.uid and not receipt.message_attempts and not retry_uncertain):
+            transport = partial(transport, wait_for_turn=True)
     if idle_only and not _refused_while_compacting(receipt):
         transport = _idle_only(transport)
     if intent.operation == "task.feedback":
@@ -470,7 +475,7 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
                  parent_message_id: str | None = None,
                  require_durable_request: bool = False, replay_only: bool = False,
                  trusted_tiers: Mapping[str, str], repeatable: bool = False, idle_only: bool = False,
-                 keep: Callable[[str], None] | None = None, waiting: bool = False,
+                 keep: Callable[[str], None] | None = None, waiting: str | None = None,
                  ended: str | None = None, transport: Callable = native_send,
                  notify: Callable = notify_recording_degraded,
                  clear: Callable = clear_recording_degraded,
@@ -500,8 +505,9 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
     message's ID just before the message goes on record, so that a process killed in between leaves
     no message on record that nothing delivers, and nothing is tried. Until its copy
     (waiting_messages) is gone, every run of the request answers ``held`` and sends nothing, but for
-    the framework's own delivery from that copy (``waiting``). That one types only into an idle pane,
-    and never again once an attempt may have reached it. With ``ended`` it does not look at the pane
+    the framework's own delivery from that copy (``waiting``: what the copy waited for). For ``idle`` that one
+    types only into an idle pane, for ``box`` also while a turn runs, as a first send does. Either types
+    never again once an attempt may have reached it. With ``ended`` it does not look at the pane
     and types nothing: the message has ended, and this is the reason that its failed attempt records.
     """
     if not isinstance(route, MessageRoute) or not isinstance(body, MessageBody):
@@ -709,7 +715,7 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
         if ended is not None:
             def native(*_args, **_options):
                 return TransportOutcome("failed", reason=ended)
-        elif waiting or idle_only and not _refused_while_compacting(receipt):
+        elif waiting == "idle" or idle_only and not _refused_while_compacting(receipt):
             native = _idle_only(native)
         native_result = transmit_native_attempt(route, package, intent, request_id=request_id,
                                                 reservation=reservation, envelope=envelope,

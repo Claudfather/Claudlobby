@@ -1,10 +1,9 @@
 """What a publication keeps of the computer's own files, so that a later update can name the one that changed.
 
 A render reads files that belong to no version: a team's library and templates, `~/.gitconfig`, the host settings, and
-the `settings.json` of each Claude account that a bot uses. They say how a bot behaves, so an update asks before it takes a
-change of one. Kept is a fingerprint for each file, by its path, and for each setting of an account, whose name is kept as a
-fingerprint too. What they say is never kept, and nor is the mode of an account's file: a change by whoever may write there
-shows.
+the account settings that each bot uses. Updates compare Claude settings individually, allowing only the declared
+first-start changes. They compare the entire private Codex file, including its mode. The record contains only
+fingerprints of settings and their values.
 
 A file that only one of two versions reads is no change: a later version may read more than the one before it. So one that a
 render looks for and doesn't find belongs in the record too. What our own starts write counts as given, by what either of the
@@ -30,8 +29,9 @@ def _key(*names):
 
 
 _ANSWERED = {_key(name) for name in ANSWERS}
+_EXACT_FILE = _key("account", "config.toml")
 #: The settings that are named to a person. Any other name could be anything that somebody typed there.
-_NAMES = {_key("permissions", name): f"permissions.{name}" for name in (
+_NAMES = {_EXACT_FILE: "config.toml"} | {_key("permissions", name): f"permissions.{name}" for name in (
     "allow", "ask", "deny", "additionalDirectories", "defaultMode", "disableBypassPermissionsMode")} | {
     _key(name): name for name in (
     "apiKeyHelper", "attribution", "autoMemoryDirectory", "autoMemoryEnabled", "autoUpdatesChannel", "availableModels",
@@ -57,6 +57,11 @@ def _own(path, node):
     for name, child in inner.get("entries", {}).items():
         if not _the_finders(name, child):
             yield from _own(os.path.join(path, name), child)
+
+
+def exact_account(node):
+    """A native account has no automatic plugin or permission-consent exceptions."""
+    return {"settings": {_EXACT_FILE: _digest(_json(node))}, "ours": {}}
 
 
 def account(content, plugins, marketplaces):
@@ -185,7 +190,7 @@ def _some(names):
 
 
 def as_they_are(now):
-    """Each Claude account that a bot uses, with the settings in its file, for a person whose computer kept no fingerprints
+    """Each account that a bot uses, with the settings in its file, for a person whose computer kept no fingerprints
     yet."""
     lines = []
     for path, found in sorted(now["accounts"].items()):
