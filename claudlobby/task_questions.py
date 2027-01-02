@@ -198,6 +198,13 @@ def _offered(row) -> tuple[Choice, ...]:
     return read_choices(detail.get("choices")) if isinstance(detail, dict) else ()
 
 
+def offered_choices(conn, question_ids) -> dict:
+    """What each of these questions offers to choose from, by its ID. Proves nothing about who asked."""
+    return {row["event_id"]: _offered(row) for row in _rows(
+        conn, "SELECT event_id, detail FROM events WHERE event_id IN (SELECT value FROM json_each(?))",
+        (json.dumps(list(question_ids)),))}
+
+
 def _end(conn, root, row, question_id) -> QuestionEnd | None:
     """What ``row`` records about the question, or None when nothing proves it, so an invented event ends
     nothing. Raises when its proof is damaged or does not agree with it."""

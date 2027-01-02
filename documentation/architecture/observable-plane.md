@@ -829,7 +829,8 @@ bookkeeping surface to reconcile.
    re-check timer below until something else is recorded on the task (item 5): it is the human's to answer, not the
    manager's to be nagged about (the M-B fold's F5). Queued work can be escalated too. Each recorded raise is paged
    to the fleet's Telegram chat exactly ONCE, by fleet-pulse, as
-   `NEEDS YOU (<fleet>): task <id> escalated by <manager>: <question>`, keyed
+   `NEEDS YOU (<fleet>): task <id> escalated by <manager>: <question>`, with a numbered
+   line under it for each choice the question offers, keyed
    by event id in a PER-FLEET seen-file (`state/pulse/<fleet>.escalated`
    — the fold's F1: `state/pulse/` is host-global, one root composing several
    fleets, so a single shared marker directory let one fleet's forget-loop

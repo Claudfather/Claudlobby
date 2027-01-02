@@ -1534,7 +1534,8 @@ def escalation(conn: sqlite3.Connection, fleet: str, window_start: Optional[str]
 # --- the OPEN escalations of a fleet ------------------------------------------
 def escalated_rows(conn: sqlite3.Connection, fleet: str, *, root: str) -> list[dict]:
     """Canonical open raises, including queued work with no assignment yet, each
-    with whether it still ``waits`` for a person.
+    with whether it still ``waits`` for a person and, while it does, the
+    ``choices`` it offers.
 
     The Task reducer and query own lifecycle and escalation selection, and
     ``task_questions`` owns whether a question was answered or taken back: the
@@ -1547,7 +1548,7 @@ def escalated_rows(conn: sqlite3.Connection, fleet: str, *, root: str) -> list[d
     uid = fleet_uid(conn, fleet)
     states = _selected_package_module("task_state")
     queries = _selected_package_module("task_queries")
-    waiting = set()
+    waiting, offered = set(), {}
     try:
         snapshot = states.read_raised_tasks(conn, fleet_uid=uid)
         page = queries.task_escalations_from_snapshot(snapshot)
@@ -1557,12 +1558,13 @@ def escalated_rows(conn: sqlite3.Connection, fleet: str, *, root: str) -> list[d
             questions = _selected_package_module("task_questions")
             found, _unread = questions.waiting_questions(conn, snapshot, root=os.path.realpath(root))
             waiting = {item.event_id for item in found}
+            offered = questions.offered_choices(conn, waiting) if waiting else {}
     except ValueError as exc:
         raise PlaneUnreachable(f"task escalation state unreadable: {exc}") from exc
     return [{"event_id": item.event_id, "assignment_id": item.assignment_id,
              "task_id": item.task_id, "by": item.by or "-",
              "occurred_at": item.occurred_at, "question": item.question or "",
-             "waits": item.event_id in waiting}
+             "waits": item.event_id in waiting, "choices": offered.get(item.event_id, ())}
             for item in page.items]
 
 

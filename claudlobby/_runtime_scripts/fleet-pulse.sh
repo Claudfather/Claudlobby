@@ -1710,7 +1710,8 @@ _esc_task_page() { _reader_page task_escalated_reader "$1"; return "$_READER_PAG
 _esc_task_seen="$state_dir/${fleet}.escalated"
 _task_escalations() {
     [ -n "$_ESCALATION_CHAT_ID" ] || return 0
-    local _rc=0 _rows _rows_err _seen _eid _tid _by _at _waits _q _msg _esc_rc _esc_err _why
+    local _rc=0 _rows _rows_err _seen _eid _tid _by _at _waits _choices _q _msg _esc_rc _esc_err _why
+    local _sep=$'\037' _nl=$'\n'
     _rows=$(safe_mktemp)
     _rows_err=$(safe_mktemp)
     python3 -S -E "$LIB_DIR/plane-lookup.py" --root "$CLAUDLOBBY_ROOT" --escalated \
@@ -1730,7 +1731,7 @@ _task_escalations() {
     _seen=$(safe_mktemp)
     # Event IDs identify each raise, including queued tasks with no assignment.
     # TAB-separated by the door, exactly so a question with spaces survives.
-    while IFS="$(printf '\t')" read -r _eid _tid _by _at _waits _q; do
+    while IFS="$(printf '\t')" read -r _eid _tid _by _at _waits _choices _q; do
         [ -n "$_eid" ] || continue
         printf '%s\n' "$_eid" >> "$_seen"
         # Answered or taken back: no page. Listed above all the same, so that one
@@ -1742,6 +1743,11 @@ _task_escalations() {
         # a manager who raised a task and asked nothing.
         if [ -n "$_q" ]; then
             _msg="NEEDS YOU ($fleet): task $_tid escalated by $_by: $_q"
+            # What the question offers to choose from, one line each and whole.
+            # The door cut the question where the page would pass the length of
+            # one Telegram message (TELEGRAM_MOST in plane-lookup.py), and counts
+            # the words above for that: change them there too.
+            [ "$_choices" = - ] || _msg="$_msg$_nl${_choices//$_sep/$_nl}"
         else
             _msg="NEEDS YOU ($fleet): task $_tid escalated by $_by (question not recorded - ask them)"
         fi

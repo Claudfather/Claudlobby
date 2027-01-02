@@ -355,15 +355,20 @@ def _ask(asked, question):
     return list_task_escalations(asked.conn, fleet_uid=asked.lead.fleet_uid).items[-1].event_id
 
 
-def _reader(root, fleet="example"):
+def _rows(root, fleet="example"):
     """The escalated read as the pulse starts it: no site packages, so an import from outside the standard
-    library fails here. Returns {question ID: whether it waits}."""
+    library fails here. Returns each row's columns."""
     r = subprocess.run([sys.executable, "-S", "-E", str(LIB / "plane-lookup.py"), "--root", str(root),
                         "--escalated", "--fleet", fleet], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr[-2000:]
     rows = [line.split("\t") for line in r.stdout.splitlines()]
-    assert all(len(row) == 6 and row[4] in ("0", "1") for row in rows), rows
-    return {row[0]: row[4] == "1" for row in rows}
+    assert all(len(row) == 7 and row[4] in ("0", "1") and row[5] for row in rows), rows
+    return rows
+
+
+def _reader(root, fleet="example"):
+    """{question ID: whether it waits}"""
+    return {row[0]: row[4] == "1" for row in _rows(root, fleet)}
 
 
 def _inbox_waits(asked):
@@ -457,10 +462,10 @@ def test_the_reader_takes_no_lock_waits_for_none_and_writes_no_file(estate):  # 
             assert _files(root) == before
 
 
-def _question_scene(tmp_path, estate):
+def _question_scene(tmp_path, estate, **ask):
     """The estate with a proven question, three bot folders for the pulse, and a sender that records each page
     and refuses while ``tmp_path/refuse`` is there."""
-    asked = Asked(*estate)
+    asked = Asked(*estate, **ask)
     for bot in asked.lead.bots:
         home = asked.lead.root / "local/example/runtime/bots" / bot
         (home / "data").mkdir(parents=True, exist_ok=True)
@@ -524,3 +529,71 @@ def test_each_question_pages_once_even_when_it_comes_back_into_view(tmp_path, es
     later = _ask(asked, "Open on holidays?")
     _tick(asked, libdir, scratch_plane_env)
     assert len(_escalation_pages(capture)) == 2 and _seen(root, "example") == {asked.id, later}, _pages(capture)
+
+
+# --- what a question offers to choose from ----------------------------------------------------------------
+
+OFFERED = questions.question_choices(
+    [["One page", "Everything at a glance: prices & hours."], ["Two pages"], ["Ask again/later", "50% is ready."]], 1)
+#: The longest choices there can be, in signs that count as two each where Telegram counts.
+LONGEST = questions.question_choices([["\U0001f469" * 39 + str(number), "\U0001f469" * 120] for number in range(4)], 4)
+MOST = 4096  # what one Telegram message holds
+
+
+def _units(text):
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _first_words(asked):
+    return f"NEEDS YOU (example): task {asked.task.task_id} escalated by bot:example/worker: "
+
+
+def _page(asked, capture, libdir, scratch_plane_env):
+    """The question's page of a tick, whole, as tg-post.sh got it. This scene has no native units, and the sweep
+    pages that after it."""
+    _tick(asked, libdir, scratch_plane_env)
+    found = capture.read_text().split("\nFLEET ALERT: ")[0]
+    assert found.startswith("NEEDS YOU") and found.count("NEEDS YOU") == 1, found
+    return found.removesuffix("\n")
+
+
+@needs_tmux
+@pytest.mark.parametrize("choices, after", [
+    ((), ""),
+    (OFFERED, "\n1. One page (recommended): Everything at a glance: prices & hours.\n2. Two pages"
+              "\n3. Ask again/later: 50% is ready."),
+])
+def test_the_page_has_what_the_question_offers_and_is_as_before_without(
+        tmp_path, estate, choices, after, *, scratch_plane_env):  # noqa: F811
+    asked, capture, libdir = _question_scene(tmp_path, estate, choices=choices)
+    assert _page(asked, capture, libdir, scratch_plane_env) == _first_words(asked) + "Open on Sundays?" + after
+
+
+@needs_tmux
+def test_the_longest_page_fits_one_message_with_its_choices_whole(tmp_path, estate, *, scratch_plane_env):  # noqa: F811
+    asked, capture, libdir = _question_scene(tmp_path, estate, choices=LONGEST, question="a" * 4096)
+    page = _page(asked, capture, libdir, scratch_plane_env)
+    first, *offered = page.split("\n")
+    assert _units(page) == MOST
+    assert first.startswith(_first_words(asked) + "aaaa") and first.endswith("a… (cut here, the question is longer)")
+    assert offered == [f"{number}. {one.name}{' (recommended)' if one.recommended else ''}: {one.line}"
+                       for number, one in enumerate(LONGEST, 1)]
+
+
+def test_a_question_is_cut_only_where_its_page_would_not_fit(estate):  # noqa: F811
+    asked = Asked(*estate, question="q")
+    room = MOST - _units(_first_words(asked))
+    for question in ("b" * room, "b" * (room + 1), "\U0001f469" * 1024):  # the last: 4096 bytes, and 2048 to Telegram
+        _ask(asked, question)
+    _first, fits, cut, signs = (row[6] for row in _rows(asked.lead.root))
+    assert fits == "b" * room and signs == "\U0001f469" * 1024
+    assert _units(cut) == room and cut.endswith("b… (cut here, the question is longer)")
+
+
+def test_a_question_that_is_over_or_kept_no_words_lists_no_choices(estate):  # noqa: F811
+    asked = Asked(*estate, choices=OFFERED)
+    assert _rows(asked.lead.root)[0][5] != "-"
+    asked.answer()
+    (asked.lead.root / "state/plane/capture.json").write_text('{"*": "metadata"}')
+    tasks.escalate(asked.worker, str(uuid4()), asked.task.task_id, question="Which one?", choices=OFFERED)
+    assert [row[4:] for row in _rows(asked.lead.root)] == [["0", "-", "Open on Sundays?"], ["1", "-", ""]]
