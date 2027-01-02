@@ -354,7 +354,8 @@ def _checkin_quiet(a) -> int:
     return _with_plane(a.root, fn)
 
 
-#: The most one Telegram message holds, counted as Telegram counts: an emoji is two. It refuses a longer one whole.
+#: The most one Telegram message holds. Telegram says "characters" and not how it counts them, and refuses a longer
+#: one whole. So this counts the way that gives the most: UTF-16 units, where an emoji is two.
 TELEGRAM_MOST = 4096
 #: Stands between the choices of one row, and no choice can hold it (`task_questions.read_choices`).
 CHOICE_SEP = "\x1f"
@@ -396,8 +397,9 @@ def _escalated(a) -> int:
             choices = [f"{number}. {one.name}{' (recommended)' if one.recommended else ''}"
                        f"{f': {one.line}' if one.line else ''}" for number, one in enumerate(row["choices"], 1)]
             # What else fleet-pulse.sh's `_task_escalations` puts on the page: its first words, and a line for each choice.
+            # A line break counts as two here, in case Telegram counts it so.
             around = (_units(f"NEEDS YOU ({a.fleet}): task {row['task_id']} escalated by {by}: ")
-                      + sum(1 + _units(one) for one in choices))
+                      + sum(2 + _units(one) for one in choices))
             print("\t".join((row["event_id"], row["task_id"], by, row["occurred_at"],
                              "1" if row["waits"] else "0", CHOICE_SEP.join(choices) or "-",
                              _cut(question, TELEGRAM_MOST - around))))

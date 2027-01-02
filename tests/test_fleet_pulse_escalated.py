@@ -535,7 +535,7 @@ def test_each_question_pages_once_even_when_it_comes_back_into_view(tmp_path, es
 
 OFFERED = questions.question_choices(
     [["One page", "Everything at a glance: prices & hours."], ["Two pages"], ["Ask again/later", "50% is ready."]], 1)
-#: The longest choices there can be, in signs that count as two each where Telegram counts.
+#: The longest choices there can be, in signs that count as two each.
 LONGEST = questions.question_choices([["\U0001f469" * 39 + str(number), "\U0001f469" * 120] for number in range(4)], 4)
 MOST = 4096  # what one Telegram message holds
 
@@ -574,7 +574,7 @@ def test_the_longest_page_fits_one_message_with_its_choices_whole(tmp_path, esta
     asked, capture, libdir = _question_scene(tmp_path, estate, choices=LONGEST, question="a" * 4096)
     page = _page(asked, capture, libdir, scratch_plane_env)
     first, *offered = page.split("\n")
-    assert _units(page) == MOST
+    assert _units(page) == MOST - len(LONGEST), "a line break is counted as two, to be safe"
     assert first.startswith(_first_words(asked) + "aaaa") and first.endswith("a… (cut here, the question is longer)")
     assert offered == [f"{number}. {one.name}{' (recommended)' if one.recommended else ''}: {one.line}"
                        for number, one in enumerate(LONGEST, 1)]
@@ -583,7 +583,7 @@ def test_the_longest_page_fits_one_message_with_its_choices_whole(tmp_path, esta
 def test_a_question_is_cut_only_where_its_page_would_not_fit(estate):  # noqa: F811
     asked = Asked(*estate, question="q")
     room = MOST - _units(_first_words(asked))
-    for question in ("b" * room, "b" * (room + 1), "\U0001f469" * 1024):  # the last: 4096 bytes, and 2048 to Telegram
+    for question in ("b" * room, "b" * (room + 1), "\U0001f469" * 1024):  # the last: 4096 bytes, counted as 2048
         _ask(asked, question)
     _first, fits, cut, signs = (row[6] for row in _rows(asked.lead.root))
     assert fits == "b" * room and signs == "\U0001f469" * 1024

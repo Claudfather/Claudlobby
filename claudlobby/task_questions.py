@@ -158,6 +158,7 @@ def read_choices(text) -> tuple[Choice, ...]:
         found = json.loads(text) if isinstance(text, str) else None
         if not isinstance(found, list):
             return ()
+        json.dumps(found, ensure_ascii=False).encode("utf-8")  # half a sign (a lone surrogate) can't be shown
         return question_choices([[one["name"], *([one["line"]] if one.get("line") is not None else [])] for one in found],
                                 next((number for number, one in enumerate(found, 1) if one.get("recommended") is True), None))
     except (TaskQueryError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
