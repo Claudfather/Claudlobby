@@ -373,7 +373,8 @@ def test_an_update_reads_the_setting_when_it_prepares_and_acts_on_it_at_its_end(
     monkeypatch.setattr(config_staging, "render_git_configuration", change_after_render)
     computer.set(not on)
     settings(update_restart_notice={"enroll": on})
-    record, saved = {"target": package.source_revision, "native_install_directory": str(computer.units), "health_errors": {}}, []
+    record, saved = {"before": package.source_revision, "target": package.source_revision,
+                     "native_install_directory": str(computer.units), "health_errors": {}}, []
     store = SimpleNamespace(root=computer.installation.data_root, installation=computer.installation,
                             save=lambda kept: saved.append(json.loads(json.dumps(kept))))
     update_entry._render_candidate(store, record, package)

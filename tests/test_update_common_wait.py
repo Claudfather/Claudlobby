@@ -486,6 +486,96 @@ def test_first_upgrade_timeout_closes_the_request_and_leaves_the_unit_idle(tmp_p
     assert read_update(case.installation)["request_id"] != first["request_id"]
 
 
+def test_losing_setup_during_the_wait_leaves_timers_and_sessions_up(computer):
+    from pathlib import Path
+
+    case, before = computer, read_update(computer.installation)
+    updater.apply_or_continue(case.installation, target=case.add_target())
+    record = read_update(case.installation)
+    states, asked = dict(case.native.states), len(_changes(case))
+
+    def lose_setup():
+        (Path.home() / "account/.claude.json").write_text("{}")
+        case.busy.clear()
+
+    case.clock.then = {60: lose_setup}
+    _run(case)
+    assert case.native.states == states and len(_changes(case)) == asked
+    assert all(not marker_path(bot).exists() for bot in operation._restarting(record))
+    assert read_update(case.installation)["request_id"] == before["request_id"]
+    _check_maintenance(case.installation, native=True)
+    alert, = case.told
+    closed = updater._closed_words(updater._read_closed(case.root / "state", record["request_id"]))
+    for message in (alert, closed):
+        assert "Claude setup" in message and "Open claude" in message
+        assert "bot stop" not in message and "pane" not in message
+
+
+@pytest.mark.parametrize("route", ["settings", "continue", "software", "override"])
+def test_follower_reports_lost_setup_even_if_the_alert_failed(tmp_path, monkeypatch, capsys, clock, leads, route):
+    from pathlib import Path
+    import yaml
+    from tests.test_update_addition import _boots_again, _computer
+    from tests.test_update_operation import _reads_the_levels, _recorded_source
+    from tests.test_update_promotion import _settings_command
+
+    case = _computer(tmp_path, monkeypatch, owner="on")
+    _reads_the_levels(monkeypatch)
+    _boots_again(case)
+    _answering(case, monkeypatch, clock, leads)
+    later, _ = _recorded_source(case, tmp_path)
+    manifest = case.root / "local/web-app/fleet.yaml"
+    pending = yaml.safe_load(manifest.read_text())
+    pending["fleet"]["bots"]["engineer"]["model"] = "haiku"
+    manifest.write_text(yaml.safe_dump(pending))
+    before = read_update(case.installation)
+    follow = updater._follow_progress
+
+    def lose_setup():
+        if route == "override":
+            (manifest.parent / ".env").write_text("export HOME=private-example\n")
+        else:
+            (Path.home() / "account/.claude.json").write_text("{}")
+        case.busy.clear()
+
+    def finish(*args, **kwargs):
+        if route == "continue":
+            def interrupted(*_):
+                raise OSError("cut after the closing receipt")
+
+            with monkeypatch.context() as cut:
+                cut.setattr(updater, "_put_back_replaced", interrupted)
+                _run(case)
+            raise KeyboardInterrupt
+        _run(case)
+        return follow(*args, **kwargs)
+
+    case.clock.then = {60: lose_setup}
+    monkeypatch.setattr(updater, "_send_notice", lambda _store, _door, text:
+                        case.told.append(text) or ("failed", "unavailable"))
+    monkeypatch.setattr(updater, "_follow_progress", finish)
+    if route in {"software", "override"}:
+        assert updater._fetch_prepared_target(case.installation, later) == later
+        monkeypatch.setattr(updater, "_fetch_prepared_target", lambda *a, **k: later)
+        code, result = _settings_command(case, monkeypatch, capsys, "update")
+        assert result["next"] == "retry_after_resolution", result
+    else:
+        code, review = _settings_command(case, monkeypatch, capsys, "config", "apply")
+        assert code == 6 and review["outcome"] == "review_needed"
+        command = ("host", "update", "continue", "--expected-request", review["request_id"])
+        code, result = _settings_command(case, monkeypatch, capsys, *command, "--approve", review["review"])
+        if route == "continue":
+            assert code == 130 and result["outcome"] == "interrupted"
+            assert updater._read_closed(case.root / "state", review["request_id"])
+            code, result = _settings_command(case, monkeypatch, capsys, *command)
+        assert result["request_id"] == review["request_id"] and result["next"] == "review"
+    assert code == 6 and result["outcome"] == "refused" and result["reason"] == "claude_startup"
+    reason = "HOME" if route == "override" else "Claude setup"
+    assert len(case.told) == 1 and reason in case.told[0] and "private-example" not in case.told[0]
+    assert read_update(case.installation)["request_id"] == before["request_id"]
+    assert yaml.safe_load(manifest.read_text()) == pending
+
+
 def test_an_update_whose_wait_ran_out_has_changed_nothing_at_all(computer):
     """No stop, no timer, no mark on a bot, and no record that holds the timed jobs or the next update back."""
     case, before = computer, read_update(computer.installation)

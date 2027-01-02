@@ -26,6 +26,120 @@ from tests.test_telegram_token_env_name import GOOD_NAME, LIB_COMMON
 from tests.test_update_services import StartingBotNative, Store, added_intent, declarations, intent
 
 SAMPLES = Path(__file__).parent / "fixtures/pane-states"
+
+
+def test_rolling_restart_uses_the_published_team_on_both_passes(cold, tmp_path):
+    root, installation, _, _ = cold
+    manifest = root / "fleet.yaml"
+    pending = "fleet:\n  name: example\n  bots: # pending\n    manager: {}\n"
+    manifest.write_text(pending)
+    (tmp_path / ".claude.json").write_text(json.dumps({
+        "hasCompletedOnboarding": True,
+        "projects": {str(root / "runtime/bots" / name): {"hasTrustDialogAccepted": True}
+                     for name in ("manager", "worker")}}))
+    command = """
+        . "$1"
+        svc_is_registered() { return 0; }
+        claudlobby_cli() { echo "$7" >> "$HOME/restarted"; }
+        emit_failure_alert() { echo "$3" >> "$HOME/alerts"; }
+        rr_main --all
+    """
+    def roll():
+        return subprocess.run(["/bin/bash", "-c", command, "roll", LIB_COMMON.parent / "rolling-restart.sh"],
+                              env=constructed_env(HOME=tmp_path, CLAUDLOBBY_ROOT=root, CLAUDLOBBY_CLI=installation.cli),
+                              capture_output=True, text=True, timeout=30)
+
+    level = root / "runtime/bots/worker/.env"
+    level.write_text("export NOTE='${CLAUDE_CONFIG_DIR:=example}'\n# HOME=comment\n")
+    run = roll()
+    assert run.returncode == 0, run.stderr
+    assert (tmp_path / "restarted").read_text().splitlines() == ["manager", "worker"]
+    assert not (tmp_path / "alerts").exists() and manifest.read_text() == pending
+
+    (tmp_path / "restarted").unlink()
+    # Spelling out even the usual directory selects a different Claude state file.
+    explicit = tmp_path / ".claude/.claude.json"
+    explicit.parent.mkdir(exist_ok=True)
+    explicit.write_text("{}")
+    implicit = (tmp_path / ".claude.json").read_bytes()
+    for key, override in [
+        ("CLAUDE_CONFIG_DIR", f"export CLAUDE_CONFIG_DIR='{tmp_path}/.claude'\n"),
+        ("CLAUDE_CONFIG_DIR", f"export TEAM_LABEL=ops CLAUDE_CONFIG_DIR='{tmp_path}/.claude'\n"),
+        ("CLAUDE_CONFIG_DIR", 'export NOTE="${CLAUDE_CONFIG_DIR:=example}"\n'),
+        ("HOME", f"export HOME='{tmp_path}/different'\n"),
+    ]:
+        level.write_text(override)
+        run = roll()
+        assert run.returncode == 1 and key in run.stderr and str(tmp_path) not in run.stderr
+        assert (tmp_path / "alerts").read_text().splitlines() == [run.stderr.strip()]
+        assert not (tmp_path / "restarted").exists() and level.read_text() == override
+        assert explicit.read_text() == "{}" and (tmp_path / ".claude.json").read_bytes() == implicit
+        (tmp_path / "alerts").unlink()
+    level.unlink()
+
+    # The same answers no longer cover the workspace once a repository encloses both bots.
+    subprocess.run(["git", "init", "-q", root], env=constructed_env(), check=True)
+    run = roll()
+    assert run.returncode == 1 and "Git root" in run.stderr
+    assert (tmp_path / "alerts").read_text().splitlines() == [run.stderr.strip()]
+    assert not (tmp_path / "restarted").exists() and manifest.read_text() == pending
+
+
+@pytest.mark.parametrize("marker", ["repository", "worktree"])
+def test_restart_checks_the_selected_profile_and_enclosing_repository(tmp_path, monkeypatch, marker):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    home = tmp_path / ".claude"
+    home.mkdir()
+    root = tmp_path / "repo"
+    source = root if marker == "repository" else tmp_path / "source"
+    subprocess.run(["git", "init", "-q", source], env=constructed_env(), check=True)
+    if marker == "worktree":
+        subprocess.run(["git", "-C", source, "-c", "user.name=Example", "-c", "user.email=test@example.invalid",
+                        "commit", "--allow-empty", "-qm", "initial"], env=constructed_env(), check=True)
+        subprocess.run(["git", "-C", source, "worktree", "add", "--detach", root], env=constructed_env(), check=True)
+    bot = root / "runtime/bots/worker"
+    bot.mkdir(parents=True)
+    state = {"hasCompletedOnboarding": True, "projects": {str(root): {"hasTrustDialogAccepted": True}}}
+    (tmp_path / ".claude.json").write_text(json.dumps(state))
+    implicit = "# CLAUDE_CONFIG_DIR=unused"
+    explicit = f"CLAUDE_CONFIG_DIR='{home}'"
+    assert first_use.restart_problem(bot, implicit, {}) is None
+    assert first_use.restart_problem(bot, explicit, {})
+    current = home / ".claude.json"
+    current.write_text(json.dumps(state))
+    assert first_use.restart_problem(bot, explicit, {}) is None
+    legacy = home / ".config.json"
+    for also, reason in [
+        ("{}", "setup is incomplete"),
+        (json.dumps(dict(state, projects={str(bot): {"hasTrustDialogAccepted": True}})), "Git root"),
+        ('{"hasCompletedOnboarding":1}', "setup is incomplete"),
+        ("broken-private-data", "Cannot verify"),
+        ("[]", "Cannot verify"),
+    ]:
+        legacy.write_text(also)
+        for conf in (implicit, explicit):
+            problem = first_use.restart_problem(bot, conf, {})
+            assert reason in problem and str(tmp_path) not in problem and "private-data" not in problem
+            assert legacy.read_text() == also
+    legacy.unlink()
+    legacy.symlink_to(current)
+    assert "Cannot verify" in first_use.restart_problem(bot, implicit, {})
+
+
+@pytest.mark.parametrize("marker", ["directory", "file"])
+def test_invalid_git_marker_cannot_lend_its_parents_trust(tmp_path, monkeypatch, marker):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    bot = tmp_path / "worker"
+    bot.mkdir()
+    if marker == "directory":
+        (tmp_path / ".git").mkdir()
+    else:
+        (tmp_path / ".git").write_text("gitdir: elsewhere\n")
+    (tmp_path / ".claude.json").write_text(json.dumps({
+        "hasCompletedOnboarding": True, "projects": {str(tmp_path): {"hasTrustDialogAccepted": True}}}))
+    assert "Cannot verify" in first_use.restart_problem(bot, "", {})
+
+
 STYLE, NOTES, TRUST, OUTSIDE = ((SAMPLES / f"first-use-{name}.txt").read_text() for name in first_use.SCREENS)
 REPOSITORY = (SAMPLES / "first-use-trust-repository.txt").read_text()
 SCREENS = [("text-style", STYLE), ("security-notes", NOTES), ("trust-folder", TRUST),

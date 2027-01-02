@@ -131,6 +131,122 @@ def _new_job(case):
             if "later-check" in json.dumps(unit)]
 
 
+@pytest.mark.parametrize("command", ["named", "software"])
+def test_incoming_version_catches_lost_repo_trust_before_saving_a_render(case, monkeypatch, capsys, command):
+    """An older coordinator runs the target render, but not the target worker."""
+    alerts = []
+    monkeypatch.setattr(updater, "_send_notice", lambda store, door, text:
+                        alerts.append(text) or ("carrier_accepted", "test"))
+    before, runs = read_update(case.installation), list(case.dispatches)
+    account = Path.home() / "account/.claude.json"
+    original = account.read_bytes()
+    repo = case.root / "local"
+    no_team_start._run(["git", "init", "-q"], repo)
+    for attempt in (1, 2):
+        if command == "named":
+            with pytest.raises(updater.UpdateError, match="Claude trust"):
+                _apply(case, target=case.later)
+        else:
+            code, said = _update(case, monkeypatch, capsys, "--json")
+            assert code == 6 and json.loads(said)["reason"] == "claude_startup"
+        assert len(alerts) == attempt and "Git root" in alerts[-1] and str(repo) not in alerts[-1]
+        assert account.read_bytes() == original and case.dispatches == runs
+        assert read_update(case.installation)["request_id"] == before["request_id"]
+        assert not (case.root / "state/update-work/render").exists()
+
+
+def test_named_restart_refuses_a_team_account_override_before_dispatch(tmp_path, monkeypatch):
+    from tests.test_update_addition import _start, _team
+
+    case = _computer(tmp_path, monkeypatch, owner="on")
+    _reads_the_levels(monkeypatch)
+    home = Path.home()
+    manifest, content = next(iter(_team(case).items()))
+    content = content.replace(bytes(home / "account"), bytes(home / ".claude"))
+    _start(case, files={manifest: content})
+    assert case.run_job()["phase"] == "done"
+    _recorded_source(case, tmp_path)
+    implicit = (home / ".claude.json").read_bytes()
+    assert json.loads(implicit)["hasCompletedOnboarding"]
+    explicit = home / ".claude/.claude.json"
+    explicit.parent.mkdir(exist_ok=True)
+    explicit.write_text("{}")
+    _stages_end_as_processes(monkeypatch)
+    alerts = []
+    monkeypatch.setattr(updater, "_send_notice", lambda store, door, text:
+                        alerts.append(text) or ("carrier_accepted", "test"))
+    before, runs = read_update(case.installation), list(case.dispatches)
+    publication = read_current_config(case.root, installation=case.installation)
+    level = case.root / "local/web-app/.env"
+    override = f"export TEAM_LABEL=ops CLAUDE_CONFIG_DIR='{home}/.claude'\n"
+    level.write_text(override)
+    with pytest.raises(updater.UpdateError, match="CLAUDE_CONFIG_DIR"):
+        _apply(case, target=before["target"])
+    assert len(alerts) == 1 and "CLAUDE_CONFIG_DIR" in alerts[0] and str(Path.home()) not in alerts[0]
+    # Preparation may retire the previous render. It must leave its completed request and publication in place.
+    after = read_update(case.installation)
+    assert after["request_id"] == before["request_id"] and after["phase"] == "done" and not after["maintenance"]
+    assert read_current_config(case.root, installation=case.installation) == publication
+    assert case.dispatches == runs and level.read_text() == override
+    assert Path(manifest).read_bytes() == content
+    assert explicit.read_text() == "{}" and (home / ".claude.json").read_bytes() == implicit
+
+
+def test_software_refuses_launch_account_overrides_with_one_alert(case, monkeypatch, capsys):
+    alerts = []
+    monkeypatch.setattr(updater, "_send_notice", lambda store, door, text:
+                        alerts.append(text) or ("carrier_accepted", "test"))
+    before, runs = read_update(case.installation), list(case.dispatches)
+    publication = read_current_config(case.root, installation=case.installation)
+    level = case.root / "local/web-app/runtime/bots/engineer/.env"
+    for key, override in [("CLAUDE_CONFIG_DIR", "export LABEL=ops CLAUDE_CONFIG_DIR=private-example\n"),
+                          ("HOME", f"export HOME='{Path.home()}/private-example'\n")]:
+        level.write_text(override)
+        code, said = _update(case, monkeypatch, capsys, "--json")
+        assert code == 6 and json.loads(said)["reason"] == "claude_startup"
+        assert len(alerts) == 1 and key in alerts[0] and "private-example" not in alerts[0] + said
+        assert read_update(case.installation)["request_id"] == before["request_id"]
+        assert case.dispatches == runs and level.read_text() == override
+        assert read_current_config(case.root, installation=case.installation) == publication
+        assert not (case.root / "state/update-work/render").exists()
+        alerts.clear()
+
+
+def test_same_version_checks_only_an_actual_restart(case, monkeypatch, capsys):
+    import yaml
+    from tests.test_update_promotion import _settings_command
+
+    alerts = []
+    monkeypatch.setattr(updater, "_send_notice", lambda store, door, text:
+                        alerts.append(text) or ("carrier_accepted", "test"))
+    before, runs = read_update(case.installation), list(case.dispatches)
+    publication = read_current_config(case.root, installation=case.installation)
+    (Path.home() / "account/.claude.json").write_text("{}")
+    code, result = _settings_command(case, monkeypatch, capsys, "config", "apply")
+    assert code == 0 and not alerts
+    with pytest.raises(updater.UpdateError, match="Claude setup"):
+        _apply(case, target=before["target"])
+    assert len(alerts) == 1
+    manifest = case.root / "local/web-app/fleet.yaml"
+    pending = yaml.safe_load(manifest.read_text())
+    pending["fleet"]["bots"]["engineer"]["model"] = "haiku"
+    manifest.write_text(yaml.safe_dump(pending))
+    for choice in ("--decline", "--approve"):
+        code, review = _settings_command(case, monkeypatch, capsys, "config", "apply")
+        assert code == 6 and review["outcome"] == "review_needed" and len(alerts) == 1
+        code, result = _settings_command(case, monkeypatch, capsys, "host", "update", "continue",
+                                         "--expected-request", review["request_id"], choice, review["review"])
+        if choice == "--decline":
+            assert code == 6 and result["outcome"] == "declined"
+            declined = read_update(case.installation)
+            assert declined["declined_render"] == review["render"]
+    assert code == 6 and result["reason"] == "claude_startup"
+    assert len(alerts) == 2 and "Claude setup" in alerts[-1]
+    assert case.dispatches == runs and yaml.safe_load(manifest.read_text()) == pending
+    assert read_update(case.installation) == declined and not declined["maintenance"]
+    assert read_current_config(case.root, installation=case.installation) == publication
+
+
 def test_apply_takes_a_version_with_its_texts_defaults_and_jobs(case, monkeypatch):
     bots = read_update(case.installation)["consumers"]
     _later(case, monkeypatch, "skill", "template", "unit", "job", "time")

@@ -25,6 +25,7 @@ def team(tmp_path, monkeypatch, scratch_plane_env, capsys):
     from claudlobby.__main__ import main
     from tests.test_config_staging import _fleet
 
+    monkeypatch.setenv("HOME", str(tmp_path))
     host = Case(tmp_path, monkeypatch)
     package = host.package(host.target)
     paths = _fleet(host.root, host.root / "local/sample", "sample", package)

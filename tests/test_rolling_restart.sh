@@ -63,17 +63,24 @@ wait_bridge_ready "$BOT" 0 "RR_FENCE_that_was_rotated_away" && r=ready || r=time
 assert_eq "(6) marker rotated away → fail CLOSED (stale BRIDGE_READY rejected)" "timeout" "$r"
 
 echo ""
-echo "=== rolling-restart.sh — fleet enumeration + CLI guards ==="
+echo "=== rolling-restart.sh — published teams + CLI guards ==="
 
-# rr_list_fleets finds fleets at BOTH depths (flat + nested). Source the script
-# (source-guard keeps main from running) and call the enumerator directly.
-mkdir -p "$T/local/flatfleet" "$T/local/sysA/nestedfleet"
-printf 'fleet:\n  name: flatfleet\n' > "$T/local/flatfleet/fleet.yaml"
-printf 'fleet:\n  name: nestedfleet\n' > "$T/local/sysA/nestedfleet/fleet.yaml"
 # shellcheck source=../claudlobby/_runtime_scripts/rolling-restart.sh
 . "$LIB_DIR/rolling-restart.sh"
-_fleets="$(rr_list_fleets | sort | tr '\n' ',')"
-assert_eq "rr_list_fleets finds flat + nested fleets" "flatfleet,nestedfleet," "$_fleets"
+# The real publication reader runs against a managed team in test_first_use_screens.py.
+rr_roster() {
+    [ ! -e "$T/roster-unavailable" ] || return 1
+    echo generation
+    if [ "$1" = mgrfleet ]; then
+        printf 'mgrfleet\t%s\taaa-worker-1 bbb-worker-2 zzz-manager\n' "$MGR_BOTS_DIR"
+    else
+        printf 'acfleet\t%s\tacbot\n' "$AC_BOTS_DIR"
+        if [ -z "$1" ]; then
+            printf 'nestedfleet\t%s\thealthy held stopping willing zlast\n' "$LATE"
+        fi
+    fi
+}
+rr_current() { return 0; }
 
 # CLI guards (subprocess so an exit doesn't kill the test shell).
 run_rc() { CLAUDLOBBY_ROOT="$T" bash "$LIB_DIR/rolling-restart.sh" "$@" >/dev/null 2>&1; echo $?; }
@@ -162,6 +169,20 @@ printf 'BOT_ID=bbb-worker-2\nBOT_SERVICE=rr-bbb-worker-2\nMANAGER_TMUX=zzz-manag
 printf 'BOT_ID=zzz-manager\nBOT_SERVICE=rr-zzz-manager\nMANAGER_TMUX=zzz-manager\n' > "$MGR_BOTS_DIR/zzz-manager/bot.conf"
 touch "$HOME/.config/systemd/user/rr-zzz-manager.service" "$HOME/Library/LaunchAgents/rr-zzz-manager.plist"
 
+# Use the real startup reader with answers only for the selected workspaces.
+rr_answers() {
+    python3 -I -B -S - "$@" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+profile, *bots = map(Path, sys.argv[1:])
+projects = {str(bot.resolve()): {"hasTrustDialogAccepted": True} for bot in bots}
+(profile / ".claude.json").write_text(json.dumps({"hasCompletedOnboarding": True, "projects": projects}))
+PY
+}
+rr_answers "$HOME" "$MGR_BOTS_DIR/zzz-manager"
+
 claudlobby_cli() {
     printf '%s\n' "$*" >> "$T/restart-cli-calls"
     printf '%s\n' "${CLAUDLOBBY_START_CAUSE:-}" >> "$T/restart-cli-causes"
@@ -228,6 +249,7 @@ fleet:
 YAML
 printf 'BOT_ID=acbot\nBOT_SERVICE=rr-acbot\nMANAGER_TMUX=acmgr\nCLAUDE_CONFIG_DIR="%s"\n' "$AC_CFG" > "$AC_BOTS_DIR/acbot/bot.conf"
 touch "$HOME/.config/systemd/user/rr-acbot.service" "$HOME/Library/LaunchAgents/rr-acbot.plist"
+rr_answers "$AC_CFG" "$AC_BOTS_DIR/acbot"
 
 claudlobby_cli() { printf '%s\n' "$*" >> "$T/restart-cli-calls"; return 1; }
 
@@ -286,6 +308,70 @@ assert_eq "(unreadable cache) the FAILED line says an armed cache is not ruled o
     "$(grep -q 'FAILED: acbot .* could NOT be read' "$T/rr-authcache-unknown.log" && echo true || echo false)"
 assert_eq "(unreadable cache) the gate still fails on its ceiling" "true" \
     "$(grep -q 'FAILED: acbot — restart or readiness proof failed' "$T/rr-authcache-unknown.log" && echo true || echo false)"
+
+echo ""
+echo "=== Claude readiness across teams before the first rolling restart ==="
+NESTED="$T/local/sysA/nestedfleet"
+LATE="$NESTED/runtime/bots"
+mkdir -p "$T/state/stop-requests" "$NESTED"
+printf 'fleet:\n  name: nestedfleet\n  bots: # pending\n' > "$NESTED/fleet.yaml"
+for name in healthy held stopping willing zlast; do
+    printf '    %s:\n      expertise: [eng]\n' "$name" >> "$NESTED/fleet.yaml"
+    mkdir -p "$LATE/$name/data"
+    printf 'BOT_ID=%s\nBOT_SERVICE=rr-%s\n' "$name" "$name" > "$LATE/$name/bot.conf"
+    touch "$HOME/.config/systemd/user/rr-$name.service" "$HOME/Library/LaunchAgents/rr-$name.plist"
+done
+emit_failure_alert() {
+    printf '%s %s %s\n' "$1" "$2" "$4" >> "$T/alerts"
+    printf '%s\n' "$3" >> "$T/alert-body"
+    return 1   # no retry on uncertain delivery
+}
+emit_script_error() { echo unexpected-ERR >> "$T/alerts"; }
+bridge_state() {
+    if [ "$1" = "$LATE/healthy" ] && [ ! -s "$T/rolled" ]; then echo up; else echo down; fi
+}
+claudlobby_cli() {
+    printf '%s/%s\n' "$4" "$7" >> "$T/rolled"
+    if [ "$7" = acbot ]; then
+        touch "$LATE/held/data/.leave-alone" "$T/state/stop-requests/rr-stopping.json"
+    fi
+}
+roll_all() {
+    : > "$T/rolled"; : > "$T/alerts"; : > "$T/alert-body"
+    roll_rc=0
+    (rr_main --all --workers-only --skip-healthy --continue-on-fail) 2>"$T/roll-error" || roll_rc=$?
+}
+
+# acbot is first and ready. Only the last eligible bot lacks trust.
+rr_answers "$HOME" "$LATE/held" "$LATE/stopping" "$LATE/willing"
+touch "$T/roster-unavailable"
+roll_all
+assert_eq "unreadable roster refuses the roll" 1 "$roll_rc"
+assert_eq "indeterminate roster cannot start an earlier team" "" "$(cat "$T/rolled")"
+rm "$T/roster-unavailable"
+roll_all
+assert_eq "missing trust blocks even --continue-on-fail" 1 "$roll_rc"
+assert_eq "no earlier team was touched" "" "$(cat "$T/rolled")"
+assert_eq "one notice in the blocked team and no ERR" "$LATE rolling_restart_stalled zlast" "$(cat "$T/alerts")"
+assert_eq "same local and alert explanation" "$(cat "$T/roll-error")" "$(cat "$T/alert-body")"
+assert_eq "local refusal names the bot and missing trust without a private path" yes \
+    "$(grep -q 'zlast.*trust' "$T/roll-error" && ! grep -Fq "$T" "$T/roll-error" && echo yes || echo no)"
+
+# healthy has no answer, is excluded and loses its bridge mid-run. Only remove
+# candidates when the earlier team's restart changes the later team's state.
+rr_answers "$HOME" "$LATE/held" "$LATE/stopping" "$LATE/willing" "$LATE/zlast"
+roll_all
+assert_eq "excluded bots cannot veto" 0 "$roll_rc"
+assert_eq "preserve order and skip late stops, protections and newly eligible bots" \
+    $'acfleet/acbot\nnestedfleet/willing\nnestedfleet/zlast' "$(cat "$T/rolled")"
+assert_eq "no alerts on a healthy roll" "" "$(cat "$T/alerts")"
+
+rr_check_startup() { echo "private detail" >&2; return 127; }
+roll_all
+assert_eq "an unavailable reader fails closed" 1 "$roll_rc"
+assert_eq "reader failure did not restart anyone" "" "$(cat "$T/rolled")"
+assert_eq "one local, redacted explanation" \
+    "rolling-restart[acfleet]: Could not check Claude setup and trust for acbot. No bots restarted." "$(cat "$T/roll-error")"
 
 echo ""
 echo "=== weekly-worker-restart.sh delegates the gated restart ==="

@@ -32,7 +32,7 @@ from .activation_identity import (read_registry_identity_bindings, identity_bind
                                   preflight_registry_scan, registry_rows_behind, require_registered, scan_registry)
 from .config_install import (apply_publication, check_publication_targets, look_before_publication, prepare_publication,
                              PublicationConflict, verify_authored_publication, verify_publication)
-from .config_plan import ConfigInputChanged, read_rendered
+from .config_plan import AccountOverride, ConfigInputChanged, read_rendered
 from .config_units import UnitDriftError
 from .git_update import (MissionConflict, SourceChanged, UpdateError, _epoch, _git, _head, _reason, _said, _say, _sync, added_bot,
                          can_end, changed_words, failed_words, record_progress_wait, assert_conversion_retired,
@@ -483,6 +483,8 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
         except ConfigInputChanged as exc:
             if existing and existing.pop("awaiting_review", None):
                 store.save(existing)
+            if isinstance(exc, AccountOverride) and typed and (approved or existing["update_intent"] == "software"):
+                block_startup(store, str(exc))
             if not existing or not existing.get("mission_edit") or not unconsented_candidate(existing):
                 raise
             raise MissionConflict(str(exc)) from exc
@@ -617,6 +619,10 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
                       sql_schema=schema, consumers={row["target"]: {"intent": row} for row in rows},
                       **({"stays": stays} if stays else {}), **({"leaves": left} if left else {}))
         store.save(record)
+    # finalize_prepare has already held any settings or canary review. A preview
+    # never reaches this point. Check before fencing scheduled work.
+    if not initialize and baseline is None:
+        refuse_startup_prompt(store, rendered, record, adapter)
     prepare_publication(rendered, store)
     store.prepare_dependencies(interpreter=interpreter)
     record = store.load()
@@ -828,10 +834,15 @@ def verify_prepared_update(store, adapter):
     """Recheck the frozen choice before dispatch and again after the common idle wait."""
     try:
         _verify_prepared_update(store, adapter)
-    except (ConfigInputChanged, UnitDriftError, PublicationConflict, SourceChanged):
-        from .git_update import _note_closing
+    except (ConfigInputChanged, UnitDriftError, PublicationConflict, SourceChanged) as exc:
+        from .git_update import _note_closing, _STARTUP_BLOCKED
         record = store.load()
         if record.get("update_intent") and untouched_update(record, dispatched="job_dispatch" in record):
+            if isinstance(exc, AccountOverride):
+                if "job_dispatch" in record:
+                    _give_up(store, adapter, startup=str(exc))
+                _note_closing(store, record, f"{_STARTUP_BLOCKED} {exc}", refused=True)
+                block_startup(store, str(exc))
             _note_closing(store, record, "Reviewed inputs changed before stopping services.", refused=True)
         raise
 
@@ -898,6 +909,69 @@ def _restarting_units(record):
 
 def _restarting(record):
     return [Path(record["consumers"][key]["intent"]["bot_binding"][0]) for key in _restarting_units(record)]
+
+
+def _startup_problems(rendered, adapter, selected=None):
+    """Use the launch selectors being published, with the bots' final working directories."""
+    from . import env_tiers
+    from .first_use import restart_problem
+    from .paths import Paths
+
+    profiles, problems, teams = {}, {}, {}
+    changes = {change.target: change for change in rendered.changes}
+    for name, paths in rendered.effects["bot_paths"].items():
+        directory = Path(paths[0])
+        if selected is not None and directory not in selected:
+            continue
+        conf = rendered.content(changes[str(directory / "bot.conf")]).decode()
+        levels = ()
+        # Typed restores already check all launch overrides. Named apply needs
+        # the same account check here, including on the far side of a wait.
+        if "restore_levels" not in rendered.effects:
+            team = name.split("/", 1)[0]
+            if team not in teams:
+                root = rendered.data_root
+                folder = Path(rendered.effects["fleet_manifests"][team]).parent
+                scope = Paths(root, package=adapter.package, fleet_dir=None if folder == root else folder)
+                try:
+                    teams[team] = [tier.path for tier in env_tiers.read_tiers(scope, fleet_name=team) if tier.exists]
+                except env_tiers.ResolverUnavailable:
+                    teams[team] = None
+            if teams[team] is None:
+                problems[directory] = f"{name}: Cannot verify Claude's account. Check the launch environment."
+                continue
+            levels = (*teams[team], directory / ".env")
+        if why := restart_problem(directory, conf, profiles, levels=levels):
+            problems[directory] = f"{name}: {why}"
+    return problems
+
+
+def block_startup(store, reason):
+    """Before dispatch, there is no worker to report a refusal. Send one notice here."""
+    from .git_update import _STARTUP_BLOCKED, _notify
+
+    message = f"{_STARTUP_BLOCKED} {reason}"
+    _notify(store, "Claude needs attention", lambda _: f"FLEET ALERT: {message}")
+    raise UpdateError(message)
+
+
+def refuse_startup_prompt(store, rendered, record, adapter, *, incoming=False):
+    if incoming:
+        # The installed coordinator can predate this guard. It runs the target's
+        # render but its own prepare and quiesce. Only inventory on a possible refusal.
+        problems = _startup_problems(rendered, adapter)
+        if not problems:
+            return
+        current = read_current_config(store.root, installation=store.installation)
+        rows = freeze_service_intent(current, adapter, Path(current["supervision"]["directory"]))
+        running = {Path(row["bot_binding"][0]) for row in rows
+                   if row["bot_binding"] and row["disposition"] == "running"}
+        reason = next((why for path, why in problems.items() if path in running), None)
+    else:
+        running = set(_restarting(record))
+        reason = next(iter(_startup_problems(rendered, adapter, running).values()), None) if running else None
+    if reason:
+        block_startup(store, reason)
 
 
 def _restarts_of(record, fleet):
@@ -1543,6 +1617,15 @@ def _quiesce(store, adapter):
             conversion_baseline(store, adapter.package)
     elif read_current_config(store.root, installation=store.installation)["fingerprint"] != record["previous_config"]:
         raise UpdateError("effective configuration changed before quiescence")
+    running = set(_restarting(record)) if not stops_begun(record) and record.get("candidate_render") else set()
+    rendered = read_rendered(store.root, record["candidate_render"]) if running else None
+
+    def check_startup():
+        if rendered and (why := next(iter(_startup_problems(rendered, adapter, running).values()), None)):
+            # The worker owns the alert and safe closure once scheduled work is fenced.
+            _give_up(store, adapter, startup=why)
+
+    check_startup()
     if "update_intent" in record:
         # An observed change permanently invalidates this approval, even if
         # the original bytes are put back before the next continuation.
@@ -1557,6 +1640,7 @@ def _quiesce(store, adapter):
             _refuse_a_change(store, adapter)
         else:
             _settle(store, adapter)
+    check_startup()
     managers = {fleet: context.fleet.manager
                 for fleet, context in _fleets(store.root, record, getattr(adapter, "package", None)).items()}
     # Every running bot is told before any stops: a send that finds a

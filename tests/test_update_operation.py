@@ -1197,7 +1197,8 @@ def test_existing_update_includes_added_native_consumer_in_original_scope(initia
     (bot / "data/.stopped").symlink_to(".stopped")
     added = {"kind": "added", "target": "new.service", "phase": "producers",
              "bot_binding": [str(bot), "worker", str(store.root / "private")]}
-    resident = {"target": "existing.service", "manager": "Linux", "installed": [{"path": "/units/existing.service"}]}
+    resident = {"target": "existing.service", "manager": "Linux", "bot_binding": None,
+                "installed": [{"path": "/units/existing.service"}]}
     if completed_legacy:
         store.record = {"phase": "done", "request_id": "previous-request",
                         "scope": operation.consumer_scope([resident, added])}
@@ -1255,7 +1256,8 @@ def test_software_publication_checks_even_without_a_review_hold(initial_store, m
     monkeypatch.setattr(operation, "_check_connectors", lambda *_: None)
     monkeypatch.setattr(update_job, "observe_restart_notice", lambda *_: False)
     monkeypatch.setattr(git_update, "_held_switch_moved", lambda *_: drift == "switch")
-    rows = [{"target": key, "manager": "Linux", "installed": []} for key in ("b.service", "a.service")]
+    rows = [{"target": key, "manager": "Linux", "installed": [], "bot_binding": None}
+            for key in ("b.service", "a.service")]
     if drift == "enrollment":
         rows[0]["switch"] = "off"
 

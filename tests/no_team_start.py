@@ -185,6 +185,16 @@ class Native(RecordedQuiet):
         elif function == "svc_activation_bot_fence":
             output = "30\tfixture-fence"
         elif function == "svc_activation_bot_ready":
+            # The offline provider has already completed setup in this disposable home.
+            from claudlobby.first_use import _state_file
+            bot = Path(args[1])
+            state = _state_file((bot / "bot.conf").read_text())
+            assert state.resolve().is_relative_to(self.directory.parent.resolve())
+            answers = json.loads(state.read_bytes()) if state.exists() else {"hasCompletedOnboarding": True}
+            if str(bot) not in answers.setdefault("projects", {}):
+                answers["projects"][str(bot)] = {"hasTrustDialogAccepted": True}
+                state.parent.mkdir(exist_ok=True, parents=True)
+                state.write_text(json.dumps(answers))
             output = "session-ready"
         elif function == "session_state":
             # The socket-only probe sees no tmux server in this stand-in.

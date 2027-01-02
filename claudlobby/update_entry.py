@@ -488,7 +488,7 @@ def _render_candidate(store, record, package):
     computer whose committed configuration lists no team.
     """
     from .config_evidence import account_settings_digest
-    from .config_plan import ConfigInputChanged
+    from .config_plan import AccountOverride, ConfigInputChanged
     from .config_staging import render_git_configuration
     from .connector_conversion import rewritten_files
     from .git_update import _FIRST_UPGRADE_PREDECESSOR, _WEBSITE_PREDECESSOR, _WEBSITE_RECOVERY, _website_translation
@@ -540,6 +540,12 @@ def _render_candidate(store, record, package):
         rendered = render_git_configuration(paths, revision=record["target"], root=store.root, package=package,
                                             validation_warning=warnings.append, **options)
     except ConfigInputChanged as exc:
+        # A typed render validates the launch environment before it can
+        # return a candidate. There is no worker to report a refusal yet.
+        if (isinstance(exc, AccountOverride) and intent == "software"
+                and record["before"] != record["target"] and unfinalized_update(record)):
+            from .update_operation import block_startup
+            block_startup(store, str(exc))
         if exc.needs_yes:
             record["needs_yes"] = True
             store.save(record)
@@ -550,6 +556,10 @@ def _render_candidate(store, record, package):
         _require_the_same_files(was, rendered, store.root)
     elif as_published:
         _require_published_inputs(store, record, rendered, account_settings_digest(rendered, package))
+    if record["before"] != record["target"] and unfinalized_update(record):
+        from .supervision_inventory import Adapter
+        from .update_operation import refuse_startup_prompt
+        refuse_startup_prompt(store, rendered, record, Adapter(package), incoming=True)
     record["candidate_render"] = rendered.fingerprint
     record["restart_notice"] = {"on": rendered.effects["restart_notice"]}
     if not record.get("mission_edit"):  # a person waits for that edit alone, and the next update says them
