@@ -31,6 +31,7 @@ The [vault sync rehearsal](../documentation/runbooks/vault-sync.md#rehearsing-it
 - `send_size_probe.py` — builds payloads and scores transcript bytes and paste spans for the pane probe
 - `rehearse-staged-claude-update.sh` — canary for the staged Claude Code update
 - `rehearse-plane-durability.sh` — canary that gates changes to the plane daemon's checkpointing
+- `rehearse_plane_durability.py` — checks Plane ingestion and recovery with an isolated Linux daemon
 - `plane-durability-driver.py` — that canary's client and loss witness
 - `plane-canary-sampler.py` — that canary's passive daemon sampler
 - `plane-canary-compare.py` — that canary's comparator (self-tested)
