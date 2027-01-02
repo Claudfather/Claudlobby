@@ -140,7 +140,9 @@ claudlobby bot move <bot> --to <fleet> # refuses today: Git roster changes are n
 # A manager's acts on one open task (#1481), and the check-in
 claudlobby --json task withdraw TASK_ID --reason "…" --request-id UUID  # terminal withdrawal
 claudlobby --json task escalate TASK_ID --question "…" --request-id UUID  # non-terminal: ask a human; it waits until answered, taken back or the task ends (at most 10 on a task)
+claudlobby --json task escalate TASK_ID --question "…" --choice NAME [LINE] --choice NAME [LINE] [--recommended N] --request-id UUID  # the same, with two to four choices to pick from
 claudlobby --fleet F task question answer QUESTION_ID --text "…"  # a person's answer, at this computer's terminal; the bot that asked is told
+claudlobby --fleet F task question answer QUESTION_ID --choice N [--text "…"]  # take one of its choices, by its number in `task question show`, and add something if you like
 claudlobby --fleet F task question show QUESTION_ID  # the question and its answer; `fleet inbox` lists the IDs
 claudlobby --fleet F task feedback TASK_ID --text "…"  # a person's comment on a task, also one that has ended; the team's lead is told and decides what comes next
 claudlobby --json task question withdraw QUESTION_ID --request-id UUID  # the bot that asked, or the lead, takes it back

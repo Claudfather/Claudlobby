@@ -750,11 +750,11 @@ def question_answers(connected_actions, moment, monkeypatch):  # noqa: F811
             "Origin": actions_door.ORIGIN, "Authorization": "Bearer " + door[8]})
         samples.http("reads/" + name, case, answer, "GET " + READS + suffix)
 
-    def question(words, title="Write the opening times page"):
+    def question(words, title="Write the opening times page", choices=()):
         """A new task with one question on it, and the press that answers it."""
         moment.at += 60
         task = tasks.admit(lead, str(uuid4()), title=title).task_id
-        done = tasks.escalate(lead, str(uuid4()), task, question=words)
+        done = tasks.escalate(lead, str(uuid4()), task, question=words, choices=choices)
         with closing(connect_ro(db_file(root))) as conn:
             asked = [item.event_id for item in list_task_escalations(conn, fleet_uid=ctx.fleet_uid).items
                      if item.task_id == done.task_id]
@@ -780,6 +780,12 @@ def question_answers(connected_actions, moment, monkeypatch):  # noqa: F811
         answers_to_send.forget(root, "example", first["target"]["question_id"])
         ask("the-same-press-with-other-words", "send", {**first, "body": "No."})
         ask("already-answered", "send", {**first, "request_id": str(uuid4()), "body": "No."})
+        offered = task_questions.question_choices([["One shared mailbox", "Everybody reads the same inbox."],
+                                                   ["A mailbox each"]], 1)
+        picked = question("One mailbox or several?", "Set up the shop's mailbox", offered)
+        read("waiting", "a-question-with-choices", "waiting?fleet=example")
+        ask("a-choice-with-something-added", "send", {**picked, "body": "A mailbox each\nFrom Monday."})
+        read("task", "a-choice-that-was-taken", f"tasks/{picked['target']['task_id']}?fleet=example")
         gone = question("Which photo goes on top?")
         ask("too-long", "send", {**gone, "body": "a" * 4001})
         with monkeypatch.context() as held:

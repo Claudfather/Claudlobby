@@ -10,6 +10,7 @@ from ..activation_state import ActivationError
 from ..caller_markers import ANY_FLEET_SETTING, carries
 from ..command_result import CommandFailure, CommandOutput
 from ..plain_words import visible
+from ..task_questions import choices_data, chosen
 
 _STATES = {"waiting": "It waits for an answer.", "answered": "Answered by {by}.", "withdrawn": "Taken back by {by}.",
            "task_ended": "The task has ended.", "passed": "The task moved on, so it no longer waits."}
@@ -33,26 +34,34 @@ def _data(question):
     return {"question_id": question.question_id, "task_id": question.task_id, "asked_at": question.asked_at,
             "asker_uid": asker and asker.uid, "asker_alias": asker and asker.alias, "question": question.question,
             "state": question.state, "ended_by": end and asdict(end.by), "ended_at": end and end.at,
-            "answer": end and end.text, "answer_withheld": bool(end and end.withheld)}
+            "answer": end and end.text, "answer_withheld": bool(end and end.withheld),
+            "choices": choices_data(question.choices), "chosen": chosen(question)}
 
 
 def _lines(question):
     by = question.end.by.alias if question.end else ""
     lines = [f"Question {question.question_id} on task {question.task_id}, from "
              + (question.asker.alias if question.asker else "a bot that nothing here proves"),
-             visible(question.question) or "The words are not kept.", _STATES[question.state].format(by=by)]
+             visible(question.question) or "The words are not kept.",
+             *(f"  {number}. {visible(one.name)}{' (recommended)' if one.recommended else ''}"
+               f"{': ' + visible(one.line) if one.line else ''}" for number, one in enumerate(question.choices, 1)),
+             _STATES[question.state].format(by=by)]
     if question.state == "answered":
         lines.append("The answer's words are not kept." if question.end.withheld else visible(question.end.text))
     return tuple(lines)
 
 
 def _words(args):
-    """The answer as typed, or as the file has it."""
+    """The answer as typed, or as the file has it. None when a choice is taken and nothing is added to it."""
     from ..task_questions import answer_words
     from .message_write import _body
 
     if args.text is not None:
         return answer_words(args.text)
+    if args.file is None:
+        if args.choice is None:
+            raise CommandFailure("invalid_argument", "An answer needs --choice, --text or --file.")
+        return None
     try:
         return answer_words(_body(args).text)
     except CommandFailure as exc:
@@ -105,7 +114,8 @@ def dispatch(args):
                                      runtime_provenance, runtime_release_id)
     from ..task_operations import TaskRecordingError
     from ..task_queries import TaskQueryError
-    from ..task_questions import QuestionClosedError, keeps_words, read_question, withdraw_question
+    from ..task_questions import (QuestionClosedError, answer_words, choice_words, keeps_words, read_question,
+                                  withdraw_question)
     from ..task_state import TaskStateError
     from . import task_left_out as left_out
     from .host_owner import _approve, _terminal
@@ -161,13 +171,17 @@ def dispatch(args):
                 if question.state != "waiting" and (question.end is None
                                                     or question.end.request_id != args.request_id):
                     raise QuestionClosedError(question)
+                if args.choice is not None:
+                    text = answer_words(choice_words(question, args.choice, text))
                 terminal.write("\n".join((*_lines(question), "Your answer:", visible(text))) + "\n")
                 try:
                     _approve(terminal, "ANSWER")
                 except (CommandFailure, EOFError, KeyboardInterrupt) as exc:
                     raise CommandFailure("conflict", _NOT_CONFIRMED) from exc
                 if getattr(args, "left_out", False):
-                    words = (f"--text={text}",) if args.text is not None else ("--file", str(Path(args.file).expanduser().absolute()))
+                    words = ((*(("--choice", str(args.choice)) if args.choice is not None else ()),
+                              *((f"--text={args.text}",) if args.text is not None else
+                                ("--file", str(Path(args.file).expanduser().absolute())) if args.file is not None else ())))
                     again = left_out.command(args, selected.fleet.name, "task", "question", "answer", args.question_id, *words)
                     terminal.write("\n" + left_out.recording("answer.", again) + "\n\n")
         with mutation_admission(root, identity=RuntimeIdentity.current(), expected_release=expected) as release:

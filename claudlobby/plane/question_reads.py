@@ -11,7 +11,7 @@ from uuid import UUID
 
 from ..message_payload import MESSAGE_EMITTER
 from ..task_queries import TaskQueryError
-from ..task_questions import _REF, EMITTER, _end, answer_fields, read_questions
+from ..task_questions import _REF, EMITTER, _end, answer_fields, choices_data, chosen, read_questions
 from ..task_state import _rows
 
 SHOWN = 50
@@ -85,9 +85,12 @@ class _Team:
             return True
 
     def answer(self, question):
+        """The answer as every read of the website shows it, with the choice it took (``chosen``), or None."""
         from ..application_questions import answer_view
 
-        return answer_view(question, self._load()[2]) if question.state == "answered" else None
+        if question.state != "answered":
+            return None
+        return {**answer_view(question, self._load()[2]), "chosen": chosen(question)}
 
     def cannot_answer(self, fields):
         """``fields`` of a waiting question, with ``start_team_first`` when only a running bot could get the answer."""
@@ -135,7 +138,7 @@ def task_questions(conn, task_id, *, root, host_uid, fleet, fleet_uid, waiting=(
             continue
         who, waits = question.asker, question.state == "waiting"
         fields = {"question_id": question.question_id, "asker_uid": who and who.uid, "asker_alias": who and who.alias,
-                  "cannot_answer": None if who or not waits else "not_proven"}
+                  "choices": choices_data(question.choices), "cannot_answer": None if who or not waits else "not_proven"}
         rows.append({**(team.cannot_answer(fields) if waits else fields), "question": question.question,
                      "at": question.asked_at, "state": question.state,
                      "withdrawn_by": question.end.by.alias if question.state == "withdrawn" else None,
@@ -153,8 +156,9 @@ def room_answers(conn, *, root, host_uid, fleet, fleet_uid) -> dict:
         if isinstance(question, TaskQueryError):
             unread = True
         elif question.state == "answered":
-            rows.append({"question_id": question.question_id, "task_id": question.task_id,
-                         "question": question.question, "answer": team.answer(question)})
+            rows.append({"question_id": question.question_id, "task_id": question.task_id, "asked_at": question.asked_at,
+                         "question": question.question, "choices": choices_data(question.choices),
+                         "answer": team.answer(question)})
     return {"answers": rows, "answers_window": {"limit": SHOWN, "truncated": len(refs) > SHOWN, "unread": unread}}
 
 

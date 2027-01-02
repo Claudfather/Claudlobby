@@ -34,6 +34,10 @@ FIELD_POLICY: dict[tuple[str, str], dict] = {
     # `summary`; a metadata-mode capture strips all three together.
     ("task", "reason"): {"class": "CONTENT", "cap": 4_096},
     ("task", "question"): {"class": "CONTENT", "cap": 4_096},
+    # What a question offers to choose from (`task escalate --choice`): two to four choices, each a name and a line,
+    # as compact JSON. Authored text like the question beside it, so the same class and cap. Text and not a list,
+    # because the capture door drops and refuses text only: a team that keeps no words then keeps no choices either.
+    ("task", "choices"): {"class": "CONTENT", "cap": 4_096},
     # `by` is METADATA, deliberately: the card must still name WHO acted after
     # a metadata-mode capture strips the prose beside it ("needs you" with no
     # asker is a question nobody can route). But it is AUTHORED INPUT all the

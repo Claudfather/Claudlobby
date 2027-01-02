@@ -140,8 +140,11 @@ def _register_questions(task_children):
             child.add_argument("--request-id", required=verb != "answer", metavar="UUID",
                                help="Caller-retained canonical UUID for this operation")
         if verb == "answer":
-            words = child.add_mutually_exclusive_group(required=True)
-            words.add_argument("--text", metavar="TEXT", help="The answer, up to 4,000 bytes")
+            child.add_argument("--choice", type=int, metavar="N",
+                               help="Take one of the question's choices, by its number in `task question show`. "
+                                    "--text or --file then adds something to it")
+            words = child.add_mutually_exclusive_group()
+            words.add_argument("--text", metavar="TEXT", help="The answer in your own words, up to 4,000 bytes")
             words.add_argument("--file", metavar="FILE", help="Read the answer from a UTF-8 file")
         child.set_defaults(func=_id_and_words if verb == "answer" else _dispatch, public_command="task.question." + verb)
 
@@ -182,6 +185,11 @@ def register_task_write_subparsers(task_children, assignment_children):
                         "Ask for human guidance on open fleet work")
     escalating.add_argument("task_id", metavar="TASK_ID")
     escalating.add_argument("--question", required=True, metavar="TEXT")
+    escalating.add_argument("--choice", action="append", nargs="+", metavar=("NAME", "LINE"),
+                            help="One way to answer: its name (what a button says), then at most one line about it. "
+                                 "Give it two to four times. The person can always answer in their own words")
+    escalating.add_argument("--recommended", type=int, metavar="N",
+                            help="The number of the choice you would take, counted from 1")
     escalating.add_argument("--by", metavar="ACTOR", help="Provenance, never caller authority")
 
     nudging = _route(task_children, "nudge", "task.nudge",
