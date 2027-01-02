@@ -549,6 +549,8 @@ def test_restored_start_rechecks_bot_settings_before_spawn(native, native_shell,
     pane = script[script.index("BOT_ENV_FILE="):script.index("\nTGTOKEOF") + len("\nTGTOKEOF")]
     plugins = script[script.index('_plugin_failures=""'):script.index("# The last look at Claude")]
     command = next(line for line in script.splitlines() if line.startswith("CLAUDE_CMD="))
+    provider = script[script.index('case "${CLAUDLOBBY_AGENT_CLI-claude}"'):script.index('if [ "$_provider" = codex ]')]
+    handoff = next(line for line in script.splitlines() if line.startswith('_session_command="$CLAUDE_CMD"'))
     launch = script[script.index("# Startup may have waited"):script.index("# Spawn marker")]
     if cut in {"missing_tier", "pane_charter"}:
         (directory / ".env").write_text("EXAMPLE=\n")
@@ -580,7 +582,7 @@ plugin_ensure() { touch "$BOT_DIR/plugin-call"; }
 _sb_plugin_startup_policy=manage
 if [ "$CUT" = plugins ] || [ "$CUT" = lost_plugin ]; then FLEET_PLUGINS_REQUIRED=example@test; fi
 CLAUDE=/bin/echo SESSION_NAME=spawned TMUX_SOCKET=s TMUX_SESSION=example CLAUDE_FLAGS=--approved
-""", admission, tiers, 'seed_claude_profile "$BOT_DIR"', pane, command, plugins, """
+""", admission, provider, tiers, 'seed_claude_profile "$BOT_DIR"', pane, command, handoff, plugins, """
 touch "$CLAUDLOBBY_ROOT/acquired"
 read -r proceed
 seed_claude_profile "$BOT_DIR"

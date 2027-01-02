@@ -875,7 +875,7 @@ TOOLS = {
         "systemd-run", "tail", "tee", "timedatectl", "touch", "tr", "uname", "uptime", "wc", "/usr/bin/systemctl")},
     **{name: "darwin" for name in ("/bin/launchctl", "/usr/bin/last", "/usr/bin/open", "/usr/sbin/sysctl", "/usr/bin/plutil", "/usr/bin/xcode-select", "/usr/sbin/lsof", "gtimeout", "launchctl",
                                    "md5", "pagesize", "shasum", "sw_vers", "vm_stat")},
-    **{name: "user" for name in ("claudron", "npm", "uv")},
+    **{name: "user" for name in ("claudron", "codex", "npm", "uv")},
     "bwrap": "refuses",
     "vcgencmd": "hardware",
     "ssh": "operator",
@@ -931,13 +931,16 @@ UNRESOLVED = {
     "claudlobby/github_signature.py": 4,
     "claudlobby/host_update_operations.py": 1, "claudlobby/infra/spec.py": 2,
     "claudlobby/standalone/supervisor_launchd.py": 1,  # sysctl for the boot ID, selected by SYSCTL_BIN or which
-    "claudlobby/standalone/installation.py": 8,  # inspection reads through the same Git supplied by the card
+    # inspection reads through the same Git supplied by the card; the setup waiter starts the early pass of a finish
+    # with the launcher's own host Python, on the launcher itself, as it starts its status read
+    "claudlobby/standalone/installation.py": 9,
     # openssl, found on a fixed search path, and gh, as check_fleet is handed it
     "claudlobby/key_checks.py": 2,
     "claudlobby/mcp_packages.py": 1,
     # the root steps of `host owner connect`, through sudo and timeout, and its looks: systemctl, install, rm and
-    # loginctl, which systemd and coreutils bring, and tailscale, which the command refuses to start without
-    "claudlobby/owner_address.py": 2,
+    # loginctl, which systemd and coreutils bring, and tailscale, which the command refuses to start without; and a
+    # card's look whether sudo would ask this account for a password, where a computer without sudo gives no answer
+    "claudlobby/owner_address.py": 3,
     # git, on Linux through util-linux's prlimit, and systemd-run with the page browser's service
     "claudlobby/page_picture.py": 2,
     "claudlobby/plane/owner_ingress.py": 1,

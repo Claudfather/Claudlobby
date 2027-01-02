@@ -27,7 +27,7 @@ UNUSED, MORE_UNUSED = "Use the yes that you gave it for \u201c{}\u201d.", "Use {
 #: The card's action, and its exact keys; ``names`` beside them where a person gave some (``mission_read.with_names``).
 ACTION = "add_bot"
 CARD_KEYS = ("asks_first", "bot", "bots", "can", "connected", "expires_at", "fleet", "lead", "leads", "nobody_changes",
-             "nobody_checks", "others", "project", "request_id")
+             "nobody_checks", "others", "project", "request_id", "runs_as")
 
 
 class TeamFileDiffers(AccessDenied):

@@ -703,12 +703,7 @@ def reap_orphan_units(
     return removed
 
 
-def audit_bot(
-    bot: BotConfig, fleet: FleetConfig, paths: Paths, *, home: Path | None = None
-) -> list[Finding]:
-    """Fresh-box self-containment findings for one composed bot. ``home`` (the CLI
-    injects ``Path.home()``) opts the host-tier ``~/.env`` into the F5 rung; the
-    default leaves a personal home untouched."""
+def _settings_findings(bot: BotConfig, fleet: FleetConfig, paths: Paths) -> list[Finding]:
     settings = compose_settings_local(bot, fleet, paths)
     perms = settings.get("permissions", {})
     triples = classify_grants(
@@ -724,7 +719,69 @@ def audit_bot(
         for kind, sev, grant in triples
     ]
     findings.extend(_tier_a_findings(bot.bot_id, settings))
-    findings.extend(_isolation_findings(bot, fleet, paths, home=home))
+    return findings
+
+
+def _native_findings(bot, fleet, paths, layout):
+    from .config_install import change_effect
+    from .config_plan import ConfigPlanBuilder
+    from .config_staging import _stage_equipment
+    from .context import Context
+
+    findings = []
+    directory = paths.bot_runtime(bot.bot_id)
+    hook = layout.private_hook_file(paths, bot.bot_id)
+    kinds = {directory / layout.instructions: "native_instructions",
+             **{directory / relative: "native_settings" for relative in layout.project_policy},
+             directory / layout.skills: "native_skills",
+             directory / "tools": "native_tools"}
+    if hook is not None:
+        kinds[hook] = "native_hooks"
+    try:
+        # Inspect only the declared outputs. Never scan a private home or a
+        # directory substituted for one of the selected regular files.
+        for path, kind in kinds.items():
+            if path.parent.resolve() != path.parent or path.is_symlink() or (
+                    kind not in {"native_skills", "native_tools"} and path.is_dir()):
+                raise ValueError("unexpected native output type")
+        skills = resolve_effective_skills(bot, fleet, paths, is_manager=bot.bot_id in fleet.manager_bots())
+        files, holds = layout.preview_runtime(Context(paths, fleet, {}, bot.bot_id), delay=0,
+                                             skills=skills, cascade=None)
+        if holds:
+            findings.append(Finding(bot.bot_id, "native_runtime_unqualified", FAIL,
+                                    "native execution and isolation still require qualification"))
+        if "native_guidance_conflict" in holds:
+            findings.append(Finding(bot.bot_id, "native_guidance_conflict", FAIL,
+                                    "other guidance can override the bot instructions"))
+        builder = ConfigPlanBuilder(paths.root, effects={})
+        _stage_equipment(builder, bot, fleet, paths, None, {}, skills=skills)
+        for target in layout.policy_files(paths, bot.bot_id)["settings"]:
+            content, mode = files[target]
+            builder.file(target, content.encode(), mode=mode)
+        for path, kind in kinds.items():
+            effect = change_effect(builder.changes[str(path)])
+            if effect != "unchanged":
+                findings.append(Finding(bot.bot_id, kind, FAIL, f"declared native {effect} differs"))
+    except (OSError, ValueError, RuntimeError, KeyError):
+        findings.append(Finding(bot.bot_id, "native_render_unavailable", FAIL,
+                                "cannot compare selected native files"))
+    return findings
+
+
+def audit_bot(
+    bot: BotConfig, fleet: FleetConfig, paths: Paths, *, home: Path | None = None
+) -> list[Finding]:
+    """Fresh-box self-containment findings for one composed bot. ``home`` (the CLI
+    injects ``Path.home()``) opts the host-tier ``~/.env`` into the F5 rung; the
+    default leaves a personal home untouched."""
+    from .agent_cli import for_bot
+
+    layout = for_bot(bot)
+    if layout.claude_compat:
+        findings = _settings_findings(bot, fleet, paths)
+        findings.extend(_isolation_findings(bot, fleet, paths, home=home))
+    else:
+        findings = _native_findings(bot, fleet, paths, layout)
     findings.extend(_path_findings(bot, fleet, paths))
     findings.extend(_value_findings(bot, fleet, paths))
     findings.extend(_env_file_findings(bot, fleet, paths, home=home))

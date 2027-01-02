@@ -287,6 +287,16 @@ def asks_no_password() -> bool:
     return _sudo("-n", "-k", TRUE)[0] == 0
 
 
+def looks_for_no_password() -> bool:
+    """The same look for a card (``runs_as``), which nobody waits at: it never asks, takes no signal, ends after ten
+    seconds at the latest, and answers False on a computer without ``sudo``."""
+    try:
+        return subprocess.run((SUDO, "-n", "-k", TRUE), env=_ENV, cwd="/", stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 @contextmanager
 def administrator(say):
     """The computer's password, always asked anew: a person has it, a program in this account doesn't. Gives a function

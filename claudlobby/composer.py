@@ -1,7 +1,7 @@
 """Template-driven composition.
 
 Reads `templates/claude.md.j2`, loads library files via the frontmatter-aware
-loader, renders the bot's CLAUDE.md. Library files are pure content — the
+loader, renders the bot's instructions. Library files are pure content — the
 template owns all top-level structure.
 """
 
@@ -33,7 +33,7 @@ import jinja2
 import yaml
 from jinja2.sandbox import SandboxedEnvironment
 
-from . import connectors, defaults, dotenv, github_login, mcp_direct, tool_resolve
+from . import agent_cli, connectors, defaults, dotenv, github_login, mcp_direct, tool_resolve
 from . import switches as _switches
 from .boot import BootPolicy, bot_conf_lines, resolve_boot_policy
 from .bot_left import left_rules
@@ -85,6 +85,7 @@ from .loader import (
 )
 from .mcp_resolve import (
     ExpandedMcp,
+    canonical_var_name,
     expand_mcp_entries,
     iter_operator_contract_vars,
     referenced_vars,
@@ -168,6 +169,8 @@ def _compose_expertise(
     for i, area in enumerate(bot.expertise):
         path = paths.find_library_file("expertise", area, ".md")
         if path is None:
+            if not agent_cli.for_bot(bot).claude_compat:
+                raise ValueError(f"bot {bot.bot_id!r}: missing expertise {area!r}")
             continue
         item = parse_expertise_file(path)
         if item is None:
@@ -278,10 +281,25 @@ def compose_mcp_json(bot: BotConfig, paths: Paths) -> dict:
     what the arguments written here carry and what it does with them. A server
     reached by address (``url``) is written as it is.
     """
+    return {"mcpServers": {key: item.definition for key, item in resolve_mcp_servers(bot, paths).items()}}
+
+
+@dataclass(frozen=True)
+class ResolvedServer:
+    """One launcher definition and its matching source metadata. No credential values."""
+
+    definition: dict
+    source: connectors.Server
+    public_arguments: frozenset[str]
+    wrapper_variables: frozenset[str]
+
+
+def resolve_mcp_servers(bot: BotConfig, paths: Paths) -> dict[str, ResolvedServer]:
+    """Keep instance identities and launcher arguments identical for both providers."""
     from .mcp_grammar import grammar
 
     launcher = str(paths.package.runtime_native / mcp_direct.LAUNCHER_FILENAME)
-    merged: dict = {"mcpServers": {}}
+    merged = {}
     wired = connectors.wired(paths, bot.connectors)
     identities = _mcp_identities_by_fragment([entry for entry, _server in wired])
     for entry, server in wired:
@@ -340,7 +358,20 @@ def compose_mcp_json(bot: BotConfig, paths: Paths) -> dict:
                 instance_config["command"] = launcher
                 instance_config["args"] = [*launch, "--", command, *instance_config.get("args", [])]
 
-            merged["mcpServers"][output_name] = instance_config
+            contract = server.keys
+            public_args = frozenset(
+                canonical_var_name(key, contract, entry, identity.instance)
+                for key, meta in contract.items()
+                if isinstance(meta, dict) and meta.get("secret") is False
+                and meta.get("provided_by") != "composer"
+            )
+            # An installed wrapper can read its own declared inputs without
+            # mentioning them in the wrapped server's argv or environment.
+            wrapper_vars = frozenset(
+                var.canonical_name for var in iter_operator_contract_vars(contract, entry, shipped=server.shipped)
+                if var.instance in (None, identity.instance)
+            ) if wrapper else frozenset()
+            merged[output_name] = ResolvedServer(instance_config, server, public_args, wrapper_vars)
 
     return merged
 
@@ -1081,45 +1112,20 @@ def _claude_flags(bot: BotConfig) -> list[str]:
     return flags
 
 
-def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
-                     *, cascade: dict | None = None) -> str:
-    """Render one bot's bot.conf (env exports sourced at startup); returns the file text.
-
-    ``cascade`` is the fleet's resolved ``.env`` tier cascade, threaded by
-    ``compose_fleet`` so one generate reads the resolver once. A caller with
-    none (``generate --bot``, ``diff``, a test) gets it resolved here, which
-    keeps THIS function the single definition of what lands in bot.conf — a
-    diff that resolved differently from a generate would report drift that
-    does not exist.
-    """
+def _bot_identity_lines(bot: BotConfig, fleet: FleetConfig, paths: Paths) -> list[str]:
     # Defense-in-depth: validate identifiers embedded in double-quoted lines
     # that require shell variable expansion ($HOME, $CLAUDLOBBY_ROOT).
     if not _SAFE_NAME_RE.match(bot.bot_id):
         raise ValueError(f"bot_id {bot.bot_id!r} contains shell-unsafe characters")
     if not _SAFE_NAME_RE.match(bot.name):
         raise ValueError(f"bot name {bot.name!r} contains shell-unsafe characters")
-    # Resolved once, consumed by both the state-dir path and the handle export
-    # below — a second hand-rolled `handle or bot_id` here is exactly the drift
-    # that produced #1097/#1107. `tg_channel_handle` is None for a bot with no
-    # Telegram channel; `tg_handle` is the slug, which the state-dir path always
-    # needs a value for even then.
-    tg_channel_handle = telegram_handle(bot)
-    tg_handle = tg_channel_handle or bot.bot_id
-    if not _TELEGRAM_HANDLE_RE.match(tg_handle):
-        raise ValueError(
-            f"telegram handle {tg_handle!r} contains shell-unsafe characters"
-        )
-
-    ctx = _bot_template_context(bot, fleet, paths)
     bot_dir = paths.bot_runtime(bot.bot_id)
-    config_dir = str(account_settings_path(bot, fleet, paths).parent)
-
     bot_dir_line = f"BOT_DIR={_root_anchored(bot_dir, paths)}"
     # BOT_SERVICE is the bot's host-wide-unique, fleet-prefixed identity. It
     # names the systemd/launchd unit AND the per-bot tmux server socket — one
     # value, two of the three identity axes (the third is the dir-slug session).
     bot_service = f"{fleet.service_prefix}.{bot.bot_id}"
-    lines = [
+    return [
         f"# Generated by claudlobby — do not hand-edit. Edit fleet.yaml or the team's own library, then run {APPLY_SETTINGS}.",
         f"# Bot: {bot.bot_id}",
         "",
@@ -1136,43 +1142,18 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
         f"TMUX_SOCKET={_shq(bot_service)}",
         f"BOT_LABEL={_shq(bot.bot_id.upper())}",
         bot_dir_line,
-        # Exported, unlike the bot.conf vars above: claudlobby/_runtime_scripts/ reads those from the
-        # file via bot_conf_get, but this one must reach the `claude` CHILD
-        # process environment. The telegram plugin resolves its state dir from
-        # process.env.TELEGRAM_STATE_DIR and silently falls back to the shared
-        # ~/.claude/channels/telegram when unset — which parks bot.pid outside
-        # this bot's dir, and the plugin enforces a singleton per state dir, so
-        # only one bot per host can then hold a poller. lib-common.sh's ownership
-        # check greps the poller's environ for this exact KEY=VALUE, so the
-        # export is a contract between compositor and consumer (#976).
-        f'export TELEGRAM_STATE_DIR="$HOME/{telegram_channel_rel(tg_handle)}"',
-        "",
-        "# Claude Code config dir (multi-account support)",
     ]
-    # A custom default needs the same selector as a named account. Leave the
-    # conventional default unset: Claude distinguishes implicit and explicit dirs.
-    if bot.account != "default" or config_dir != str(Path.home() / ".claude"):
-        lines.append(f"CLAUDE_CONFIG_DIR={_shq(config_dir)}")
-    else:
-        lines.append(f"# CLAUDE_CONFIG_DIR={_shq(config_dir)}  # default account")
-    lines.append("")
 
-    lines.append(f"CLAUDE_FLAGS={_shq(' '.join(_claude_flags(bot)))}")
-    lines.append("")
 
-    # Prompt suggestions — off by default for headless bots.
-    lines.append(
-        f"export CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION={_shq(str(bot.prompt_suggestions).lower())}"
-    )
-    # Headless traffic trim — kills the satisfaction survey, /bug, Sentry
-    # error reporting, and the auto-updater (claudlobby self-manages updates).
-    # Granular by design: see HEADLESS_TRIM_VARS / RC_KILLING_ENV_VARS for why
-    # the umbrella vars stay off (they break remote-control, #533). Presence
-    # flags — an override to false omits them, never emits "=0".
-    if bot.disable_nonessential_traffic:
-        for var in HEADLESS_TRIM_VARS:
-            lines.append(f"export {var}=1")
-    lines.append("")
+def fleet_charter(fleet: FleetConfig, paths: Paths) -> Path | None:
+    """Use the same validated paragraph and file pair for service and restore."""
+    if fleet.mission and fleet.mission_file:
+        return paths.fleet_config_dir / fleet.mission_file
+    return None
+
+
+def _fleet_identity_lines(bot: BotConfig, fleet: FleetConfig, paths: Paths) -> list[str]:
+    lines = []
     lines.append("# Exports for skills + scripts")
     lines.append(f"export FLEET_NAME={_shq(fleet.name)}")
     # #2145 §2.2: the doors derive the caller's session uid from its agent CLI's
@@ -1192,54 +1173,14 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
     # fleet-relative path (secret-file paths, per-bot MCP build dirs) anchors on
     # it and moves with the fleet instead of dangling after a re-nest.
     lines.append(f"export FLEET_ROOT={_root_anchored(paths.fleet_config_dir, paths)}")
-    if fleet.mission_file and fleet.mission:
-        # Gated on the PAIR, mirroring the CLAUDE.md section: in the
-        # pairing-forbidden state (file without paragraph) no composed prose
-        # references the var, so emitting it would dangle. Resolved at
-        # compose time (the config field stays fleet-relative): consumers
-        # just read the path — no bot has to re-derive the fleet layout,
-        # which breaks in vault mode. Same anchored-path pattern as
-        # FLEET_STATE_PATH above.
-        charter_path = paths.fleet_config_dir / fleet.mission_file
-        lines.append(f"export FLEET_MISSION_FILE={_shq(str(charter_path))}")
-    chat_id = ctx["TELEGRAM_GROUP_CHAT_ID"]
-    if chat_id:
-        lines.append(f"export TELEGRAM_GROUP_CHAT_ID={_shq(str(chat_id))}")
-    if bot.telegram.token_env:
-        lines.append(f"export TELEGRAM_TOKEN_ENV_NAME={_shq(bot.telegram.token_env)}")
-    if bot.telegram.require_mention is not None:
-        lines.append(
-            f"export TELEGRAM_REQUIRE_MENTION={_shq(str(bot.telegram.require_mention).lower())}"
-        )
-    # Resolved, not raw: a fleet that relies on the documented "handle defaults
-    # to bot_id" otherwise composes no handle at all, and every consumer reading
-    # this variable then classifies a live channel bot as non-channel (#1097,
-    # #1107). A bot with no Telegram channel still emits nothing — that is the
-    # signal `bridge_state`'s `no_handle` and #901's gate contract rest on.
-    if tg_channel_handle:
-        lines.append(f"export TELEGRAM_BOT_HANDLE={_shq(tg_channel_handle)}")
+    if charter := fleet_charter(fleet, paths):
+        lines.append(f"export FLEET_MISSION_FILE={_shq(str(charter))}")
+    return lines
 
-    # Model strategy — config-driven model escalation / compaction / subagent models.
-    if bot.model_strategy:
-        ms = bot.model_strategy
-        lines.append("")
-        lines.append("# Model strategy")
-        if ms.base:
-            lines.append(f"export MODEL_STRATEGY_BASE={_shq(ms.base)}")
-        if ms.escalate_to:
-            lines.append(f"export MODEL_STRATEGY_ESCALATE_TO={_shq(ms.escalate_to)}")
-        if ms.escalate_when:
-            lines.append(
-                f"export MODEL_STRATEGY_ESCALATE_WHEN={_shq(ms.escalate_when)}"
-            )
-        if ms.compact_when:
-            lines.append(f"export MODEL_STRATEGY_COMPACT_WHEN={_shq(ms.compact_when)}")
-        # Subagent model preferences (from raw extras)
-        for key in ("explore", "plan", "general"):
-            val = ms.raw.get(key)
-            if val:
-                lines.append(f"export MODEL_STRATEGY_{key.upper()}={_shq(val)}")
 
+def _operating_policy_lines(bot: BotConfig, fleet: FleetConfig, paths: Paths, cascade: dict | None) -> list[str]:
+    """Shared fleet policy read by the host, independent of the interactive CLI."""
+    lines = []
     # Observability — pulse interval and the watchdog thresholds.
     # Values may be None when system defaults are disabled via system_defaults: false.
     # The block is UNCONDITIONAL since chunk M-A (#1481): the dispatch
@@ -1385,6 +1326,116 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
                     f"export BRIEFING_SECTIONS_{slot.upper()}="
                     f"{_shq(' '.join(sections))}"
                 )
+
+    return lines
+
+
+def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
+                     *, cascade: dict | None = None) -> str:
+    """Render one bot's bot.conf (env exports sourced at startup); returns the file text.
+
+    ``cascade`` is the fleet's resolved ``.env`` tier cascade, threaded by
+    ``compose_fleet`` so one generate reads the resolver once. A caller with
+    none (``generate --bot``, ``diff``, a test) gets it resolved here, which
+    keeps THIS function the single definition of what lands in bot.conf — a
+    diff that resolved differently from a generate would report drift that
+    does not exist.
+    """
+    lines = _bot_identity_lines(bot, fleet, paths)
+    # Resolved once, consumed by both the state-dir path and the handle export
+    # below — a second hand-rolled `handle or bot_id` here is exactly the drift
+    # that produced #1097/#1107. `tg_channel_handle` is None for a bot with no
+    # Telegram channel; `tg_handle` is the slug, which the state-dir path always
+    # needs a value for even then.
+    tg_channel_handle = telegram_handle(bot)
+    tg_handle = tg_channel_handle or bot.bot_id
+    if not _TELEGRAM_HANDLE_RE.match(tg_handle):
+        raise ValueError(
+            f"telegram handle {tg_handle!r} contains shell-unsafe characters"
+        )
+
+    ctx = _bot_template_context(bot, fleet, paths)
+    bot_dir = paths.bot_runtime(bot.bot_id)
+    config_dir = str(account_settings_path(bot, fleet, paths).parent)
+
+    lines.extend([
+        # Exported, unlike the bot.conf vars above: claudlobby/_runtime_scripts/ reads those from the
+        # file via bot_conf_get, but this one must reach the `claude` CHILD
+        # process environment. The telegram plugin resolves its state dir from
+        # process.env.TELEGRAM_STATE_DIR and silently falls back to the shared
+        # ~/.claude/channels/telegram when unset — which parks bot.pid outside
+        # this bot's dir, and the plugin enforces a singleton per state dir, so
+        # only one bot per host can then hold a poller. lib-common.sh's ownership
+        # check greps the poller's environ for this exact KEY=VALUE, so the
+        # export is a contract between compositor and consumer (#976).
+        f'export TELEGRAM_STATE_DIR="$HOME/{telegram_channel_rel(tg_handle)}"',
+        "",
+        "# Claude Code config dir (multi-account support)",
+    ])
+    # A custom default needs the same selector as a named account. Leave the
+    # conventional default unset: Claude distinguishes implicit and explicit dirs.
+    if bot.account != "default" or config_dir != str(Path.home() / ".claude"):
+        lines.append(f"CLAUDE_CONFIG_DIR={_shq(config_dir)}")
+    else:
+        lines.append(f"# CLAUDE_CONFIG_DIR={_shq(config_dir)}  # default account")
+    lines.append("")
+
+    lines.append(f"CLAUDE_FLAGS={_shq(' '.join(_claude_flags(bot)))}")
+    lines.append("")
+
+    # Prompt suggestions — off by default for headless bots.
+    lines.append(
+        f"export CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION={_shq(str(bot.prompt_suggestions).lower())}"
+    )
+    # Headless traffic trim — kills the satisfaction survey, /bug, Sentry
+    # error reporting, and the auto-updater (claudlobby self-manages updates).
+    # Granular by design: see HEADLESS_TRIM_VARS / RC_KILLING_ENV_VARS for why
+    # the umbrella vars stay off (they break remote-control, #533). Presence
+    # flags — an override to false omits them, never emits "=0".
+    if bot.disable_nonessential_traffic:
+        for var in HEADLESS_TRIM_VARS:
+            lines.append(f"export {var}=1")
+    lines.append("")
+    lines.extend(_fleet_identity_lines(bot, fleet, paths))
+    chat_id = ctx["TELEGRAM_GROUP_CHAT_ID"]
+    if chat_id:
+        lines.append(f"export TELEGRAM_GROUP_CHAT_ID={_shq(str(chat_id))}")
+    if bot.telegram.token_env:
+        lines.append(f"export TELEGRAM_TOKEN_ENV_NAME={_shq(bot.telegram.token_env)}")
+    if bot.telegram.require_mention is not None:
+        lines.append(
+            f"export TELEGRAM_REQUIRE_MENTION={_shq(str(bot.telegram.require_mention).lower())}"
+        )
+    # Resolved, not raw: a fleet that relies on the documented "handle defaults
+    # to bot_id" otherwise composes no handle at all, and every consumer reading
+    # this variable then classifies a live channel bot as non-channel (#1097,
+    # #1107). A bot with no Telegram channel still emits nothing — that is the
+    # signal `bridge_state`'s `no_handle` and #901's gate contract rest on.
+    if tg_channel_handle:
+        lines.append(f"export TELEGRAM_BOT_HANDLE={_shq(tg_channel_handle)}")
+
+    # Model strategy — config-driven model escalation / compaction / subagent models.
+    if bot.model_strategy:
+        ms = bot.model_strategy
+        lines.append("")
+        lines.append("# Model strategy")
+        if ms.base:
+            lines.append(f"export MODEL_STRATEGY_BASE={_shq(ms.base)}")
+        if ms.escalate_to:
+            lines.append(f"export MODEL_STRATEGY_ESCALATE_TO={_shq(ms.escalate_to)}")
+        if ms.escalate_when:
+            lines.append(
+                f"export MODEL_STRATEGY_ESCALATE_WHEN={_shq(ms.escalate_when)}"
+            )
+        if ms.compact_when:
+            lines.append(f"export MODEL_STRATEGY_COMPACT_WHEN={_shq(ms.compact_when)}")
+        # Subagent model preferences (from raw extras)
+        for key in ("explore", "plan", "general"):
+            val = ms.raw.get(key)
+            if val:
+                lines.append(f"export MODEL_STRATEGY_{key.upper()}={_shq(val)}")
+
+    lines.extend(_operating_policy_lines(bot, fleet, paths, cascade))
 
     # Ecosystem — the per-bot clauDNA root (an invariant, #2145 F14; bot.conf is
     # sourced after the .env tiers, so it wins), then the optional pins.
@@ -1625,7 +1676,7 @@ def _render_startup_prompt(prompt: str, bot: BotConfig, fleet: FleetConfig) -> s
 # ----------------------------------------------------------------------
 
 
-def _scheduler_tool_path(paths: Paths | None = None) -> str:
+def _scheduler_tool_path(paths: Paths | None = None, *, account_home: Path | None = None) -> str:
     """PATH for composed timer units so their jobs can resolve fleet tools.
 
     systemd and launchd hand a scheduled job a minimal PATH that excludes
@@ -1649,7 +1700,7 @@ def _scheduler_tool_path(paths: Paths | None = None) -> str:
     if installation is not None:
         from .standalone.installation import managed_browser_environment
         managed = managed_browser_environment(installation)
-    home = Path(managed["HOME"]) if managed is not None else Path.home()
+    home = Path(managed["HOME"]) if managed is not None else (account_home or Path.home())
     cli = selected_cli(installation=installation) if installation is not None else selected_cli()
     segments = [
         str(cli.parent),
@@ -2448,8 +2499,17 @@ def composed_text_sources(
     return out
 
 
-def compose_claude_md(bot: BotConfig, fleet: FleetConfig, paths: Paths) -> str:
+def compose_claude_md(bot: BotConfig, fleet: FleetConfig, paths: Paths,
+                      fleet_ops_body: str | None = None) -> str:
     """Compose one bot's CLAUDE.md from expertise, voice, protocols, and guardrails; returns the markdown."""
+    if fleet_ops_body is None:
+        fleet_ops_body = compose_fleet_ops_orientation(bot, fleet, paths)
+    return _compose_instructions(bot, fleet, paths, fleet_ops_body)
+
+
+def _compose_instructions(bot: BotConfig, fleet: FleetConfig, paths: Paths,
+                          fleet_ops_body: str) -> str:
+    """Render all template slots using the selected bot's operating guide."""
     ctx = _bot_template_context(bot, fleet, paths)
 
     title_label, expertise_body = _compose_expertise(bot, paths, ctx)
@@ -2457,6 +2517,8 @@ def compose_claude_md(bot: BotConfig, fleet: FleetConfig, paths: Paths) -> str:
     voice_item: LibraryItem | None = None
     if bot.voice:
         voice_path = paths.find_voice_file(bot.voice)
+        if voice_path is None and not agent_cli.for_bot(bot).claude_compat:
+            raise ValueError(f"bot {bot.bot_id!r}: missing voice {bot.voice!r}")
         if voice_path is not None:
             voice_item = load_voice(voice_path)
             if voice_item is not None:
@@ -2542,6 +2604,7 @@ def compose_claude_md(bot: BotConfig, fleet: FleetConfig, paths: Paths) -> str:
     env = _build_jinja_env(paths)
     template = env.get_template("claude.md.j2")
     rendered = template.render(
+        cli=agent_cli.for_bot(bot),
         bot=bot,
         fleet=fleet,
         title_label=title_label,
@@ -2555,7 +2618,7 @@ def compose_claude_md(bot: BotConfig, fleet: FleetConfig, paths: Paths) -> str:
         fleet_mission_extra=fleet_mission_extra,
         org_structure=org_structure,
         privilege_runners=privilege_runners,
-        fleet_ops_body=compose_fleet_ops_orientation(bot, fleet, paths),
+        fleet_ops_body=fleet_ops_body,
         shared_docs_path=str(paths.shared_docs) if paths.shared_docs else None,
         **claude_md_items(bot, paths, ctx, protocol_names=protocol_names),
     )
@@ -3237,58 +3300,30 @@ def _assert_grant_superset(bot_id: str, legacy: list[str], new: list[str]) -> No
         )
 
 
-def compose_settings_local(
-    bot: BotConfig,
-    fleet: FleetConfig,
-    paths: Paths,
-    mcp_server_names: list[str] | None = None,
-    *, published=None,
-) -> dict:
-    """Generate .claude/settings.local.json with memory dir, sibling isolation, tools, sandbox, and hooks.
+# Operator-only doors, destructive or deciding for a human, are never bot
+# equipment. These narrow command denies catch ordinary direct invocations
+# before the CLI guard; native ancestry still supplies the selected-host
+# accidental-context check. A bot's own permission verbs (request, check,
+# show) stay reachable.
+OPERATOR_ONLY_DENY = (
+    "Bash(claudlobby bot remove *)", "Bash(claudlobby * bot remove *)",
+    "Bash(claudlobby fleet move *)", "Bash(claudlobby * fleet move *)",
+    "Bash(claudlobby host job run *)", "Bash(claudlobby * host job run *)",
+    "Bash(claudlobby host repos pull *)", "Bash(claudlobby * host repos pull *)",
+    "Bash(claudlobby host channels approve*)", "Bash(claudlobby * host channels approve*)",
+    "Bash(claudlobby host owner *)", "Bash(claudlobby * host owner *)",
+    "Bash(claudlobby task permission approve*)", "Bash(claudlobby * task permission approve*)",
+    "Bash(claudlobby task permission decline*)", "Bash(claudlobby * task permission decline*)",
+    "Bash(claudlobby task permission revoke*)", "Bash(claudlobby * task permission revoke*)",
+    "Bash(claudlobby task question answer*)", "Bash(claudlobby * task question answer*)",
+)
 
-    ``mcp_server_names`` is the bot's composed project MCP-server set (the keys of
-    :func:`compose_mcp_json`), threaded in from :func:`compose_bot` so it is computed
-    once. When non-empty it is emitted as ``enabledMcpjsonServers`` — a per-server trust
-    allowlist that pre-approves exactly the fleet-configured servers, so a headless
-    ``claude`` boot never stalls on the interactive MCP-approval prompt (``--permission-mode
-    auto`` does not answer it). Because this file is fully overwritten every generate, this
-    key is what makes MCP trust durable: it is re-derived each run rather than preserved as
-    runtime state. The set comes from fleet config, not the on-disk ``.mcp.json``, so a
-    server absent from fleet config stays untrusted and a regenerate drops any entry added
-    to the on-disk file (fails closed). The blanket ``enableAllProjectMcpServers`` is
-    deliberately NOT emitted: it would trust any server present on disk, including one
-    carried by a checked-out repo's ``.mcp.json``.
-    """
-    bot_dir = paths.bot_runtime(bot.bot_id)
-    memory_dir = str(bot_dir / "memory")
 
-    settings: dict = {
-        "autoMemoryDirectory": memory_dir,
-        # The data root's developer guide is outside the bot's sealed release.
-        # Exclude only that file, preserving bot and project instructions (#2057).
-        "claudeMdExcludes": [str(paths.root / "CLAUDE.md")],
-    }
-
+def resolve_tool_permissions(bot: BotConfig, fleet: FleetConfig, paths: Paths, *,
+                             effective_skills: list[str] | None = None, published=None) -> dict[str, list[str]]:
+    """Resolve the shared grant layers before translating to a CLI's enforcement mechanisms."""
     # Build permissions block — layered composition
-    deny_patterns: list[str] = []
-
-    # Operator-only doors, destructive or deciding for a human, are never bot
-    # equipment. These narrow command denies catch ordinary direct invocations
-    # before the CLI guard; native ancestry still supplies the selected-host
-    # accidental-context check. A bot's own permission verbs (request, check,
-    # show) stay reachable.
-    deny_patterns.extend((
-        "Bash(claudlobby bot remove *)", "Bash(claudlobby * bot remove *)",
-        "Bash(claudlobby fleet move *)", "Bash(claudlobby * fleet move *)",
-        "Bash(claudlobby host job run *)", "Bash(claudlobby * host job run *)",
-        "Bash(claudlobby host repos pull *)", "Bash(claudlobby * host repos pull *)",
-        "Bash(claudlobby host channels approve*)", "Bash(claudlobby * host channels approve*)",
-        "Bash(claudlobby host owner *)", "Bash(claudlobby * host owner *)",
-        "Bash(claudlobby task permission approve*)", "Bash(claudlobby * task permission approve*)",
-        "Bash(claudlobby task permission decline*)", "Bash(claudlobby * task permission decline*)",
-        "Bash(claudlobby task permission revoke*)", "Bash(claudlobby * task permission revoke*)",
-        "Bash(claudlobby task question answer*)", "Bash(claudlobby * task question answer*)",
-    ))
+    deny_patterns = list(OPERATOR_ONLY_DENY)
 
     # Workers may not raise their own privileges; the fleet manager may.
     is_manager = bot.bot_id in fleet.manager_bots()
@@ -3411,7 +3446,8 @@ def compose_settings_local(
     # protocols and integrations, spec §10 — computed once and shared with
     # layer 5b so a required skill is granted exactly like a declared one,
     # never only linked (cycle-1 B8)).
-    effective_skills = resolve_effective_skills(bot, fleet, paths, is_manager=is_manager)
+    if effective_skills is None:
+        effective_skills = resolve_effective_skills(bot, fleet, paths, is_manager=is_manager)
     allow_patterns.extend(_resolve_skill_permissions(effective_skills))
     _append_unique(allow_patterns, _resolve_resume_permission(bot, fleet, paths, effective_skills))
 
@@ -3511,6 +3547,42 @@ def compose_settings_local(
         permissions["ask"] = ask_patterns
     if allow_patterns:
         permissions["allow"] = allow_patterns
+    return permissions
+
+
+def compose_settings_local(
+    bot: BotConfig,
+    fleet: FleetConfig,
+    paths: Paths,
+    mcp_server_names: list[str] | None = None,
+    *, published=None,
+) -> dict:
+    """Generate .claude/settings.local.json with memory dir, sibling isolation, tools, sandbox, and hooks.
+
+    ``mcp_server_names`` is the bot's composed project MCP-server set (the keys of
+    :func:`compose_mcp_json`), threaded in from :func:`compose_bot` so it is computed
+    once. When non-empty it is emitted as ``enabledMcpjsonServers`` — a per-server trust
+    allowlist that pre-approves exactly the fleet-configured servers, so a headless
+    ``claude`` boot never stalls on the interactive MCP-approval prompt (``--permission-mode
+    auto`` does not answer it). Because this file is fully overwritten every generate, this
+    key is what makes MCP trust durable: it is re-derived each run rather than preserved as
+    runtime state. The set comes from fleet config, not the on-disk ``.mcp.json``, so a
+    server absent from fleet config stays untrusted and a regenerate drops any entry added
+    to the on-disk file (fails closed). The blanket ``enableAllProjectMcpServers`` is
+    deliberately NOT emitted: it would trust any server present on disk, including one
+    carried by a checked-out repo's ``.mcp.json``.
+    """
+    bot_dir = paths.bot_runtime(bot.bot_id)
+    memory_dir = str(bot_dir / "memory")
+
+    settings: dict = {
+        "autoMemoryDirectory": memory_dir,
+        # The data root's developer guide is outside the bot's sealed release.
+        # Exclude only that file, preserving bot and project instructions (#2057).
+        "claudeMdExcludes": [str(paths.root / "CLAUDE.md")],
+    }
+
+    permissions = resolve_tool_permissions(bot, fleet, paths, published=published)
     if permissions:
         settings["permissions"] = permissions
 
@@ -3750,6 +3822,8 @@ def render_bot_files(
     boot_delay_s: int | None = None,
     cascade: dict | None = None,
     published=None,
+    project_only: bool = False,
+    fleet_ops_body: str | None = None,
 ) -> dict[str, RenderedFile | None]:
     """Render and validate bot-relative artifacts without changing files or config.
 
@@ -3757,42 +3831,93 @@ def render_bot_files(
     elsewhere. None means an optional git artifact must be absent. Links and
     Telegram state are reconciled separately by their owners.
     """
-    from .path_audit import (
-        _wiring_files, _without_deny_rules, assert_bot_sources, improper_fleet_paths,
-    )
-    from .shown_text import shown_path
+    files = render_runtime_files(bot, fleet, paths, boot_delay_s=boot_delay_s, cascade=cascade,
+                                 published=published, project_only=project_only)
+    if fleet_ops_body is None:
+        fleet_ops_body = compose_fleet_ops_orientation(bot, fleet, paths)
+    files.update(render_equipment_files(bot, fleet, paths, fleet_ops_body))
+    return files
+
+
+class InstructionLimitExceeded(ValueError):
+    """Only the size and public file name belong in this diagnostic."""
+
+
+def render_equipment_files(bot: BotConfig, fleet: FleetConfig, paths: Paths,
+                           fleet_ops_body: str) -> dict[str, RenderedFile]:
+    """Instructions and executable tools only. This has no launch authority."""
+    layout = agent_cli.for_bot(bot)
+    bot_dir = paths.assert_writable(paths.bot_runtime(bot.bot_id))
+    instructions = (compose_claude_md if layout.claude_compat else _compose_instructions)(
+        bot, fleet, paths, fleet_ops_body)
+    # The default project instruction budget covers the entire discovery chain.
+    # This checks the bot file alone. Parent and override discovery is a native check.
+    if layout.instruction_limit is not None:
+        size = len(instructions.encode())
+        if size > layout.instruction_limit:
+            raise InstructionLimitExceeded(
+                f"bot {bot.bot_id!r}: {layout.instructions} exceeds {layout.instruction_limit} bytes "
+                f"({size} bytes rendered). Shorten the selected instructions.")
+    files = {layout.instructions: RenderedFile(instructions)}
+    files.update({
+        f"tools/{name}": rendered
+        for name, rendered in _rendered_tools(compose_tool_outputs(bot, fleet, paths, bot_dir)).items()
+    })
+    _check_rendered_paths(bot, fleet, paths, bot_dir, files)
+    return files
+
+
+def render_runtime_files(
+    bot: BotConfig,
+    fleet: FleetConfig,
+    paths: Paths,
+    *,
+    boot_delay_s: int | None = None,
+    cascade: dict | None = None,
+    project_only: bool = False,
+    published=None,
+) -> dict[str, RenderedFile | None]:
+    """Only the supported execution adapter may supply settings and launch files."""
+    from .path_audit import assert_bot_sources
+
+    if bot.agent_cli != "claude":
+        raise ValueError(f"bot {bot.bot_id!r}: no execution adapter for {bot.agent_cli!r}")
 
     bot_dir = paths.assert_writable(paths.bot_runtime(bot.bot_id))
     for name in (".claude", ".claude/skills", ".cli", ".cli/bin", "memory", "projects",
                  "data", "data/events", "logs", "tools"):
         paths.assert_writable(bot_dir / name)
     assert_bot_sources(bot, fleet, paths, _load_bot_fragments(bot, paths))
-    if boot_delay_s is None:
-        boot_delay_s = bot_boot_delay_s(bot, fleet, paths)
-
     mcp = compose_mcp_json(bot, paths)
     files: dict[str, RenderedFile | None] = {
-        "CLAUDE.md": RenderedFile(compose_claude_md(bot, fleet, paths)),
         ".mcp.json": RenderedFile(json.dumps(mcp, indent=2) + "\n"),
-        "bot.conf": RenderedFile(compose_bot_conf(bot, fleet, paths, cascade=cascade)),
         ".claude/settings.local.json": RenderedFile(json.dumps(
             compose_settings_local(bot, fleet, paths, list(mcp["mcpServers"]), published=published),
             indent=2,
         ) + "\n"),
-        f"{fleet.service_prefix}.{bot.bot_id}.service": RenderedFile(
-            compose_systemd_unit(bot, fleet, paths, boot_delay_s=boot_delay_s)),
-        f"{fleet.service_prefix}.{bot.bot_id}.plist": RenderedFile(
-            compose_launchd_plist(bot, fleet, paths)),
     }
+    if not project_only:
+        if boot_delay_s is None:
+            boot_delay_s = bot_boot_delay_s(bot, fleet, paths)
+        files["bot.conf"] = RenderedFile(compose_bot_conf(
+            bot, fleet, paths, cascade=cascade))
+        label = f"{fleet.service_prefix}.{bot.bot_id}"
+        files[label + ".service"] = RenderedFile(
+            compose_systemd_unit(bot, fleet, paths, boot_delay_s=boot_delay_s))
+        files[label + ".plist"] = RenderedFile(compose_launchd_plist(bot, fleet, paths))
     for name, content in (
         (GITCONFIG_FILENAME, compose_bot_gitconfig(bot, paths, fleet.name)),
         (GH_APP_IDENTITY_FILENAME, compose_bot_gitconfig_app_identity(bot)),
     ):
         files[name] = RenderedFile(content) if content is not None else None
-    files.update({
-        f"tools/{name}": rendered
-        for name, rendered in _rendered_tools(compose_tool_outputs(bot, fleet, paths, bot_dir)).items()
-    })
+    _check_rendered_paths(bot, fleet, paths, bot_dir, files)
+    return files
+
+
+def _check_rendered_paths(bot, fleet, paths, bot_dir, files):
+    from .path_audit import _wiring_files, _without_deny_rules, improper_fleet_paths
+    from .shown_text import shown_path
+
     for name in files:
         paths.assert_writable(bot_dir / name)
 
@@ -3813,7 +3938,6 @@ def render_bot_files(
             f"bot {bot.bot_id!r}: improper absolute fleet path(s) in rendered wiring:\n"
             + "\n".join(findings)
         )
-    return files
 
 
 def compose_bot(

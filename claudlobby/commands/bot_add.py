@@ -11,6 +11,9 @@ def _lines(plan):
     yield f"Bot {plan['bot']} joins the team {plan['team']} and reports to {plan['lead']}. Its settings:"
     for line in yaml.safe_dump(plan["entry"], sort_keys=False, allow_unicode=True, width=float("inf")).splitlines():
         yield f"  {line}"
+    if "permissions" in plan:
+        from ..bot_add import task_limits
+        yield task_limits(plan["permissions"])
     if plan["every_command"]:
         yield "Its job lets it run any command on this computer without asking."
     yield from restart_lines(plan)

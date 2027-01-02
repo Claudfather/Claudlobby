@@ -92,7 +92,7 @@ def test_one_call_preserves_stdin_and_rejects_ambient_shell_and_trace_controls(d
     command, kwargs = calls[0]
     worker = Path(transport.__file__).with_name("standalone") / "pane_send.py"
     assert command == [sys.executable, "-I", "-S", "-X", "utf8", str(worker),
-                       destination.socket, destination.session]
+                       "claude", destination.socket, destination.session]
     assert body not in " ".join(command) and kwargs["input"] == body.encode()
     env = kwargs["env"]
     assert set(env) == {"PATH", "LC_ALL", "CLAUDLOBBY_ROOT", "FLEET_NAME", "TMUX_TMPDIR",
@@ -594,7 +594,7 @@ def _start(destination, package, log, after, **env):
            "PLANE_EMIT_DISABLED": "1", "SESSION_RESUME_COMMAND": "/resume-it", "STARTUP_PROMPT": "Begin.",
            "CLAUDE_BIN": str(Path(__file__).resolve().parent / "fixtures/input-box-stub.py"),
            "CLAUDE_FLAGS": f"--log {shlex.quote(str(log))}",
-           "_sb_plugin_startup_policy": "manage", "_start_cause": "test", **env}
+           "_provider": "claude", "_sb_plugin_startup_policy": "manage", "_start_cause": "test", **env}
     telegram = 'wait_bridge_ready_state() { until [ -e "$BOT_DIR/up" ]; do sleep 0.05; done; printf up; }\n'
     with (root / "out").open("wb") as out:
         return subprocess.Popen(["/bin/bash", "-c", '. "$0"; set -euo pipefail\n' + telegram + script,
@@ -616,7 +616,7 @@ def test_a_message_sent_while_a_start_waits_for_telegram_goes_in_after_the_start
     session, waits, then types what only a fresh session gets."""
     with _private_recipient("-start-") as (_, wait_for, log, destination, package):
         root, bot = destination.root, _start_folder(destination)
-        start = _start(destination, package, log, "\nCLAUDE_FLAGS=", _native_mode=mode, _native_session_id="")
+        start = _start(destination, package, log, "# Keep the shared start marker", _native_mode=mode, _native_session_id="")
         waits = threading.Event()
         monkeypatch.setattr(transport, "_sleep", lambda seconds: (waits.set(), time.sleep(0.02)))
 
@@ -707,11 +707,12 @@ def test_the_start_after_one_that_was_cut_off_gives_the_first_input_once(went_in
                 if says in line] and not list((root / "state/pane-send").glob("*.starting"))
 
 
+@pytest.mark.parametrize("cli", ["claude", "codex"])
 @pytest.mark.parametrize(("alive", "minutes", "sends", "ends"),
                          [(True, 0, 0, 60.0), (True, 61, 1, 10.0), (False, 0, 1, 10.0)],
                          ids=["still-starting", "a-mark-of-over-an-hour", "a-start-that-died"])
 def test_a_start_holds_a_message_back_until_60_s_after_the_send_began(
-        destination, monkeypatch, alive, minutes, sends, ends):
+        destination, monkeypatch, alive, minutes, sends, ends, cli):
     """A compaction that took 10 of those seconds counts in. A mark of over an hour is from a start that was cut
     off, whoever has its process ID now."""
     died = subprocess.Popen(["true"])
@@ -729,8 +730,11 @@ def test_a_start_holds_a_message_back_until_60_s_after_the_send_began(
         calls.append(command)
         return subprocess.CompletedProcess(command, 1, b"", b"")
 
-    outcome = transport.send(source_package(), destination, message_id=None, body="a task",
+    outcome = transport.send(source_package(), replace(destination, agent_cli=cli),
+                             message_id=MSG if cli == "codex" else None, body="a task",
                              runner=runner, lease=lambda *_: next(leases, None))
+    if calls:
+        assert calls[0][-3:] == [cli, destination.socket, destination.session]
     assert (len(calls), now) == (sends, [ends])
     if not sends:
         assert outcome == transport.TransportOutcome("failed", reason=transport.SESSION_ABSENT)

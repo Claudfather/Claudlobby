@@ -10,6 +10,14 @@ from ..reference_hints import APPLY_SETTINGS
 
 
 _REMEDIES = {
+    "native_runtime_unqualified": "Native execution, grants and isolation still require qualification.",
+    "native_render_unavailable": "Review the selected provider, equipment declarations and output locations.",
+    "native_guidance_conflict": "Check for instruction overrides in the bot root or its private home.",
+    "native_instructions": "Compare the selected instructions with config diff --bot and review the source.",
+    "native_skills": "Review the selected skill bundles, copied resources and executable modes.",
+    "native_tools": "Review the selected tools and their executable modes.",
+    "native_settings": "Review the native project settings, server instances and grants.",
+    "native_hooks": "Review the managed hook file and the selected service identity.",
     "orphan_unit": "Review the stale unit, then use host supervision reap-orphans --dry-run before --apply.",
     "orphan_grant": f"Remove the unowned allow rule or equip the declaring source, then ask the operator to run `{APPLY_SETTINGS}`.",
     "unsourced_grant": "Review the fleet tool_permissions.allow override and its declared source.",
@@ -100,6 +108,51 @@ def _runtime_audit(args, context) -> CommandOutput:
     return CommandOutput(data, lines=lines)
 
 
+def _render_inventory(context, report):
+    """Summarize actual bot outputs. Never print file contents, paths from the host or exception text."""
+    from .. import agent_cli, composer, config_staging
+
+    rows, lines = [], []
+    try:
+        cascade = config_staging.fleet_switches(context)
+    except (OSError, ValueError, RuntimeError):
+        report.errors.append("Cannot render bot files. Check the selected fleet's environment tiers.")
+        return rows, lines
+    for bot in context.fleet.bots.values():
+        row = {"bot": bot.bot_id, "agent_cli": bot.agent_cli}
+        rows.append(row)
+        label = f"{bot.bot_id} ({bot.agent_cli})"
+        try:
+            layout = agent_cli.for_bot(bot)
+            preview = config_staging.preview_bot(context, bot, cascade)
+            root = context.paths.bot_runtime(bot.bot_id)
+            files = preview.files
+            instructions = files[root / layout.instructions][0]
+            settings = [name for name in layout.project_policy if root / name in files]
+            skill_root = root / layout.skills
+            skills = [path for path in files if path.is_relative_to(skill_root)]
+            bundles = sum(path.name == "SKILL.md" and path.parent.parent == skill_root for path in skills)
+            executables = sum(path.is_relative_to(root / "tools") and bool(mode & 0o111)
+                              for path, (_, mode) in files.items())
+        except composer.InstructionLimitExceeded as exc:
+            row["state"] = "failed"
+            report.errors.append(str(exc))
+            continue
+        except Exception:
+            # A bad template or asset on one bot must not hide the other bots.
+            row["state"] = "failed"
+            report.errors.append(f"{label} could not render. Check model, effort, equipment and output paths.")
+            continue
+        row.update(state="rendered", instructions=layout.instructions, instruction_bytes=len(instructions),
+                   settings=settings, skill_bundles=bundles, skill_files=len(skills),
+                   executable_tools=executables, holds=list(preview.holds))
+        lines.append(f"{label}  {layout.instructions} ({len(instructions)} bytes)  {', '.join(settings)}  "
+                     f"skill bundles {bundles}  skill files {len(skills)}  executable tools {executables}")
+        if preview.holds:
+            lines.append(f"  Held for qualification: {', '.join(preview.holds)}")
+    return rows, lines
+
+
 def dispatch(args) -> CommandOutput:
     from ..config import EmptyFleetConfigError, NoMappingError
     from ..context import generated_selectors, load_context, resolve_paths
@@ -110,6 +163,8 @@ def dispatch(args) -> CommandOutput:
     import yaml
 
     baseline = args.warn_baseline
+    if args.render and (args.runtime or baseline or args.write):
+        raise CommandFailure("invalid_argument", "--render cannot be combined with --runtime, --warn-baseline or --write")
     if args.runtime and (baseline or args.write):
         raise CommandFailure("invalid_argument", "--warn-baseline and --write apply only to authored config validation")
     if args.write and not baseline:
@@ -128,7 +183,12 @@ def dispatch(args) -> CommandOutput:
         raise CommandFailure("invalid_argument", "invalid root or fleet selector") from exc
     try:
         _load_env(paths)
-        context = load_context(paths, fleet=fleet)
+        if args.render:
+            from ..config_staging import native_context
+
+            context = native_context(paths, requested=fleet)
+        else:
+            context = load_context(paths, fleet=fleet)
     except FileNotFoundError as exc:
         raise CommandFailure("not_found", "selected fleet configuration was not found") from exc
     except RuntimeError as exc:
@@ -149,6 +209,8 @@ def dispatch(args) -> CommandOutput:
         return _runtime_audit(args, context)
 
     report = validate(context.fleet, paths, check_env_lines=True)
+    if args.render:
+        inventory, summary = _render_inventory(context, report)
     warnings = render_warnings(report)
     data = {"mode": "authored", "fleet": context.fleet.name, "errors": list(report.errors),
             "warnings": warnings, "warning_categories": report.warning_categories,
@@ -156,6 +218,12 @@ def dispatch(args) -> CommandOutput:
             "strict": args.strict, "warning_baseline": baseline,
             "baseline_written": False, "notes": list(report.notes)}
     lines = (*report.errors, *warnings)
+    if args.render:
+        data["render"] = inventory
+        data["render_scope"] = "project" if paths.package.installation is None else "managed"
+        scope = ("Project preview. Service files require a managed installation."
+                 if data["render_scope"] == "project" else "Managed bot preview.")
+        lines = (f"{scope} No files published or bots started.", *summary, *lines)
     if report.warnings:
         lines += (warning_summary(report),)
     lines += tuple(f"note: {note}" for note in report.notes)
