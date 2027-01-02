@@ -127,7 +127,8 @@ def test_coordinator_needs_its_own_qualification_and_role_grants(service, worker
     assert "channels" in codex_config.settings_holds(lead, fleet, paths)
 
 
-@pytest.mark.parametrize("manager", ["claude", "codex"])
+@pytest.mark.parametrize("manager,service", [("claude", WORKER), ("codex", WORKER), ("codex", "primary-manager")],
+                         indirect=["service"])
 def test_managed_settings_bind_native_files_and_account(service, manager):
     import yaml
     from claudlobby import config_evidence, config_install
@@ -135,9 +136,17 @@ def test_managed_settings_bind_native_files_and_account(service, manager):
     paths = service.context.paths
     doc = yaml.safe_load(paths.fleet_yaml.read_text())
     fleet = doc["fleet"]
+    charter = paths.fleet_config_dir / "team charter.md"
+    if service.context.bot_id == fleet["manager"]:
+        charter.write_text("Keep the team on task.")
+        fleet.update(mission="Test the charter.", mission_file=charter.name)
     fleet["plugins"] = {"include_defaults": False}
     fleet["bots"][fleet["manager"]].update(
         agent_cli=manager, model="sonnet" if manager == "claude" else "fixture-model")
+    if fleet.get("mission_file"):
+        paths.fleet_yaml.write_text(yaml.safe_dump(doc))
+        assert "fleet.mission_file" in config_staging.render_native_files(paths)[WORKER].holds
+        fleet["bots"][WORKER].update(agent_cli="claude", model="sonnet")
     paths.fleet_yaml.write_text(yaml.safe_dump(doc))
     plan = config_staging.render_git_configuration(
         [paths], revision=paths.package.source_revision, update_intent="settings")
@@ -160,11 +169,25 @@ def test_managed_settings_bind_native_files_and_account(service, manager):
     record = {"config_fingerprint": plan.fingerprint, "candidate_config": {
         "owned_outputs": [{"target": str(hook), "state": change.after}]}}
 
+    conf = next(row for row in plan.changes if row.target == str(service.cwd / "bot.conf"))
+    environment = {}
+    for line in plan.content(conf).decode().splitlines():
+        if line.startswith(("export CLAUDLOBBY_AGENT_CLI=", "export FLEET_MISSION_FILE=")):
+            key, value = shlex.split(line)[1].split("=", 1)
+            environment[key] = value
+
     def restore():
-        installation._restored_start(paths.package.installation, record, service.cwd,
-                                     {"CLAUDLOBBY_AGENT_CLI": "codex"})
+        installation._restored_start(paths.package.installation, record, service.cwd, environment)
 
     restore()
+    if service.context.bot_id == fleet["manager"]:
+        assert environment["FLEET_MISSION_FILE"] == str(charter)
+        charter.write_text("Different charter.")
+        with pytest.raises(installation.FencedError, match="charter"):
+            restore()
+        charter.write_text("Keep the team on task.")
+    else:
+        assert "FLEET_MISSION_FILE" not in environment
     hook.write_text("{}")
     with pytest.raises(installation.FencedError, match="native hook"):
         restore()

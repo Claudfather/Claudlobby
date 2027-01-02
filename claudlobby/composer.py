@@ -1145,6 +1145,13 @@ def _bot_identity_lines(bot: BotConfig, fleet: FleetConfig, paths: Paths) -> lis
     ]
 
 
+def fleet_charter(fleet: FleetConfig, paths: Paths) -> Path | None:
+    """Use the same validated paragraph and file pair for service and restore."""
+    if fleet.mission and fleet.mission_file:
+        return paths.fleet_config_dir / fleet.mission_file
+    return None
+
+
 def _fleet_identity_lines(bot: BotConfig, fleet: FleetConfig, paths: Paths) -> list[str]:
     lines = []
     lines.append("# Exports for skills + scripts")
@@ -1166,6 +1173,8 @@ def _fleet_identity_lines(bot: BotConfig, fleet: FleetConfig, paths: Paths) -> l
     # fleet-relative path (secret-file paths, per-bot MCP build dirs) anchors on
     # it and moves with the fleet instead of dangling after a re-nest.
     lines.append(f"export FLEET_ROOT={_root_anchored(paths.fleet_config_dir, paths)}")
+    if charter := fleet_charter(fleet, paths):
+        lines.append(f"export FLEET_MISSION_FILE={_shq(str(charter))}")
     return lines
 
 
@@ -1388,16 +1397,6 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
             lines.append(f"export {var}=1")
     lines.append("")
     lines.extend(_fleet_identity_lines(bot, fleet, paths))
-    if fleet.mission_file and fleet.mission:
-        # Gated on the PAIR, mirroring the CLAUDE.md section: in the
-        # pairing-forbidden state (file without paragraph) no composed prose
-        # references the var, so emitting it would dangle. Resolved at
-        # compose time (the config field stays fleet-relative): consumers
-        # just read the path — no bot has to re-derive the fleet layout,
-        # which breaks in vault mode. Same anchored-path pattern as
-        # FLEET_STATE_PATH above.
-        charter_path = paths.fleet_config_dir / fleet.mission_file
-        lines.append(f"export FLEET_MISSION_FILE={_shq(str(charter_path))}")
     chat_id = ctx["TELEGRAM_GROUP_CHAT_ID"]
     if chat_id:
         lines.append(f"export TELEGRAM_GROUP_CHAT_ID={_shq(str(chat_id))}")

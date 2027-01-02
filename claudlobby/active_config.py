@@ -128,6 +128,7 @@ def _validate_snapshot(snapshot: dict, installation: Installation, revision: str
     files, timers, shared = {host / "mention-allowlist", host / "bot-handles"}, {host / "timers"}, set()
     bot_dirs = {}
     access_files = set()
+    private_homes = set()
     for context in by_fleet.values():
         paths = context.paths
         folders.add(paths.fleet_config_dir)  # snapshot_context has looked at it
@@ -140,8 +141,9 @@ def _validate_snapshot(snapshot: dict, installation: Installation, revision: str
             bot_dirs[context.paths.bot_runtime(bot_id)] = (context.fleet, bot_id)
             hook = for_bot(bot).private_hook_file(context.paths, bot_id)
             if hook is not None:
-                # Only the managed hook belongs to the installation. Trust,
-                # credentials and session history remain native private state.
+                # Ensure a fresh private directory and its managed hook.
+                # Never own its credentials, trust or session history.
+                private_homes.add(hook.parent)
                 access_files.add(hook)
             elif bot.telegram is not None and bot.telegram.handle:
                 from .config import telegram_channel_rel
@@ -157,7 +159,9 @@ def _validate_snapshot(snapshot: dict, installation: Installation, revision: str
         by_path.setdefault(target, []).append(output["state"])
         if (".." in target.parts or _redirected(target.parent, folders)
                 or target.is_relative_to(installation.directory)
-                or not _owned_output(target, output["state"]["kind"], files, timers, shared, bot_dirs, access_files)):
+                or (target in private_homes and output["state"] != {"kind": "directory", "mode": 0o700})
+                or not _owned_output(target, output["state"]["kind"], files, timers, shared | private_homes,
+                                     bot_dirs, access_files)):
             raise PlanError("effective configuration ownership escapes generated destinations")
     from .config_units import validate_git_units
     validate_git_units(snapshot["units"], installation)

@@ -445,6 +445,8 @@ def _worker_binary(case, monkeypatch):
 
 def test_codex_add_checks_the_actual_frozen_policy_before_dispatch(tmp_path, monkeypatch):
     """Exercise the updater below admission, on Case's fake computer. No CLI or services run."""
+    from claudlobby import agent_cli, codex_startup
+
     case = _claude_lead(tmp_path, monkeypatch)
     binary = _worker_binary(case, monkeypatch)
     original_binary = binary.read_bytes()
@@ -493,3 +495,8 @@ def test_codex_add_checks_the_actual_frozen_policy_before_dispatch(tmp_path, mon
     assert (bots / "designer/.agents/skills/fleet-ops/command-reference.md").is_file()
     assert (bots / "designer/.codex/config.toml").is_file()
     assert "CLAUDLOBBY_AGENT_CLI=codex" in (bots / "designer/bot.conf").read_text()
+    home = bots.parent / "codex/designer"
+    assert (home / "hooks.json").is_file()
+    assert home.stat().st_mode & 0o777 == 0o700
+    assert not (home / "config.toml").exists()  # no automatic trust or sign-in
+    codex_startup.require_instructions(agent_cli.for_cli("codex"), bots / "designer", home)

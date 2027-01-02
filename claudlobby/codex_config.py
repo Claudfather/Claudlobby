@@ -290,6 +290,11 @@ def profile_holds(bot, fleet, paths):
     layout = agent_cli.for_bot(bot)
     directory = paths.bot_runtime(bot.bot_id)
     holds = [key for key in ("model", "effort") if not getattr(bot, key)]
+    # Managers receive the charter in AGENTS.md. A worker's pointer
+    # would need read access outside the restricted project inputs.
+    if fleet.mission_file and (bot.bot_id not in fleet.manager_bots()
+                               or not (paths.fleet_config_dir / fleet.mission_file).is_file()):
+        holds.append("fleet.mission_file")
     home = layout.private_hook_file(paths, bot.bot_id).parent
     conflicts = codex_startup.instruction_conflicts(layout, directory, home)
     if conflicts:

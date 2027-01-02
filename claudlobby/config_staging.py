@@ -323,6 +323,9 @@ def _bot(builder, context, bot, delay, cascade, log, *, committed_trees,
             if target.is_relative_to(directory):
                 rendered[str(target.relative_to(directory))] = compose.RenderedFile(text, mode)
             else:
+                # Freeze the private home mode before placing its hook. Never
+                # adopt the mutable credentials, trust or sessions as outputs.
+                builder.directory(target.parent, private=True)
                 builder.file(target, text.encode(), mode=mode)
                 external.append(target)
         config_dir = Path(layout.project_settings).parent
@@ -602,8 +605,8 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
                 check_launch_overrides(bot.secret_files)
                 restore_levels.add(str(directory / ".env"))
                 accounts[str(directory)] = str(account)
-                if fleet.mission_file:
-                    charters[str(directory)] = str(paths.fleet_config_dir / fleet.mission_file)
+                if charter := compose.fleet_charter(fleet, paths):
+                    charters[str(directory)] = str(charter)
                 try:
                     if layout.claude_compat:
                         verify_required_plugins(account.parent, compose.required_plugins(bot, context.fleet), directory)
