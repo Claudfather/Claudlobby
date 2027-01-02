@@ -313,6 +313,18 @@ def test_anything_that_changed_while_the_card_was_open_starts_nothing(computer, 
     assert read_update(computer.case.installation) == before and computer.rows() == [] and _plans(computer) == []
 
 
+def test_the_yes_stands_on_the_account_its_card_showed(computer, monkeypatch):
+    """The yes doesn't look at the bots' account again: a look that came out differently (a ``sudo`` that answers late)
+    would refuse a good yes as lapsed, and it names no part of what the start does."""
+    from claudlobby import runs_as
+    plan = team_start.plan_choices(computer.access, asks())
+    assert plan["card"]["runs_as"] == {"account": "example", "team_account": False, "administrator": "not_seen"}
+    monkeypatch.setattr(runs_as, "facts", lambda: pytest.fail("the yes looked at the account again"))
+    team_start.start_team(computer.access, plan["plan_id"], plan["fingerprint"], None, ALIAS, plan["project"], asks())
+    assert len(computer.rows()) == 1
+    computer.case.run_job()
+
+
 def test_the_yes_is_for_these_choices_and_this_id(computer):
     plan = team_start.plan_choices(computer.access, asks())
     for asked in (asks(OTHER), asks(mission="Sell coffee."), None):

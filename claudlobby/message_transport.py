@@ -42,10 +42,11 @@ import sys
 import time
 from typing import Literal
 
+from .known_values import KNOWN_AGENT_CLIS
 from .phase_timing import phase
 from .plane.ids import ID_PATTERNS
 from .standalone.resources import PackageResources
-from .standalone import pane_state
+from .standalone import codex_pane, pane_state
 from .turn_marks import still_starting
 
 
@@ -62,8 +63,11 @@ class TransportDestination:
     socket: str
     session: str
     tmux_tmpdir: Path
+    agent_cli: str = "claude"
 
     def __post_init__(self):
+        if not isinstance(self.agent_cli, str) or self.agent_cli not in KNOWN_AGENT_CLIS:
+            raise ValueError("unknown recipient CLI")
         for field in ("root", "tmux_tmpdir"):
             value = getattr(self, field)
             if not isinstance(value, Path) or not value.is_absolute() or not value.is_dir():
@@ -300,7 +304,7 @@ def typed_unconfirmed(status: str, native_returncode: int | None) -> bool:
 
 def send(package: PackageResources, destination: TransportDestination, *, message_id: str | None,
          body: str, timeout: float = 30, runner=None, lease=None,
-         idle_only: bool = False, repeatable: bool = False) -> TransportOutcome:
+         idle_only: bool = False, repeatable: bool = False, wait_for_turn: bool = False) -> TransportOutcome:
     """Attempt exactly one native submission; no automatic payload/Enter retry.
 
     ``message_id`` names a message the caller has recorded: the text ends in its
@@ -346,6 +350,10 @@ def send(package: PackageResources, destination: TransportDestination, *, messag
            "FLEET_NAME": destination.fleet, "TMUX_TMPDIR": str(destination.tmux_tmpdir),
            "TMPDIR": str(destination.tmux_tmpdir), "PLANE_MSG_ID": message_id or "",
            "PLANE_EMIT_DISABLED": "1"}
+    if destination.agent_cli != "claude":
+        if not message_id:
+            return TransportOutcome("failed", reason="tracked terminal and message ID required")
+        idle_only = True
     if idle_only:
         env.update(PANE_SEND_IDLE_ONLY="1", PANE_SEND_LOCK_WAIT_S=str(_IDLE_LOCK_WAIT_S))
     if message_id is not None:
@@ -358,13 +366,26 @@ def send(package: PackageResources, destination: TransportDestination, *, messag
         return TransportOutcome("failed", reason=COMPACTING)
     if not _await_start(destination, began):
         return TransportOutcome("failed", reason=SESSION_ABSENT)
+    if wait_for_turn and destination.agent_cli == "codex":
+        # Observe without taking the pane lock. The sender still checks the
+        # frozen recipient under lock before typing and never retries a write.
+        deadline = began + _COMPACTION_WAIT_S
+        while (left := deadline - _clock()) > 0:
+            box = read_box(package, destination, busy=True, runner=runner, timeout=min(5, left))
+            if box == "unknown":
+                return TransportOutcome("failed", reason=NOT_IDLE["unknown"])
+            if box != "busy":
+                break
+            _sleep(max(0, min(deadline - _clock(), _COMPACTION_POLL_S)))
+        else:
+            return TransportOutcome("failed", reason=NOT_IDLE["busy"])
     return _submit(destination, payload, env, timeout=timeout, runner=runner, idle_only=idle_only)
 
 
 def _submit(destination, payload, env, *, timeout, runner, idle_only=False) -> TransportOutcome:
     """One submission. A recording outage has its own deadline and never waits on startup."""
     command = [sys.executable, "-I", "-S", "-X", "utf8", str(_PANE_SEND),
-               destination.socket, destination.session]
+               destination.agent_cli, destination.socket, destination.session]
     try:
         with phase("pane submit"):
             result = (runner or _run)(command, input=payload, env=env, timeout=timeout)
@@ -451,6 +472,9 @@ def press_held_enter(package: PackageResources, destination: TransportDestinatio
         raise ValueError("a frozen TransportDestination is required")
     if not isinstance(message_id, str) or not re.fullmatch(ID_PATTERNS["msg"], message_id):
         raise ValueError("canonical message ID required")
+    if destination.agent_cli != "claude":
+        # A Claude paste chip cannot prove that Codex holds this message.
+        return EnterRepairOutcome("unknown", False, reason="terminal repair unavailable")
     if expect is not None and not re.fullmatch(r"text|tail|chip#[0-9]+", expect):
         raise ValueError("expect names an earlier match: text, tail or chip#N")
     if before is not None and before not in _BOX_STATES:
@@ -562,6 +586,8 @@ def _look(package, destination, *, timeout, runner) -> pane_state.PaneState | No
         return result.stdout if not result.returncode else None
 
     try:
+        if destination.agent_cli == "codex":
+            return codex_pane.read(capture)
         return pane_state.read(capture)
     except (subprocess.TimeoutExpired, OSError, _StartedFailure):
         return None

@@ -65,7 +65,7 @@ def _native_destination(destination: TransportDestination) -> NativeDestination:
     """Serialize a validated native target without checking its later existence."""
     return NativeDestination(str(destination.root), destination.fleet,
                              destination.socket, destination.session,
-                             str(destination.tmux_tmpdir))
+                             str(destination.tmux_tmpdir), destination.agent_cli)
 
 
 def _parts(target: str, selected_fleet: str) -> tuple[str, str]:
@@ -88,7 +88,8 @@ def _transport(context: Context, bot_id: str) -> TransportDestination:
     if spec.bot_dir.name != bot_id or "TMUX_TMPDIR" not in spec.environment:
         raise MessageContextError("frozen supervision target is incomplete")
     return TransportDestination(context.paths.root, context.fleet.name, spec.label,
-                                spec.bot_dir.name, Path(spec.environment["TMUX_TMPDIR"]))
+                                spec.bot_dir.name, Path(spec.environment["TMUX_TMPDIR"]),
+                                context.fleet.bots[bot_id].agent_cli)
 
 
 def matches_retained_operator_route(destination, stamp, view):
@@ -149,7 +150,7 @@ def resolve_message_route(target: str, *, root: Path | None = None, fleet: str |
     """
     selected, origin = resolve_operation_scope(root=root, fleet=fleet, package=package)
     return _route(target, selected, origin, caller_context,
-                  session_uid=caller_session_uid() if origin is not None else None)
+                  session_uid=caller_session_uid(origin=origin) if origin is not None else None)
 
 
 def resolve_held_route(frozen: MessageRouteBinding, *, root: Path, package: PackageResources,
@@ -297,7 +298,7 @@ def resolve_human_reply_route(sender: TaskActor, *, root: Path | None = None,
     return HumanReplyRoute(origin, selected, selection["activation_id"], selection["plan_id"],
                            selection["release_id"], ids["host_uid"], ids["fleet_uid"],
                            ids["fleet_uid"], caller, sender, selection["revision"], selection["config_fingerprint"],
-                           session_uid=caller_session_uid())
+                           session_uid=caller_session_uid(origin=origin))
 
 
 class OwnerNotReady(MessageContextError):
@@ -407,5 +408,5 @@ def resolve_owner_opening_route(*, root: Path | None = None, fleet: str | None =
     route = HumanReplyRoute(origin, selected, selection["activation_id"], selection["plan_id"],
                             selection["release_id"], ids["host_uid"], ids["fleet_uid"],
                             ids["fleet_uid"], caller, opening.person, selection["revision"],
-                            selection["config_fingerprint"], session_uid=caller_session_uid())
+                            selection["config_fingerprint"], session_uid=caller_session_uid(origin=origin))
     return route, opening

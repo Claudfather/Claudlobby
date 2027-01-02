@@ -20,6 +20,7 @@ import re
 import stat
 from uuid import UUID, uuid4
 
+from .known_values import KNOWN_AGENT_CLIS
 from .plane.ids import ID_PATTERNS
 
 FORMAT_VERSION = 1
@@ -80,6 +81,7 @@ class NativeDestination:
     socket: str
     session: str
     tmux_tmpdir: str
+    agent_cli: str = "claude"
 
 
 @dataclass(frozen=True)
@@ -256,6 +258,8 @@ def _fact(fact, seen):
 
 
 def _native_destination(destination):
+    if not isinstance(destination.agent_cli, str) or destination.agent_cli not in KNOWN_AGENT_CLIS:
+        raise ReceiptError("invalid recipient CLI")
     for value in (destination.root, destination.tmux_tmpdir):
         if (not isinstance(value, str) or not os.path.isabs(value)
                 or os.path.normpath(value) != value):
@@ -544,6 +548,12 @@ def _receipt_payload(receipt):
     if payload["intent"]["recipients"] is None:
         payload["intent"].pop("recipients")
     route = payload["intent"]["route"]
+    # A historical terminal route could only have selected Claude. Preserve
+    # that representation for existing readers on a Claude-only installation.
+    if route is not None and "peer_destination" in route:
+        for name in ("peer_destination", "manager_destination"):
+            if route[name]["agent_cli"] == "claude":
+                del route[name]["agent_cli"]
     if route is not None and route["revision"] is None and route["config_fingerprint"] is None:
         route.pop("revision")
         route.pop("config_fingerprint")
@@ -571,6 +581,9 @@ def _decode(raw):
         if route is not None and "peer_destination" not in route:
             route = RecordedReplyBinding(**route)
         elif route is not None:
+            route = {**route, **{name: {"agent_cli": "claude", **route[name]}
+                                 for name in ("peer_destination", "manager_destination")}}
+            raw = {**raw, "intent": {**intent, "route": route}}
             route = MessageRouteBinding(**{
                 **route,
                 "peer_destination": NativeDestination(**route["peer_destination"]),

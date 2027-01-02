@@ -1782,8 +1782,22 @@ def _restored_start(installation, record, directory, environment):
     raw = _path(render).read_bytes()
     if hashlib.sha256(raw).hexdigest() != record["config_fingerprint"]:
         raise FencedError("cannot verify the approved settings during restore")
-    account = directory / environment["CLAUDE_CONFIG_DIR"] / "settings.json"
     plan = json.loads(raw)
+    if environment.get("CLAUDLOBBY_AGENT_CLI", "claude") == "codex":
+        # The native launcher derives the private home from the fleet, never
+        # from an inherited CODEX_HOME. This file is input only. The hook is
+        # the only managed output beside it, outside the bot's project.
+        runtime = directory.parent.parent
+        state = runtime / "fleet" if runtime == installation.data_root / "runtime" else runtime
+        account = state / "codex" / directory.name / "config.toml"
+        hook = account.with_name("hooks.json")
+        matches = [row["state"] for row in record["candidate_config"]["owned_outputs"]
+                   if row["target"] == str(hook)]
+        if len(matches) != 1:
+            raise FencedError("missing native hook during restore")
+        _check_restored_file(hook, matches[0], "native hook")
+    else:
+        account = directory / environment["CLAUDE_CONFIG_DIR"] / "settings.json"
     if plan["effects"]["restore_accounts"][str(directory)] != str(account):
         raise FencedError("selected account changed during restore")
     _check_restored_input(plan, account, "account settings")
@@ -2002,14 +2016,66 @@ def _setup_status(installation, environment, cancelled, *, seconds=10):
                 process.stdout.close()
 
 
+def _lead_cue(record):
+    """Whether the record says that the lead of a team this update adds is up, while the update still restores
+    (`lead_ready`, written by the restore). A cue for the early pass only: that pass reads the lead's row itself."""
+    cue = record.get("lead_ready")
+    return (record.get("phase") == "restore" and record.get("maintenance") is False
+            and record.get("config_committed") is True and type(record.get("addition_scope")) is dict
+            and type(cue) is dict and bool(cue))
+
+
+def _early_finish(installation, original, environment):
+    """Start the early pass of a team start's finish as a child of the waiter: the finish's own command with one more
+    hidden option. It only allows the person's messages, once the team's lead is up, and the waiter still ends in the
+    finish itself. None when it can't be started, which changes nothing.
+
+    Its standard streams are /dev/null and every other descriptor is closed: it holds neither the waiter's log nor
+    the liveness lock that says the computer's finish is alive."""
+    try:
+        host, _ = _entry_python(installation)
+        return subprocess.Popen([str(host), "-I", "-S", "-B", str(installation.cli), "--root", str(installation.data_root),
+                                 "host", "owner", "setup", "--_finish-setup", *original, "--_finish-early"],
+                                env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)
+    except (InstallationError, OSError, subprocess.SubprocessError):
+        return None
+
+
+def _end_early_finish(process, *, seconds=5):
+    """Before the waiter goes on, in any direction: the early pass is gone. It is asked to stop, ended when it still
+    runs after `seconds`, and waited for until the system says that it is gone, however long that takes. So it never
+    runs beside the finish that follows it. Nothing is decided from how it ended: its own records say what it did.
+    One line says it in the waiter's log, since the early pass has none: 0 when it ended well by itself, and a
+    negative number when a signal ended it (-15 asked to stop, -9 ended)."""
+    if process is None:
+        return
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=seconds)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+    try:
+        print(f"setup_finish early_pass exit={process.returncode}", file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        pass
+
+
 def _setup_wait(installation, values, environment, *, seconds=600, read_seconds=10, interval=1):
-    """Stable stdlib-only wait: no source/env import, reader lease or writes."""
+    """Stable stdlib-only wait: no source/env import, reader lease or writes.
+
+    For a team start it may start one child before the finish, the early pass (`_early_finish`), once the record says
+    that the team's lead is up (`_lead_cue`). Whatever way the wait ends, that child is gone first (`_end_early_finish`):
+    before the finish is started at healthy DONE, and when the wait is refused, runs out of time or is cancelled."""
     original = _setup_binding(values)
     cancelled = [0]
     def stop(number, _frame):
         cancelled[0] = number
     previous = {number: signal.signal(number, stop) for number in (signal.SIGINT, signal.SIGTERM)}
     deadline = time.monotonic() + seconds
+    early, asked = None, False
     try:
         while time.monotonic() < deadline:
             if cancelled[0]:
@@ -2027,12 +2093,18 @@ def _setup_wait(installation, values, environment, *, seconds=600, read_seconds=
                         or type(record.get("health_errors")) is not dict):
                     raise InstallationError("the original setup is not healthy DONE")
                 host, _ = _entry_python(installation)
+                # The early pass is gone before the finish starts: the two never run at the same time.
+                _end_early_finish(early)
+                early = None
                 if cancelled[0]:
                     raise InterruptedError
                 # Normal launcher admission reacquires a NEW current reader and
                 # imports current source; no inherited old lease is reused.
                 os.execve(host, [str(host), "-I", "-S", "-B", str(installation.cli), "--root", str(installation.data_root),
                                  "host", "owner", "setup", "--_finish-setup", *original], environment)
+            if not asked and _lead_cue(record):
+                asked = True  # one early pass for this waiter, whatever becomes of it
+                early = _early_finish(installation, original, environment)
             until = min(deadline, time.monotonic() + interval)
             while time.monotonic() < until:
                 if cancelled[0]:
@@ -2047,8 +2119,11 @@ def _setup_wait(installation, values, environment, *, seconds=600, read_seconds=
         _setup_recovery(installation, original)
         raise InstallationError("setup completion could not be observed; inspect the original operation") from None
     finally:
-        for number, handler in previous.items():
-            signal.signal(number, handler)
+        try:
+            _end_early_finish(early)  # on every other way out too: refused, timed out, cancelled
+        finally:
+            for number, handler in previous.items():
+                signal.signal(number, handler)
 
 
 #: Names this host's policy file (config.HOST_OVERRIDE_ENV; this file is copied

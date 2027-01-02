@@ -577,7 +577,7 @@
       }
     },
     "the-team-is-up-and-its-start-is-not-finished": {
-      "about": "The bots are up and messages are not allowed yet: 403, the same as a team nobody allowed. `team.start.state` tells them apart. The computer finishes a start by itself, so `launching` means wait. Only `goal_unsent` or `unfinished` needs one more team run, with no goal.",
+      "about": "A team's start whose messages are not allowed yet: 403, the same as a team nobody allowed. `team.start.state` tells them apart. The computer allows messages by itself, as soon as the team's lead is up or at the latest when every bot is, so `launching` means wait, and a 200 can come while it still reads `launching`. Only `goal_unsent` or `unfinished` needs one more team run, with no goal.",
       "world": "team",
       "request": {
         "post": "/api/owner/connected/actions/context",

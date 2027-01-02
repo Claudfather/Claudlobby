@@ -1459,13 +1459,18 @@ def _validate_bots(
                 f"1..10 (got {obs.bridge_heal_max_attempts})"
             )
 
-        # #2145 F11: the vocabulary ships now; only the Claude adapter exists.
         if bot.agent_cli != "claude":
-            report.errors.append(
-                f"bot '{bot_name}': agent_cli '{bot.agent_cli}' — execution adapter not shipped. "
-                f"This release composes and launches Claude Code bots only; the Codex adapter is the "
-                f"companion epic (#2149). Set agent_cli: claude, or remove the bot until it lands."
-            )
+            from .codex_config import settings_holds
+
+            holds = settings_holds(bot, fleet, paths) if bot.agent_cli == "codex" else ("agent_cli",)
+            if holds:
+                reason = ("execution adapter not shipped for this build" if "agent_cli" in holds
+                          else "unsupported settings: " + ", ".join(holds))
+                report.errors.append(
+                    f"bot '{bot_name}': agent_cli '{bot.agent_cli}' — {reason}. "
+                    "Use config validate --render to preview authored files. "
+                    "Publication and launch require the qualified adapter (#2149)."
+                )
 
         # A key nothing reads, in the bot's stanza or under `defaults:` (#2145
         # Q1: `runtime:` is the draft spelling of `agent_cli:`). Said, never
@@ -1498,8 +1503,16 @@ def _validate_bots(
             else:
                 shared.add("retired-key", finding, bot_name)
 
-        # Model validation (warn + pass-through)
-        if bot.model and not is_known_model(bot.model):
+        # The known-model vocabulary and suggestions belong to Claude Code.
+        # Other CLIs validate their own model and effort in the launch translator.
+        if bot.agent_cli != "claude":
+            from .agent_cli import for_bot
+
+            try:
+                for_bot(bot).session_args(bot)
+            except ValueError:
+                report.errors.append(f"bot '{bot_name}': check model and effort for {bot.agent_cli}")
+        elif bot.model and not is_known_model(bot.model):
             report.warn(
                 "model-unknown",
                 f"bot '{bot_name}': model '{bot.model}' not in known models{hint(bot.model, KNOWN_MODELS)}. "
@@ -1508,7 +1521,7 @@ def _validate_bots(
             )
 
         # model_strategy.base and escalate_to (warn + suggest)
-        if bot.model_strategy:
+        if bot.agent_cli == "claude" and bot.model_strategy:
             for field_name, val in [
                 ("base", bot.model_strategy.base),
                 ("escalate_to", bot.model_strategy.escalate_to),

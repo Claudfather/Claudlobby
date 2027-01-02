@@ -245,7 +245,7 @@ def _compacting(monkeypatch):
     monkeypatch.setattr(message_transport, "compaction_lease", lambda *_: lease[0])
 
     def run(command, *, input, **_):
-        if len(command) == 8 and command[5].endswith("/pane_send.py"):
+        if len(command) == 9 and command[5].endswith("/pane_send.py") and command[6] == "claude":
             typed.append(input)
             answer = b"transport-v1\tinvoked\ntransport-v1\tresult\t0\tsha256:" + b"a" * 64 + b"\t99\n"
         else:  # a look at the pane: a turn runs in it, the compaction or the next one, and its box is empty

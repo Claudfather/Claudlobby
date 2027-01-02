@@ -90,11 +90,13 @@ def _gone(*args, **kwargs):
     return TransportOutcome("failed", reason=SESSION_ABSENT)
 
 
+@pytest.mark.parametrize("cli", ["claude", "codex"])
 @pytest.mark.parametrize("why", ["SESSION_ABSENT", "COMPACTING"])
-def test_a_send_to_a_teammate_gone_for_an_update_is_held_then_delivered_once(estate, why):
+def test_a_send_to_a_teammate_gone_for_an_update_is_held_then_delivered_once(estate, why, cli):
     """COMPACTING: the slot can still name a bot whose session the update has stopped (#3041)."""
     route, package, conn = estate
-    route = replace(route, session_uid="sess_" + "a" * 32)
+    route = replace(route, session_uid="sess_" + "a" * 32,
+                    peer_destination=replace(route.peer_destination, agent_cli=cli))
     gone = TransportOutcome("failed", reason=getattr(message_transport, why))
     root = route.selected.paths.root
     update = str(uuid4())
@@ -113,8 +115,8 @@ def test_a_send_to_a_teammate_gone_for_an_update_is_held_then_delivered_once(est
     # The restore clears the marker, then delivers it through the ordinary send path.
     planned_restart.clear_marker(_worker_dir(route))
     calls = []
-    def back(*args, **kwargs):
-        calls.append(kwargs["message_id"])
+    def back(package, destination, **kwargs):
+        calls.append((destination.agent_cli, kwargs["message_id"]))
         return TransportOutcome("submitted", "sha256:" + "a" * 64, 99, 0)
     send = partial(messages.send_message, transport=back, notify=lambda *a, **k: None,
                    clear=lambda *a, **k: None)
@@ -125,7 +127,7 @@ def test_a_send_to_a_teammate_gone_for_an_update_is_held_then_delivered_once(est
         return replace(route, session_uid=None)
     report = planned_restart.deliver_held(root, package, resolve=resolve, send=send)
     assert report == {"example": {"delivered": ["worker"], "undelivered": []}}
-    assert calls == [held.message_id], "delivered once, under the same message ID"
+    assert calls == [(cli, held.message_id)], "delivered once to the original CLI under the same message ID"
     assert [r[0] for r in conn.execute("SELECT sender_session_uid FROM communications")] == [route.session_uid]
     assert resolved[0]["sender_bot"] == "caller" and resolved[0]["human_alias"] is None
     saved = _receipt(route, request_id)
@@ -133,7 +135,7 @@ def test_a_send_to_a_teammate_gone_for_an_update_is_held_then_delivered_once(est
     assert planned_restart.held(root) == [] and planned_restart.held_message_ids(root) == set()
     # Nothing is held any more, so a second pass sends nothing.
     assert planned_restart.deliver_held(root, package, resolve=resolve, send=send) == {}
-    assert calls == [held.message_id]
+    assert calls == [(cli, held.message_id)]
 
 
 @pytest.mark.parametrize("again", [{}, {"retry_uncertain": True}], ids=["again", "retry"])

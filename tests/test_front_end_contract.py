@@ -1902,6 +1902,27 @@ def updates(local_install_source, tmp_path):  # noqa: F811
     run("update", "that-one-was-closed", tmp_path, home, "update-continue", request_id=gone, closed_version=1)
     kept.write_text(json.dumps({**note, "needs_yes": True}))
     run("check", "an-update-needs-a-yes", tmp_path, home, "update-status", compare_revision=later, closed_version=1)
+    # Asked with ``bots_version``: which bots a team's start has brought up. The lead's service waits the fewest seconds
+    # before it starts, so it is first in the list, though the record keeps its units by name.
+    pulse = f"{FLEET}.pulse.timer"
+
+    def units(**marks):
+        bots = dict(host._bot(FLEET, bot, wait, **marks.get(bot, {})) for bot, wait in zip(BOTS, (0, 3, 6)))
+        timer = {"intent": {"target": pulse, "bot_binding": None, "disposition": "resident"}, **marks.get("pulse", {})}
+        return dict(sorted({**bots, pulse: timer}.items()))
+
+    back, entered = {"restore": "done"}, {"state": "entered", "attempt": 1}
+    for case, changes in (
+            ("a-start-before-its-bots-come-up", dict(phase="environment", job_dispatch=entered, consumers=units())),
+            ("a-start-with-its-lead-up", dict(phase="restore", job_dispatch=entered, consumers=units(lead=back, pulse=back))),
+            ("a-start-that-left-a-bot-down", dict(
+                phase="done", job_dispatch={"state": "finished", "attempt": 1},
+                health_errors={f"{FLEET}.reviewer.service": "x"},
+                consumers=units(lead=back, engineer=back, pulse=back,
+                                reviewer={"restore": "pending", "restore_error": "x"})))):
+        (host._installation(home).data_root / "state/update.json").unlink()
+        host._record(home, revision, "first_team", **changes)
+        run("check", case, tmp_path, home, "update-status", compare_revision=revision, bots_version=1)
     return samples
 
 

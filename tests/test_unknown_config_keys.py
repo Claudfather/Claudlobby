@@ -159,8 +159,8 @@ SERVICES = {"connectors", "mcp", "integrations"}  # _connectors_of reads them fr
 TIES = [
     ("_FLEET_KEYS", "_fleet_document", "fleet", {"github"}),  # fleet.github: the composer
     ("_TEAM_KEYS", "_fleet_document", "team_def", set()),
-    ("_BOT_KEYS", "_coerce_bot _parse_auto_compact_window", "raw", SERVICES),
-    ("_DEFAULTS_KEYS", "_coerce_bot _parse_auto_compact_window", "defaults", {"jobs", *SERVICES}),  # jobs: composer
+    ("_BOT_KEYS", "_coerce_bot _selected_cli _parse_auto_compact_window", "raw", SERVICES),
+    ("_DEFAULTS_KEYS", "_coerce_bot _selected_cli _parse_auto_compact_window", "defaults", {"jobs", *SERVICES}),  # jobs: composer
     ("_TELEGRAM_KEYS", "_coerce_bot", "tg_raw", set()),
     ("_PLUGINS_KEYS", "_coerce_plugins", "raw", set()),
     ("_MODEL_STRATEGY_KEYS", "_coerce_model_strategy", "raw", {"explore", "plan", "general"}),

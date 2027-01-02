@@ -63,6 +63,12 @@ def _absolute(path: Path) -> Path:
     return Path(os.path.abspath(path))
 
 
+def channel_access_paths(effects):
+    """Only channel access is merged from a prior output. A native hook is output only."""
+    return {path for paths in effects["bot_paths"].values() for path in paths[1:]
+            if Path(path).name == "access.json"}
+
+
 def check_launch_overrides(values):
     """A restore has one approved account, command and plugin selection."""
     for key in ("CLAUDE_CONFIG_DIR", "CLAUDE_FLAGS", "FLEET_MISSION_FILE",
@@ -500,13 +506,15 @@ class ConfigPlanBuilder:
     def remove(self, target: Path) -> None:
         self._add(target, {"kind": "absent"})
 
-    def directory(self, target: Path) -> None:
+    def directory(self, target: Path, *, private: bool = False) -> None:
         """Ensure a directory without owning/removing its mutable children."""
         target = _absolute(target)
         if target.is_symlink() or (target.exists() and not target.is_dir()):
             raise PlanError(f"generated directory is redirected or not a directory: {target}")
         if not target.exists():
-            self._add(target, {"kind": "directory", "mode": 0o755})
+            self._add(target, {"kind": "directory", "mode": 0o700 if private else 0o755})
+        elif private and (target.stat().st_uid != os.getuid() or target.stat().st_mode & 0o077):
+            raise PlanError(f"expected a private directory owned by the current user: {target}")
 
     def freeze(self, revision: str) -> RenderedConfiguration:
         """Freeze this operation's render without a permanent plan/release store.
