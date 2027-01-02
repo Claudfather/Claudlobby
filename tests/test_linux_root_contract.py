@@ -931,7 +931,9 @@ UNRESOLVED = {
     "claudlobby/github_signature.py": 4,
     "claudlobby/host_update_operations.py": 1, "claudlobby/infra/spec.py": 2,
     "claudlobby/standalone/supervisor_launchd.py": 1,  # sysctl for the boot ID, selected by SYSCTL_BIN or which
-    "claudlobby/standalone/installation.py": 8,  # inspection reads through the same Git supplied by the card
+    # inspection reads through the same Git supplied by the card; the setup waiter starts the early pass of a finish
+    # with the launcher's own host Python, on the launcher itself, as it starts its status read
+    "claudlobby/standalone/installation.py": 9,
     # openssl, found on a fixed search path, and gh, as check_fleet is handed it
     "claudlobby/key_checks.py": 2,
     "claudlobby/mcp_packages.py": 1,

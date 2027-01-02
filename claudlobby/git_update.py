@@ -8,6 +8,7 @@ commands supplied by a record. Its installed status entry survives src/env loss.
 from __future__ import annotations
 
 import argparse
+import base64
 from contextlib import contextmanager, nullcontext, suppress
 from copy import deepcopy
 import fcntl
@@ -1285,6 +1286,47 @@ def healthy_done(record):
             and type(record.get("health_errors")) is dict and not record["health_errors"]
             and record.get("maintenance") is False and record.get("config_committed") is True
             and record.get("stage_error") is None and not _notice_incomplete(record))
+
+
+def lead_unit(record, team, manager):
+    """The unit of the bot `manager` of team `team`, once this update has started it and seen it ready itself; else None.
+
+    That is what its row says when its restore is done with no error, it holds the readiness mark that this update
+    set right before its start, and nothing on the row says otherwise: no outcome of another kind (somebody else
+    started it since, it was left out, it stays paused or stopped) and no stop that was asked for. None too when the
+    record has not exactly one such bot. Reads only the record it is given."""
+    rows = record.get("consumers") if isinstance(record, dict) else None
+    if not isinstance(rows, dict) or not isinstance(manager, str) or not manager:
+        return None
+    found = []
+    for key, item in rows.items():
+        intent = item.get("intent") if isinstance(item, dict) else None
+        declaration = intent.get("declaration") if isinstance(intent, dict) else None
+        if (isinstance(declaration, dict) and intent.get("bot_binding")
+                and (declaration.get("fleet"), declaration.get("bot")) == (team, manager)):
+            found.append((key, item))
+    if len(found) != 1:
+        return None
+    key, item = found[0]
+    fence = item.get("readiness")
+    proven = (item.get("restore") == "done" and "restore_error" not in item and not item.get("outcome")
+              and not item.get("stop_asked") and item["intent"].get("disposition") == "running"
+              and isinstance(fence, dict) and bool(fence.get("token")))
+    return key if proven else None
+
+
+def lead_proven(record, team, manager):
+    """Whether this update has brought the lead of a team up, by the record's own rows, while other units may still be
+    on their way: the configuration is committed and out of maintenance, the update restores or is done, no stage
+    failed, no unit failed to come back, and the lead's own row says that this update started it and saw it ready
+    (`lead_unit`). Weaker than `healthy_done`, and only the early pass of a team start's finish goes by it
+    (`host_owner_setup._team_finished`). The record's `lead_ready` is a cue for whoever waits, never this proof."""
+    rows = record.get("consumers") if isinstance(record, dict) else None
+    return (isinstance(rows, dict) and record.get("phase") in ("restore", "done")
+            and record.get("maintenance") is False and record.get("config_committed") is True
+            and record.get("stage_error") is None and not record.get("health_errors")
+            and all(isinstance(item, dict) and "restore_error" not in item for item in rows.values())
+            and lead_unit(record, team, manager) is not None)
 
 
 def _legacy_notice_failed(record):
@@ -6374,12 +6416,65 @@ def _left_out(key, value):
 # The browser's final answer is capped at 8192 bytes. Its local child reply uses
 # a name-keyed map (including JSON null per name), so allow room for that encoding.
 _BROWSER_STATUS_BYTES = 32 * 1024
+_BROWSER_ANSWER_BYTES = 8192
 _COMPACT_HEALTH_BYTES = 1024
+#: A team's or a bot's own short name, as the installer passes it on to a page.
+_BROWSER_BOT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+
+
+def _boot_wait(key, intent):
+    """How many seconds this bot's unit waits before it starts. A restore takes the bots in that order, a team's leads
+    first, and those that wait the same time by the name of their unit (`update_operation._place`, which this stdlib
+    entry cannot import: a test holds the two to one answer). 0 for a unit that names no wait, as every Mac's, and for
+    one that cannot be read."""
+    unit = intent.get("candidate") or intent.get("generated")
+    if not unit or Path(key).suffix != ".service":
+        return 0
+    try:
+        lines = [line.strip() for line in base64.b64decode(unit["content"]["base64"]).decode("utf-8").splitlines()
+                 if line.strip().startswith("ExecStartPre=")]
+    except (KeyError, TypeError, ValueError):
+        return 0
+    wait = re.fullmatch(r"ExecStartPre=/bin/sleep (0|[1-9][0-9]{0,3})", lines[0]) if len(lines) == 1 else None
+    return int(wait.group(1)) if wait and int(wait.group(1)) <= 3600 else 0
+
+
+def browser_bots(record):
+    """The bots that this start or update is to have running, in the order its restore takes them, each with what the
+    record says of it: "up" once its restore is done without an error (`_unit_done`, the rule of every count here),
+    "failed" with a restore error, "not_yet" otherwise. A bot that was stopped before and stays so is not among them,
+    nor is one that somebody asked to stop meanwhile, nor a new one whose service a person had switched off before it
+    was ever started: the restore is done with each of them without starting it.
+
+    None is "cannot tell" and never "none is up": before the restore, and for a record that does not say which of its
+    units are bots or what they are called. Nothing here looks at a bot: "up" is what the restore proved when it saved
+    the row. The names are the record's own short ones.
+    """
+    consumers = record.get("consumers")
+    if record["phase"] not in ("restore", "done") or not isinstance(consumers, dict) or not consumers:
+        return None
+    found = []
+    for key, item in consumers.items():
+        intent = item.get("intent") if isinstance(item, dict) else None
+        if not isinstance(intent, dict):
+            return None
+        if not intent.get("bot_binding") or intent.get("disposition") != "running" or item.get("stop_asked"):
+            continue
+        if intent.get("kind") == "added" and intent.get("enabled") is False:
+            continue
+        declaration = intent.get("declaration")
+        names = [declaration.get(name) for name in ("fleet", "bot")] if isinstance(declaration, dict) else [None]
+        if not all(isinstance(name, str) and _BROWSER_BOT_NAME.fullmatch(name) for name in names):
+            return None
+        state = "up" if _unit_done(item, "restore") else "failed" if "restore_error" in item else "not_yet"
+        found.append((_boot_wait(key, intent), key, {"fleet": names[0], "bot": names[1], "state": state}))
+    return [bot for _wait, _key, bot in sorted(found, key=lambda row: row[:2])]
 
 
 def browser_status(record):
-    """Only the fields used by the installer, including its aggregate unit progress."""
-    update = units = None
+    """Only the fields used by the installer, including its aggregate unit progress and, once the record can tell,
+    which bots are up (`browser_bots`)."""
+    update = units = bots = None
     if record is not None:
         update = {key: record[key] for key in ("phase", "target", "request_id", "maintenance",
                   "job_dispatch", "job_clock", "job_outcome") if key in record}
@@ -6402,7 +6497,18 @@ def browser_status(record):
         if isinstance(latest, dict) and latest.get("outcome") == "refused":
             update["runtime_waits"] = [{"outcome": "refused"}]
         units = _unit_progress(record, record["phase"])
-    return _browser_line({"read_only": True, "update": update, "units": units})
+        bots = browser_bots(record)
+    payload = {"read_only": True, "update": update, "units": units}
+    line = _browser_line(payload)
+    if bots is None:
+        return line
+    # `bots` is there only when the record can tell. An installer from before it reads `update` and `units` and
+    # passes over any other key. The list never costs the read: one that is longer than the browser's whole answer may
+    # be, or that would take this line past its own limit, is left out, and the installer answers "cannot tell".
+    listed = json.dumps({**payload, "bots": bots}, separators=(",", ":"))
+    fits = (len(json.dumps(bots, separators=(",", ":"))) <= _BROWSER_ANSWER_BYTES
+            and len(listed) + 1 <= _BROWSER_STATUS_BYTES)
+    return listed if fits else line
 
 
 def _browser_line(payload):
