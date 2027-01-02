@@ -75,11 +75,18 @@ def _card_finish_ready():
 # when a team start's own card said so, and the card's goal sent once to the lead),
 # exactly once, and asks for nothing else.
 #
+# "Exactly once" means each effect once, not one single run (the owner's reading, 2027-01-01).
 # The threat model above stands: an operator terminal is a usability/accident boundary, not same-UID
 # isolation, and processes with the operator's privileges can edit the same authority files. So any
 # process of this account may start that one finish (``_unattended_finish``); the operator gate does
-# not keep the account's own processes out. What the finish does is fixed by the stored card: it runs
-# once under its lock and re-checks the approval, binding, grant and goal as it acts.
+# not keep the account's own processes out. What the finish does is fixed by the stored card, and each
+# of its effects happens once: the name is registered once, the permission is written once, and the
+# goal is sent once. A team start's finish may take two passes for that, never two at the same time
+# and each under the finish's lock: an early one, once the team's lead is up, which registers the name
+# and writes the permission or else records no outcome, and the finish itself once the team's update
+# is done, which does whatever the early one left and sends the goal. A Launch's finish is one pass.
+# Each pass re-checks the approval, the binding and the grant as it acts, and the pass that sends the
+# goal re-checks the goal.
 @contextmanager
 def _terminal(root):
     if not sys.stdin.isatty():
@@ -108,7 +115,7 @@ def _terminal(root):
 
 
 @contextmanager
-def _unattended_finish(root):
+def _unattended_finish(root, *, early=False):
     """The rule's one exception: ``setup --_finish-setup`` with no terminal (the computer's own setup
     waiter, after a marked Launch or a team start). The same operator gate as a terminal, on the
     selected root; no terminal is opened. ``run`` then refuses anything but a card-approved Launch's
@@ -117,11 +124,15 @@ def _unattended_finish(root):
     changes under it (the Launch's or the team's units still loading), and at most 3 times within
     5 s while it finds only loaded jobs it could not observe; no re-read starts after
     ``supervision_inventory.SETTLE_S`` (120 s), so it answers within that plus one read. Any other
-    refusal stands at once."""
+    refusal stands at once.
+
+    ``early`` is the early pass of a team start's finish (``--_finish-early``), which the waiter starts
+    while the team's other bots still come up. Its gate is the same, with a short settle time
+    (``EARLY_GATE_SETTLE_S``): it is only of use while that lasts, and the finish itself follows."""
     from .operator_context import require_operator_context
-    from .host_owner_setup import unattended_deadline
+    from .host_owner_setup import EARLY_GATE_SETTLE_S, unattended_deadline
     with unattended_deadline():
-        require_operator_context(root)
+        require_operator_context(root, **({"settle_s": EARLY_GATE_SETTLE_S} if early else {}))
         yield None
 
 
@@ -764,17 +775,25 @@ def dispatch(args):
         store = OwnerAccess(paths.root)
         if args.owner_action == "setup":
             from .host_owner_setup import run, interrupted
+            # ``--_finish-early``: only the unattended finish takes it, below. Anywhere else it is refused.
+            early = {"early": True} if getattr(args, "finish_early", False) else {}
             if getattr(args, "finish_setup", None) is not None and not sys.stdin.isatty():
                 try:
                     # SIGTERM and SIGHUP from the start, the gate included, end as KeyboardInterrupt here.
-                    with interrupted(), _unattended_finish(paths.root) as terminal:
-                        return run(args, paths, store, terminal, unattended=True)
+                    with interrupted(), _unattended_finish(paths.root, **early) as terminal:
+                        return run(args, paths, store, terminal, unattended=True, **early)
                 except BaseException:
                     # It will not finish by itself now: say so where the status reads it. A death that
                     # reaches no handler (the deadline's exit, a kill) the status reads from the liveness lock.
-                    from .host_owner_setup import computer_finish_failed
-                    computer_finish_failed(store, args.finish_setup)
+                    # An early pass that fails records no failure: the finish itself still follows it, and
+                    # finds at most the name the early pass chose, as after a finish that was cut off.
+                    if not early:
+                        from .host_owner_setup import computer_finish_failed
+                        computer_finish_failed(store, args.finish_setup)
                     raise
+            if early:
+                raise CommandFailure("conflict", "the early pass of a finish is the computer's own: it runs with "
+                                                 "--_finish-setup and no terminal, and nowhere else")
             with _terminal(paths.root) as terminal, interrupted():
                 result = run(args, paths, store, terminal)
             if result.data.get("state") == "launch_handoff":
