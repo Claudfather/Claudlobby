@@ -875,7 +875,7 @@ TOOLS = {
         "systemd-run", "tail", "tee", "timedatectl", "touch", "tr", "uname", "uptime", "wc", "/usr/bin/systemctl")},
     **{name: "darwin" for name in ("/bin/launchctl", "/usr/bin/last", "/usr/bin/open", "/usr/sbin/sysctl", "/usr/bin/plutil", "/usr/bin/xcode-select", "/usr/sbin/lsof", "gtimeout", "launchctl",
                                    "md5", "pagesize", "shasum", "sw_vers", "vm_stat")},
-    **{name: "user" for name in ("claudron", "npm", "uv")},
+    **{name: "user" for name in ("claudron", "codex", "npm", "uv")},
     "bwrap": "refuses",
     "vcgencmd": "hardware",
     "ssh": "operator",
