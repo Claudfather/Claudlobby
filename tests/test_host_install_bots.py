@@ -104,6 +104,7 @@ LEFT_OUT = {
     "stopped_before_and_stays_so": {"intent": {"disposition": "stopped"}, "restore": "done"},
     "new_and_to_stay_stopped": {"intent": {"disposition": "uninstalled", "enroll": False}, "restore": "done"},
     "asked_to_stop_while_the_update_ran": {"restore": "done", "stop_asked": True},
+    "new_with_its_service_switched_off_by_a_person": {"intent": {"kind": "added", "enabled": False}, "restore": "done"},
 }
 
 

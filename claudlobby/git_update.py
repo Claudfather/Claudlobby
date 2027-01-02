@@ -6338,7 +6338,8 @@ def browser_bots(record):
     """The bots that this start or update is to have running, in the order its restore takes them, each with what the
     record says of it: "up" once its restore is done without an error (`_unit_done`, the rule of every count here),
     "failed" with a restore error, "not_yet" otherwise. A bot that was stopped before and stays so is not among them,
-    nor is one that somebody asked to stop meanwhile.
+    nor is one that somebody asked to stop meanwhile, nor a new one whose service a person had switched off before it
+    was ever started: the restore is done with each of them without starting it.
 
     None is "cannot tell" and never "none is up": before the restore, and for a record that does not say which of its
     units are bots or what they are called. Nothing here looks at a bot: "up" is what the restore proved when it saved
@@ -6353,6 +6354,8 @@ def browser_bots(record):
         if not isinstance(intent, dict):
             return None
         if not intent.get("bot_binding") or intent.get("disposition") != "running" or item.get("stop_asked"):
+            continue
+        if intent.get("kind") == "added" and intent.get("enabled") is False:
             continue
         declaration = intent.get("declaration")
         names = [declaration.get(name) for name in ("fleet", "bot")] if isinstance(declaration, dict) else [None]

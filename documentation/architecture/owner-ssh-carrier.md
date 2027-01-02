@@ -719,7 +719,9 @@ answer is unchanged.
 null or a list, and null means "can't tell", never "no bot is up":
 
 - in every phase before the computer brings its bots up, which is every phase before `restore`;
-- when the record doesn't say which of its units are bots, or what they are called;
+- when the record doesn't say which of its units are bots, or what they are called, or when one bot's
+  name is not of the form below (a `-` or `_` first, or more than 64 characters): the list is whole or it
+  is not given;
 - when the updater on the computer is older than this list. The list is the installed updater's own, and
   the script makes none from a record that it reads whole;
 - when the answer has no room for it (below).
@@ -731,8 +733,8 @@ is to have running:
   `_`. No name that a person gave is read for this answer: a page maps them with the names that the
   start's card shows beside the short ones.
 - `state` is `up`, `not_yet` or `failed`.
-  - `up`: the update started the bot and saw it ready. Its `restore` is done and it has no
-    `restore_error`, which is the rule that `units` counts by.
+  - `up`: the update started the bot, or found it already started, and saw it ready. Its `restore` is
+    done and it has no `restore_error`, which is the rule that `units` counts by.
   - `failed`: it has a `restore_error`. Once the update is `done`, `health_errors` names its unit.
   - `not_yet`: neither.
 - The list is in the order in which the computer takes the bots. On Linux each bot's service waits a few
