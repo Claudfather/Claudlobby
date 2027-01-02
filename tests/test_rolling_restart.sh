@@ -63,17 +63,24 @@ wait_bridge_ready "$BOT" 0 "RR_FENCE_that_was_rotated_away" && r=ready || r=time
 assert_eq "(6) marker rotated away → fail CLOSED (stale BRIDGE_READY rejected)" "timeout" "$r"
 
 echo ""
-echo "=== rolling-restart.sh — fleet enumeration + CLI guards ==="
+echo "=== rolling-restart.sh — published teams + CLI guards ==="
 
-# rr_list_fleets finds fleets at BOTH depths (flat + nested). Source the script
-# (source-guard keeps main from running) and call the enumerator directly.
-mkdir -p "$T/local/flatfleet" "$T/local/sysA/nestedfleet"
-printf 'fleet:\n  name: flatfleet\n' > "$T/local/flatfleet/fleet.yaml"
-printf 'fleet:\n  name: nestedfleet\n' > "$T/local/sysA/nestedfleet/fleet.yaml"
 # shellcheck source=../claudlobby/_runtime_scripts/rolling-restart.sh
 . "$LIB_DIR/rolling-restart.sh"
-_fleets="$(rr_list_fleets | sort | tr '\n' ',')"
-assert_eq "rr_list_fleets finds flat + nested fleets" "flatfleet,nestedfleet," "$_fleets"
+# The real publication reader runs against a managed team in test_first_use_screens.py.
+rr_roster() {
+    [ ! -e "$T/roster-unavailable" ] || return 1
+    echo generation
+    if [ "$1" = mgrfleet ]; then
+        printf 'mgrfleet\t%s\taaa-worker-1 bbb-worker-2 zzz-manager\n' "$MGR_BOTS_DIR"
+    else
+        printf 'acfleet\t%s\tacbot\n' "$AC_BOTS_DIR"
+        if [ -z "$1" ]; then
+            printf 'nestedfleet\t%s\thealthy held stopping willing zlast\n' "$LATE"
+        fi
+    fi
+}
+rr_current() { return 0; }
 
 # CLI guards (subprocess so an exit doesn't kill the test shell).
 run_rc() { CLAUDLOBBY_ROOT="$T" bash "$LIB_DIR/rolling-restart.sh" "$@" >/dev/null 2>&1; echo $?; }
@@ -306,8 +313,8 @@ echo ""
 echo "=== Claude readiness across teams before the first rolling restart ==="
 NESTED="$T/local/sysA/nestedfleet"
 LATE="$NESTED/runtime/bots"
-mkdir -p "$T/state/stop-requests"
-printf '  bots:\n' >> "$NESTED/fleet.yaml"
+mkdir -p "$T/state/stop-requests" "$NESTED"
+printf 'fleet:\n  name: nestedfleet\n  bots: # pending\n' > "$NESTED/fleet.yaml"
 for name in healthy held stopping willing zlast; do
     printf '    %s:\n      expertise: [eng]\n' "$name" >> "$NESTED/fleet.yaml"
     mkdir -p "$LATE/$name/data"
@@ -337,12 +344,11 @@ roll_all() {
 
 # acbot is first and ready. Only the last eligible bot lacks trust.
 rr_answers "$HOME" "$LATE/held" "$LATE/stopping" "$LATE/willing"
-mv "$NESTED/fleet.yaml" "$NESTED/saved.yaml"
-printf 'fleet: {}\n' > "$NESTED/fleet.yaml"
+touch "$T/roster-unavailable"
 roll_all
 assert_eq "unreadable roster refuses the roll" 1 "$roll_rc"
 assert_eq "indeterminate roster cannot start an earlier team" "" "$(cat "$T/rolled")"
-mv "$NESTED/saved.yaml" "$NESTED/fleet.yaml"
+rm "$T/roster-unavailable"
 roll_all
 assert_eq "missing trust blocks even --continue-on-fail" 1 "$roll_rc"
 assert_eq "no earlier team was touched" "" "$(cat "$T/rolled")"

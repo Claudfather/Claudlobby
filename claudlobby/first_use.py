@@ -70,9 +70,19 @@ def restart_problem(directory: Path, conf: str, profiles: dict) -> str | None:
         workspace = directory
         for folder in (directory, *directory.parents):
             try:
-                (folder / ".git").lstat()  # Worktrees can have a file here.
+                marker = (folder / ".git").lstat()
             except FileNotFoundError:
                 continue
+            # A dangling gitfile or an empty .git directory is not proof that
+            # Claude will ask about this folder. Never borrow its trust.
+            if not (stat.S_ISDIR(marker.st_mode) or stat.S_ISREG(marker.st_mode)):
+                raise ValueError("ambiguous Git marker")
+            top = subprocess.run(
+                ["git", "-C", directory, "rev-parse", "--show-toplevel"],
+                env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5)
+            if top.returncode or top.stdout != os.fsencode(folder) + b"\n":
+                raise ValueError("cannot verify Git root")
             workspace = folder
             break
         path = _state_file(conf)
@@ -87,7 +97,7 @@ def restart_problem(directory: Path, conf: str, profiles: dict) -> str | None:
         where = "the enclosing Git root" if workspace != directory else "the bot folder"
         why = "Claude setup is incomplete" if not setup else "Claude trust is missing"
         return f"{why}. Open claude as this bot's account at {where}, finish setup and review trust before retrying."
-    except (OSError, ValueError, RuntimeError):
+    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
         return "Cannot verify Claude setup and trust. Check this bot's account files and workspace before retrying."
 
 

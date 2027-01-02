@@ -141,7 +141,7 @@ def test_incoming_version_catches_lost_repo_trust_before_saving_a_render(case, m
     account = Path.home() / "account/.claude.json"
     original = account.read_bytes()
     repo = case.root / "local"
-    (repo / ".git").mkdir()
+    no_team_start._run(["git", "init", "-q"], repo)
     for attempt in (1, 2):
         if command == "named":
             with pytest.raises(updater.UpdateError, match="Claude trust"):

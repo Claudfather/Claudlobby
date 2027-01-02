@@ -28,18 +28,55 @@ from tests.test_update_services import StartingBotNative, Store, added_intent, d
 SAMPLES = Path(__file__).parent / "fixtures/pane-states"
 
 
-@pytest.mark.parametrize("marker", ["directory", "file"])
+def test_rolling_restart_uses_the_published_team_on_both_passes(cold, tmp_path):
+    root, installation, _, _ = cold
+    manifest = root / "fleet.yaml"
+    pending = "fleet:\n  name: example\n  bots: # pending\n    manager: {}\n"
+    manifest.write_text(pending)
+    (tmp_path / ".claude.json").write_text(json.dumps({
+        "hasCompletedOnboarding": True,
+        "projects": {str(root / "runtime/bots" / name): {"hasTrustDialogAccepted": True}
+                     for name in ("manager", "worker")}}))
+    command = """
+        . "$1"
+        svc_is_registered() { return 0; }
+        claudlobby_cli() { echo "$7" >> "$HOME/restarted"; }
+        emit_failure_alert() { echo "$3" >> "$HOME/alerts"; }
+        rr_main --all
+    """
+    def roll():
+        return subprocess.run(["/bin/bash", "-c", command, "roll", LIB_COMMON.parent / "rolling-restart.sh"],
+                              env=constructed_env(HOME=tmp_path, CLAUDLOBBY_ROOT=root, CLAUDLOBBY_CLI=installation.cli),
+                              capture_output=True, text=True, timeout=30)
+
+    run = roll()
+    assert run.returncode == 0, run.stderr
+    assert (tmp_path / "restarted").read_text().splitlines() == ["manager", "worker"]
+    assert not (tmp_path / "alerts").exists() and manifest.read_text() == pending
+
+    # The same answers no longer cover the workspace once a repository encloses both bots.
+    subprocess.run(["git", "init", "-q", root], env=constructed_env(), check=True)
+    (tmp_path / "restarted").unlink()
+    run = roll()
+    assert run.returncode == 1 and "Git root" in run.stderr
+    assert (tmp_path / "alerts").read_text().splitlines() == [run.stderr.strip()]
+    assert not (tmp_path / "restarted").exists() and manifest.read_text() == pending
+
+
+@pytest.mark.parametrize("marker", ["repository", "worktree"])
 def test_restart_checks_the_selected_profile_and_enclosing_repository(tmp_path, monkeypatch, marker):
     monkeypatch.setenv("HOME", str(tmp_path))
     home = tmp_path / ".claude"
     home.mkdir()
     root = tmp_path / "repo"
+    source = root if marker == "repository" else tmp_path / "source"
+    subprocess.run(["git", "init", "-q", source], env=constructed_env(), check=True)
+    if marker == "worktree":
+        subprocess.run(["git", "-C", source, "-c", "user.name=Example", "-c", "user.email=test@example.invalid",
+                        "commit", "--allow-empty", "-qm", "initial"], env=constructed_env(), check=True)
+        subprocess.run(["git", "-C", source, "worktree", "add", "--detach", root], env=constructed_env(), check=True)
     bot = root / "runtime/bots/worker"
     bot.mkdir(parents=True)
-    if marker == "directory":
-        (root / ".git").mkdir()
-    else:
-        (root / ".git").write_text("gitdir: elsewhere")
     state = {"hasCompletedOnboarding": True, "projects": {str(root): {"hasTrustDialogAccepted": True}}}
     (tmp_path / ".claude.json").write_text(json.dumps(state))
     implicit = "# CLAUDE_CONFIG_DIR=unused"
@@ -65,6 +102,20 @@ def test_restart_checks_the_selected_profile_and_enclosing_repository(tmp_path, 
     legacy.unlink()
     legacy.symlink_to(current)
     assert "Cannot verify" in first_use.restart_problem(bot, implicit, {})
+
+
+@pytest.mark.parametrize("marker", ["directory", "file"])
+def test_invalid_git_marker_cannot_lend_its_parents_trust(tmp_path, monkeypatch, marker):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    bot = tmp_path / "worker"
+    bot.mkdir()
+    if marker == "directory":
+        (tmp_path / ".git").mkdir()
+    else:
+        (tmp_path / ".git").write_text("gitdir: elsewhere\n")
+    (tmp_path / ".claude.json").write_text(json.dumps({
+        "hasCompletedOnboarding": True, "projects": {str(tmp_path): {"hasTrustDialogAccepted": True}}}))
+    assert "Cannot verify" in first_use.restart_problem(bot, "", {})
 
 
 STYLE, NOTES, TRUST, OUTSIDE = ((SAMPLES / f"first-use-{name}.txt").read_text() for name in first_use.SCREENS)

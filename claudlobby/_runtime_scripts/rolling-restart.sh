@@ -75,15 +75,43 @@ rr_parse_args() {
     fi
 }
 
-# List every fleet on the host by name (the dir holding a fleet.yaml), flat OR
-# nested — local/<fleet>/ and local/<system>/<fleet>/. Names are globally unique
-# (#602 F5), so no de-dup needed.
-rr_list_fleets() {
-    local f
-    for f in "$CLAUDLOBBY_ROOT"/local/*/fleet.yaml "$CLAUDLOBBY_ROOT"/local/*/*/fleet.yaml; do
-        [ -f "$f" ] || continue
-        basename "$(dirname "$f")"
-    done
+# Use the same verified publication as keepalive, including its team roots.
+# Never select a bot or its alert recipient from a pending fleet.yaml.
+rr_roster() {
+    python3 -I -B -S - "$LIB_DIR/../standalone" "$CLAUDLOBBY_ROOT" "${CLAUDLOBBY_CLI:-}" "$1" <<'PYTHON'
+from pathlib import Path
+import os
+import sys
+
+_, modules, root, cli, fleet = sys.argv
+sys.path.insert(0, modules)
+from installation import _command_lock, _committed_snapshot, read_installation, sweep_roster
+
+try:
+    host = read_installation(Path(cli).parent.parent)
+    if str(host.cli) != cli or str(host.data_root) != root:
+        raise ValueError()
+    fd = _command_lock(host)
+    try:
+        roster = sweep_roster(host, _committed_snapshot(host))
+    finally:
+        os.close(fd)
+    print(roster.generation)
+    for team in ([fleet] if fleet else roster.teams):
+        folder, bots = roster.teams[team]
+        if any(char in str(folder) for char in "\t\r\n"):
+            raise ValueError()
+        if bots:
+            print(team, folder / "runtime/bots", " ".join(bots), sep="\t")
+except (OSError, KeyError, ValueError):
+    sys.exit(1)
+PYTHON
+}
+
+rr_current() {
+    # shellcheck source=cli-context.sh
+    . "$LIB_DIR/cli-context.sh"
+    CLAUDLOBBY_NATIVE_PYTHON="$(command -v python3)" _claudlobby_sweep_current
 }
 
 # rr_bot_ceiling <bot_dir>
@@ -123,17 +151,10 @@ rr_bot_ceiling() {
     printf '%s' "$((10#$rc_s + 120))"
 }
 
-# An empty roster never authorizes a restart, even if a declaration is removed
-# while another bot waits for readiness. Check the same exclusions on both passes.
+# Reapply exclusions within the same published membership before each stop.
 rr_eligible() {
-    local bot_dir="$1" bot_id="${1##*/}" declared alone skip
-    [ -d "$bot_dir" ] || return 1
-    if ! declared="$(trap - ERR; parse_fleet_bots "${bot_dir%/runtime/bots/*}/fleet.yaml")" || [ -z "$declared" ]; then
-        printf 'rolling-restart: cannot verify the roster in %s/fleet.yaml. Check the team file and retry.\n' \
-            "${bot_dir%/runtime/bots/*}" >&2
-        return 2
-    fi
-    bot_in_fleet "$bot_id" "$declared" || return 1
+    local bot_dir="$1" bot_id="${1##*/}" alone skip
+    [ -d "$bot_dir" ] || return 2
     if [ "$WORKERS_ONLY" -eq 1 ] && bot_is_manager "$bot_dir"; then
         skip=manager
     elif [ "$MANAGERS_ONLY" -eq 1 ] && ! bot_is_manager "$bot_dir"; then
@@ -166,15 +187,21 @@ rr_process_fleet() {
     else
         ceiling_desc="per-bot RC_READY_TIMEOUT_S+120"
     fi
-    for fleet in "$@"; do
-        bots_dir="$(resolve_bots_dir "$fleet")" || return 1
-        if [ ! -d "$bots_dir" ]; then
-            echo "$(ts_iso) SKIP fleet: no bots dir for '$fleet' ($bots_dir)" >> "$LOG"
-            continue
-        fi
+    local roster members ids _published_alert_members _sweep_publication
+    local -x CLAUDLOBBY_SWEEP_GENERATION
+    unset _sweep_publication
+    if ! roster="$(trap - ERR; rr_roster "$1" 2>/dev/null)" || [[ "$roster" != *$'\n'* ]]; then
+        echo "rolling-restart: cannot verify a nonempty published roster. Check the installation and team name." >&2
+        return 1
+    fi
+    CLAUDLOBBY_SWEEP_GENERATION="${roster%%$'\n'*}"
+    rr_current || return 1
+    while IFS=$'\t' read -r fleet bots_dir members; do
+        IFS=' ' read -r -a ids <<< "$members"
+        _published_alert_members="${members// /$'\n'}"
         echo "$(ts_iso) FLEET $fleet — rolling restart (ceiling $ceiling_desc, skip_healthy=$SKIP_HEALTHY workers_only=$WORKERS_ONLY managers_only=$MANAGERS_ONLY)" >> "$LOG"
-        for bot_dir in "$bots_dir"/*/; do
-            bot_dir="${bot_dir%/}"
+        for bot_id in "${ids[@]}"; do
+            bot_dir="$bots_dir/$bot_id"
             rr_eligible "$bot_dir" || { [ "$?" -eq 1 ] && continue; return 1; }
             if ! why="$(trap - ERR; rr_check_startup "$bot_dir" 2>/dev/null)"; then
                 bot_id="${bot_dir##*/}"
@@ -185,15 +212,16 @@ rr_process_fleet() {
                 FAILED=$((FAILED + 1))
                 return 1
             fi
-            selected+=("$fleet" "$bot_dir")
+            selected+=("$fleet" "$bot_dir" "$_published_alert_members")
         done
-    done
+    done <<< "${roster#*$'\n'}"
 
-    for ((i=0; i<${#selected[@]}; i+=2)); do
+    for ((i=0; i<${#selected[@]}; i+=3)); do
         fleet="${selected[i]}"
         bot_dir="${selected[i+1]}"
         bots_dir="${bot_dir%/*}"
-        [ "$(resolve_bots_dir "$fleet")" = "$bots_dir" ] || continue
+        _published_alert_members="${selected[i+2]}"
+        rr_current || return 1
         rr_eligible "$bot_dir" || { [ "$?" -eq 1 ] && continue; return 1; }
         bot_id="${bot_dir##*/}"
         echo "$(ts_iso) RESTART: $bot_id" >> "$LOG"
@@ -260,18 +288,12 @@ rr_main() {
 
     RESTARTED=0; SKIPPED=0; FAILED=0
 
-    local fleets=() f
     if [ "$ALL" -eq 1 ]; then
-        while IFS= read -r f; do [ -n "$f" ] && fleets+=("$f"); done < <(rr_list_fleets)
-    elif [ -n "$FLEET" ]; then
-        fleets=("$FLEET")
-    else
+        FLEET=""
+    elif [ -z "$FLEET" ]; then
         echo "rolling-restart: give a <fleet> or --all" >&2; exit 2
     fi
-
-    if [ "${#fleets[@]}" -gt 0 ]; then
-        rr_process_fleet "${fleets[@]}" || exit 1
-    fi
+    rr_process_fleet "$FLEET" || exit 1
 
     echo "$(ts_iso) DONE: $RESTARTED restarted, $SKIPPED skipped, $FAILED failed" >> "$LOG"
     if [ "$FAILED" -gt 0 ]; then

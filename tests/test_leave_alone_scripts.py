@@ -204,6 +204,8 @@ def _restarts(tmp_path, script, **env):
     (lib / "lib-common.sh").write_text(f'. "{LIB}/lib-common.sh"\n{STAND_INS}')
     argv = [str(lib / script), "acme"] if script.startswith("weekly") else [
         "-c", f'. "{lib / script}"; LOG="{log}"; WORKERS_ONLY=1; MANAGERS_ONLY=0; SKIP_HEALTHY=0; CONTINUE_ON_FAIL=1; '
+        'rr_roster() { printf "generation\\nacme\\t%s/local/acme/runtime/bots\\talex ari blake\\n" "$CLAUDLOBBY_ROOT"; }; '
+        'rr_current() { return 0; }; '
         'CEILING=1; CEILING_SET=1; RESTARTED=0; SKIPPED=0; FAILED=0; rr_process_fleet acme; '
         'echo "restarted=$RESTARTED skipped=$SKIPPED failed=$FAILED"']
     done = subprocess.run(["/bin/bash", *argv], capture_output=True, text=True, timeout=60, env=constructed_env(
