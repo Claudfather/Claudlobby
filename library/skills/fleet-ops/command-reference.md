@@ -418,10 +418,11 @@ in once when it is free, and `message receipt` and `request show` have it under
 `waiting`. If it does not go in, the framework tries for a day to tell the sender why.
 
 `delivery=held` with `held_for=box` comes without that option. The recipient's input box
-took no message, `transport_reason` says why, and nothing was typed. This message, or an
-assignment's instructions, now waits up to 120 minutes and goes in once, as soon as the
-box takes it, also while the recipient works. A later message of yours to the same bot
-goes in behind it. Do not send it again.
+took nothing, and nothing was typed: `transport_reason` says why, for an assignment's
+instructions `reason`. The text now waits up to 120 minutes and goes in once, as soon as
+the box takes it, into a bot that runs Claude also while it works. A later message of
+yours to the same bot goes in behind it, and its answer names no reason. Do not send
+either again.
 
 The same text to several bots of one team is one command with `--to` for each, up to 10:
 

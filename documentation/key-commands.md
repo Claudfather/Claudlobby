@@ -358,10 +358,11 @@ A bot's message also waits when the other bot's input box does not take it: the 
 five seconds first), a menu is open, a compaction takes longer than a minute, or its screen is being scrolled or cannot be
 read. Nothing was typed then. The answer reads `delivery=held` with `held_for=box`, `held_until` and `waiting_before`, and the
 exit is 0. `transport_reason` says what was in the way. The framework types the message once, as soon as the box is empty,
-also while the bot works, and before those that wait for a free bot. It waits up to 120 minutes; otherwise everything above
-holds for it too. A later message of the same sender to the same bot goes in behind it. A stopped bot, a missing session and
-one of Claude's first-use screens are an error at once, and so is a refused message that nothing could deliver later. A
-person's message and a report do not wait.
+and before those that wait for a free bot. A bot that runs Claude gets it also while it works; one that runs Codex takes a
+message only when it is idle. It waits up to 120 minutes; otherwise everything above holds for it too. A later message of the
+same sender to the same bot goes in behind it, and its answer names no reason. A stopped bot is an error at once, and so is a
+refused message that nothing could deliver later. So are a missing session and one of Claude's first-use screens, unless an
+older message of the same sender already waits: then the new one waits behind it. A person's message and a report do not wait.
 
 A bot may give `message send` more than one `--to`, up to 10, for bots of one team. A name without a team belongs to the
 sender's own team. All names are checked before the first send: with one that is wrong, named twice or of another team, nobody
@@ -380,7 +381,8 @@ also ends when the assignment ends or goes to another bot, and when its deadline
 moves that end with it. Newer instructions for the same assignment, with the option or without it, take the place of those
 that wait, and the answer names them under `replaces`. This is also so when the newer ones then don't go in: the bot has
 neither, and the failed answer says that you deliver the newer ones again. While they wait, `instructions_state` reads
-`waits`. When the deadline has passed already, the option is refused.
+`waits`. When the deadline has passed already, the option is refused. Without it such instructions do not wait for the box:
+they go in at once when it is free, also before an older message that waits, or the command ends with an error.
 
 When another bot leads the team by the time the wait is over, a message still goes to the bot it names, and instructions still
 go in while their assignment is that bot's. The bot that led before can't give new ones, nor repeat the command of those that
