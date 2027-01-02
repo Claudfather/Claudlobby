@@ -2038,8 +2038,8 @@ def _answers_run(paths, store, package, state, asked, *, consent, ssh, checked=N
     Reached only after the run's own admission, as the answer intent is. Refused first ``not_here`` (not Linux, or
     over SSH) and ``not_started``; then the started computer's operator gate; then ``plan_answers``'s refusals in its
     order. No card where answers are allowed already: the answer is ``answers_allowed``. The card names the team, the
-    person's name there and whose permission it is, and says what a bot makes of an answer and how long it lasts; nothing
-    on it comes from the page. Its yes carries that name, as a team's start does (``invalid_request`` for another).
+    person's name there and whose permission it is, and says what a bot makes of an answer and how long it lasts; but for
+    the team's name, which has to be a committed team's, nothing on it comes from the page. Its yes carries that name, as a team's start does (``invalid_request`` for another).
     The permission is then written
     for the person that the team's permission for messages holds, in one transaction with the check that all the card
     stood on still holds (``preview_lapsed``, or ``busy`` while an update keeps the computer: neither wrote anything).

@@ -409,7 +409,7 @@ def _named_fleet_uid(paths, name):
     from ..activation_state import ActivationError
     try:
         return read_current_identity_bindings(paths.root, name, package=paths.package)["fleet_uid"]
-    except ActivationError as exc:
+    except (ActivationError, ValueError) as exc:  # no such team, or no configuration that can be read at all
         raise CommandFailure("not_found", f"No team named {json.dumps(name)} could be read from this computer's current "
                              "configuration. Nothing was taken back. `claudlobby host owner status --json` lists each "
                              "permission with its fleet UID; --fleet-uid takes one back for a team that is no longer "

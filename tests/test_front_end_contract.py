@@ -737,6 +737,7 @@ def question_answers(connected_actions, moment, monkeypatch):  # noqa: F811
     root, ctx = door.adapter.root, door.ctx
     samples.say(root.resolve(), DATA)
     samples.say("fleet=example", "fleet=" + FLEET)
+    samples.say("--target-fleet example", "--target-fleet " + FLEET)  # the card's line that takes answers back
     lead = replace(ctx, caller=ctx.bots["manager"], caller_fleet_uid=ctx.fleet_uid)
     team = dict(expected_owner=door.owner, fleet_uid=ctx.fleet_uid)
 

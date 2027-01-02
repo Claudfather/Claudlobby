@@ -834,7 +834,8 @@ endings, and `not-allowed` in `actions/answer` is what the session says before.
 - **The card is `allow_answers`.** `fleet` is the team and `alias` the name the team knows the person by, as `human:NAME`: the
   one they already write to it under. `principal`, `host_uid`, `workspace_id`, `app_user_id`, `issuer` and `operational_origin` say
   whose permission it is, as on the card of a sign-in. `effects` has three sentences: what the yes does and what an answer never
-  approves, what a bot makes of an answer, and how long it lasts. Nothing on the card comes from the page.
+  approves, what a bot makes of an answer, and how long it lasts. The team's name is the one the page sent, taken only as a team of this computer's committed
+  configuration; nothing else on the card comes from the page.
 - **The `decide` carries `actor_alias`,** as for the card of a new team. A yes repeats the card's `alias` letter for letter; with
   another name the run ends as `invalid_request`. A no may send null.
 - **What the yes gives.** A bot takes an answer as the person's own words, and as a yes to what it asked. It covers the
