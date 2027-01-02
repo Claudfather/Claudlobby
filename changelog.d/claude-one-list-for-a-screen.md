@@ -8,6 +8,6 @@
 - `could_add` lists the services of the catalog that the team doesn't have, each with the keys it would need. `other_keys` lists the keys that belong to no service, such as a bot's Telegram token.
 - A service that a file of the team's own describes is marked, since such a file wins over the catalog's.
 - The list never has a value or a part of one, a path, or the words of a check. What could not be read is named in `cannot_tell`. When the whole list can't be made, the read says that it can't tell, and never answers with an empty list.
-- The service that the website talks to opens no key file for this. For each read it starts its own installation's command, which ends with its answer, and waits at most 10 seconds for it.
+- The service that the website talks to opens no key file for this. For each read it starts its own installation's command, which ends with its answer, and waits at most 12 seconds for it.
 - A session over the website's page can read it, for the computer's own teams only, as it can read `keys`.
 - `keys` is unchanged. Its contract now says that it is the part of `connectors` that the hourly check recorded.

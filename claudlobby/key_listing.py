@@ -168,9 +168,9 @@ class OnGithub:
 
 @dataclass(frozen=True)
 class OwnApp:
-    """What the team's own level has of a GitHub App: whether each of its three values is there, and the ``bots`` that
-    have none of the three from anywhere else, so that whoever signs in as an App does it as this one. Of those in
-    ``unsure`` that can't be told."""
+    """What the team's own level has of a GitHub App: whether each of its three values is there, and the ``bots`` whose
+    number of an App is the team's, so that one which signs in as an App does it as this one. An installation of its own
+    makes it no other App. Of those in ``unsure`` that can't be told."""
 
     number: bool
     installation: bool
@@ -353,22 +353,28 @@ def _own_app(context, declared, plan, stops_at) -> OwnApp | None:
         return not any(isinstance(said := _bot_value(plan.session, levels, name), Answer) and said.result != "missing"
                        for name in names)
 
-    def has_the_teams(bot: str, name: str, values) -> bool | None:
-        """Whether ``bot`` has the team's value, or none at all: another place can give it another App's. None when it can't
-        be told, as with a file of its own that can't be read."""
-        source = _source(context, plan, bot, name, values, stops_at)
+    numbers = {bot: _source(context, plan, bot, NUMBER, values, stops_at) for bot, (_needs, values) in declared.items()}
+
+    def has_the_teams(source: Source) -> bool | None:
+        """Whether that is the team's number, or none at all. None when it can't be told, as with a file of the bot's own
+        that can't be read, or with a number of its own where no bot shows the team's to compare it with."""
         if source.unclear or source.stops is not None:
             return None
-        return source.level == "fleet" or not source.level
+        if source.level == "fleet" or not source.level:
+            return True
+        if not source.value or not number:
+            return False  # an empty line of its own is no App, and the team has no number to share
+        teams = next((its.value for its in numbers.values() if its.level == "fleet" and its.sure), None)
+        return None if teams is None else source.value == teams
 
     each = (values if (its := getattr(values, "levels", None)) is None else its for _needs, values in declared.values())
     levels = next(filter(clear, each), None)  # without a name on it, a level that can't be read is still one
     if levels is None:
         return None
-    has = {bot: [has_the_teams(bot, name, values) for name in names] for bot, (_needs, values) in declared.items()}
-    return OwnApp(*(dict(getattr(levels.get(name), "assignments", ())).get("fleet") is True for name in names),
-                  frozenset(bot for bot, each in has.items() if all(each)),
-                  frozenset(bot for bot, each in has.items() if None in each and False not in each))
+    number, installation, key = (dict(getattr(levels.get(name), "assignments", ())).get("fleet") is True for name in names)
+    has = {bot: has_the_teams(source) for bot, source in numbers.items()}
+    return OwnApp(number, installation, key, frozenset(bot for bot, its in has.items() if its),
+                  frozenset(bot for bot, its in has.items() if its is None))
 
 
 def _label(origin: str) -> str:

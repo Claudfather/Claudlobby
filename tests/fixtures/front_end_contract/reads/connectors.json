@@ -26,7 +26,8 @@
               "keys": [
                 "GITHUB_PAT"
               ],
-              "name": "GitHub"
+              "name": "GitHub",
+              "own_file": false
             },
             {
               "id": "github-app",
@@ -35,21 +36,24 @@
                 "GITHUB_APP_INSTALLATION_ID",
                 "GITHUB_APP_PRIVATE_KEY_PATH"
               ],
-              "name": "GitHub"
+              "name": "GitHub",
+              "own_file": false
             },
             {
               "id": "notion",
               "keys": [
                 "NOTION_TOKEN"
               ],
-              "name": "Notion"
+              "name": "Notion",
+              "own_file": false
             },
             {
               "id": "railway",
               "keys": [
                 "RAILWAY_TOKEN"
               ],
-              "name": "Railway"
+              "name": "Railway",
+              "own_file": false
             }
           ],
           "fleet": "crew",
@@ -162,7 +166,8 @@
               "keys": [
                 "GITHUB_PAT"
               ],
-              "name": "GitHub"
+              "name": "GitHub",
+              "own_file": false
             },
             {
               "id": "github-app",
@@ -171,14 +176,16 @@
                 "GITHUB_APP_INSTALLATION_ID",
                 "GITHUB_APP_PRIVATE_KEY_PATH"
               ],
-              "name": "GitHub"
+              "name": "GitHub",
+              "own_file": false
             },
             {
               "id": "notion",
               "keys": [
                 "NOTION_TOKEN"
               ],
-              "name": "Notion"
+              "name": "Notion",
+              "own_file": false
             }
           ],
           "fleet": "crew",
@@ -330,7 +337,8 @@
               "keys": [
                 "GITHUB_PAT"
               ],
-              "name": "GitHub"
+              "name": "GitHub",
+              "own_file": false
             },
             {
               "id": "github-app",
@@ -339,14 +347,16 @@
                 "GITHUB_APP_INSTALLATION_ID",
                 "GITHUB_APP_PRIVATE_KEY_PATH"
               ],
-              "name": "GitHub"
+              "name": "GitHub",
+              "own_file": false
             },
             {
               "id": "notion",
               "keys": [
                 "NOTION_TOKEN"
               ],
-              "name": "Notion"
+              "name": "Notion",
+              "own_file": false
             }
           ],
           "fleet": "crew",
@@ -498,7 +508,8 @@
               "keys": [
                 "GITHUB_PAT"
               ],
-              "name": "GitHub"
+              "name": "GitHub",
+              "own_file": false
             },
             {
               "id": "github-app",
@@ -507,14 +518,16 @@
                 "GITHUB_APP_INSTALLATION_ID",
                 "GITHUB_APP_PRIVATE_KEY_PATH"
               ],
-              "name": "GitHub"
+              "name": "GitHub",
+              "own_file": false
             },
             {
               "id": "notion",
               "keys": [
                 "NOTION_TOKEN"
               ],
-              "name": "Notion"
+              "name": "Notion",
+              "own_file": false
             }
           ],
           "fleet": "crew",
@@ -708,7 +721,8 @@
               "keys": [
                 "NOTION_TOKEN"
               ],
-              "name": "Notion"
+              "name": "Notion",
+              "own_file": false
             }
           ],
           "fleet": "crew",

@@ -324,7 +324,7 @@ _CONNECTORS = ("mcp", "integration")
 
 
 #: How long a screen's list waits for the bots' sessions, and then twice a quarter of that for their processes. The read
-#: that asks for it has 10 seconds for everything (``plane/connectors_read.SECONDS``), and a session that hangs is a bot
+#: that asks for it has 12 seconds for everything (``plane/connectors_read.SECONDS``), and a session that hangs is a bot
 #: that was not seen, not a list that fails.
 _LOOK_FOR_A_SCREEN = 4.0
 
@@ -341,7 +341,8 @@ def _is_a_key(name) -> bool:
 def _is_a_name(name) -> bool:
     """The same for a connector or a tool, ``dir/name`` too: never a path of this computer, and nothing that looks like a
     key somebody pasted in the place of a name, which is also why it has 40 characters at most."""
-    return isinstance(name, str) and all(part not in (".", "..") and shown_key(part) == part for part in name.split("/"))
+    return (isinstance(name, str) and ".." not in name
+            and all(part != "." and shown_key(part) == part for part in name.split("/")))
 
 
 def _service(origin: str) -> str | None:
@@ -356,10 +357,11 @@ def _unusable(paths, name: str) -> bool:
     from .. import connectors
 
     try:
-        _ = [found.keys for found in (connectors.find_server(paths, name), connectors.find_guide(paths, name)) if found]
+        return any(not isinstance(about, dict)  # which the walk skips as it does a whole file
+                   for found in (connectors.find_server(paths, name), connectors.find_guide(paths, name)) if found
+                   for about in found.keys.values())
     except ValueError:
         return True
-    return False
 
 
 def _would_need(paths, name: str) -> list[str] | None:
@@ -462,7 +464,7 @@ def _screen(listing) -> dict:
             if entry.name.endswith("/"):  # the walk over what a bot needs reads no folder of guides yet
                 for guide in connectors.guides(paths, [entry.name]):
                     if _is_a_name(guide.name) and not _unusable(paths, guide.name) and guide.keys:
-                        unknown("connector", "not_read", service=guide.name)
+                        unknown("connector", "not_read", bot=bot, service=guide.name)
             names |= set(filter(_is_a_name, found))
         return names
 
@@ -518,12 +520,15 @@ def _screen(listing) -> dict:
         unknown("problems", "unreadable")
     for bot in unsure:
         unknown("github", "unreadable", bot=bot)
-    if linked is None and not unsure:
-        unknown("github", "unreadable" if app is None else "partly_saved")
+    if app is None:
+        unknown("github", "unreadable")
+    elif linked is None and not (app.number and app.key):
+        unknown("github", "partly_saved")
     return {
         "fleet": fleet, "services": services, "other_keys": other_keys, "github": {"state": linked, "bots": as_app},
         "sign_ins": sign_ins,
-        "could_add": [{"id": name, "name": connectors.title(paths, name), "keys": _would_need(paths, name)}
+        "could_add": [{"id": name, "name": connectors.title(paths, name), "own_file": own_file(name),
+                       "keys": _would_need(paths, name)}
                       for name in connectors._names(paths.base_library) if name not in has],
         "cannot_tell": cannot_tell}
 

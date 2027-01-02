@@ -29,7 +29,7 @@ import time
 #: How long the list may take, inside a read's 15 seconds, with the wait for its turn. Its questions to the bots' sessions
 #: take 6 seconds at most (``commands/connector_keys_read._LOOK_FOR_A_SCREEN``, and a quarter of it twice), so none is
 #: begun with less than 8 left: it would be ended in the middle of one.
-SECONDS, _LEAST = 10, 8
+SECONDS, _LEAST = 12, 8
 #: The one list that is made now, and how many reads may be here in all. The others wait for their turn. One more is
 #: told at once that it can't be told, since each holds one of the few places that all of the service's reads share.
 _TURN = threading.Lock()

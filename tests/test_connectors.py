@@ -21,7 +21,7 @@ from claudlobby.commands.core import connector_packages
 from claudlobby.composer import (_resolve_integration_grants, _resolve_mcp_permissions, claude_md_items,
                                  collect_env_contracts, compose_mcp_json)
 from claudlobby.config import BotConfig, FleetConfig, ConnectorEntry
-from claudlobby.credentials import DeclarationsUnreadable, declared_by_bot
+from claudlobby.credentials import DeclarationsUnreadable, declared_and_resolved, declared_by_bot
 from claudlobby.env_tiers import Resolution
 from claudlobby.mcp_grammar import grammar
 from claudlobby.mcp_resolve import required_vars
@@ -170,6 +170,11 @@ class TestAFolder:
         assert {var.name for var in required_vars(needs, paths, skip_unusable=True)} == {"ACME_TOKEN", "ACME_HOST"}
         found = declared_by_bot("writer", needs, paths, projects=(), skip_unusable=True)
         assert {var.name for var in found} == {"ACME_TOKEN", "ACME_HOST"}
+        whole = fleet("acme", "other")
+        with pytest.raises(DeclarationsUnreadable):
+            declared_and_resolved(whole, paths, resolve=lambda *_a, **_k: {})
+        both = declared_and_resolved(whole, paths, resolve=lambda *_a, **_k: {}, skip_unusable=True)
+        assert {var.name for var in both["worker"][0]} == {"ACME_TOKEN", "ACME_HOST"}
 
     @pytest.mark.parametrize("tools, asks_nothing, guide_brings, read_only", [
         ("{all: [read, write]}", ["mcp__acme__*"], ["mcp__acme__*"], None),

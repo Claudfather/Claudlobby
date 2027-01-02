@@ -109,7 +109,7 @@ out of range becomes the nearest one allowed. The website's road to a computer i
 | `tasks` | `fleet`, `cursor` | 200 on a page, then `task_page.next_cursor`; each card's last 5 assignments; 50 issues beside the cards; with one team's first page its open `goals`, 20 of its newest 100, each with its newest 200 open tasks, then `more_goals` | `task list --state all`, 100 on a page |
 | `waiting` | `fleet` | 100, oldest first, then `more`; no next page | `task permission list` for the requests and `inbox` for the questions, one team at a time |
 | `keys` | `fleet` | 100 that don't work, oldest first, then `more`; 100 others, by service, then `more_others`; no next page | `connector keys list`, one team at a time |
-| `connectors` | `fleet`, one team, required | one team; the list is made anew, in 10 of the 15 seconds | `connector keys list`, which also says where each value is kept |
+| `connectors` | `fleet`, one team, required | one team; the list is made anew, in 12 of the 15 seconds | `connector keys list`, which also says where each value is kept |
 | `jobs` | nothing | none | `host supervision failed`, which lists bots too |
 | `finished` | `since`, required; `state`, `completed` unless it says `failed` or `cancelled`; `fleet`, `cursor` | 50, newest first, then `next_cursor` | `task list --state completed --since TIME`, one team at a time |
 | `tasks/ID` (`wi_` and 32 hex digits) | `fleet`, one team, required, up to 240 characters | 100 assignments with 100 events each, 500 events, 100 issues, 50 questions (all that wait, then the newest), 8 report messages; past 2 MiB the oldest questions that no longer wait go first, then the oldest reports, then `report_threads` and `reports_window` are missing; an assignment's `brief` that no longer fits is null; a task over 2 MiB without them is `unavailable` | `task show ID`; `task question show` for a question |
@@ -196,8 +196,8 @@ without a problem, in `others`. It is the part of `connectors` that the hourly c
 **`connectors` is one team's connectors and keys as they are now.** `keys` has what the hourly check recorded.
 `connectors` looks: at the team's files, at its running bots and at the last test of each key. So a key that a person saved
 by hand is there at once, and each bot says whether it runs with the saved value. The computer makes the list anew for
-each read, in a process of its own that ends with its answer, and gives that 10 of the read's 15 seconds. It makes one list
-at a time: two more reads wait up to 2 seconds for their turn, and a further one is told `unavailable` at once. Read it when the screen
+each read, in a process of its own that ends with its answer, and gives that 12 of the read's 15 seconds. It makes one list
+at a time: two more reads wait up to 4 seconds for their turn, and a further one is told `unavailable` at once. Read it when the screen
 opens and after a press, never in rounds. Its `data` never has a value or a part of one, a path, a line of a log or the words
 of a check. A name that a team's own file or a record holds is there only when it is a plain name. It does show which services a team uses and which bots use them, also to a session over the
 website's page, which reads it for the computer's own teams, as it reads `keys`.
@@ -243,15 +243,14 @@ website's page, which reads it for the computer's own teams, as it reads `keys`.
   each bot that Claude refused, since when, and whether that was this sign-in (`current`), `another`, or `not_known`.
   GitHub's is the computer's own sign-in, listed when a bot uses it. It has a `state`, the `id` and `help` of its row in
   `keys`, and `since` and `why` while its problem is open.
-- `could_add` has each service of the catalog that the team doesn't have: `id`, `name`, and `keys`, the names under which
+- `could_add` has each service of the catalog that the team doesn't have: `id`, `name`, `own_file` as in `services`, and `keys`, the names under which
   its keys would be saved, both of a pair of which one is enough. `keys` is null for a service whose file can't be used. Nothing on
   this road adds a service yet.
 - `cannot_tell` names what could not be read, so that nothing that is missing reads as "none". `what` and `why` are
-  codes. `tool` with `unreadable`: which keys the tool `tool` of `bot` reads is not known. `tool` is null for one that no
-  library has. They are not listed, and until
-  the tool can be read nobody can set or remove a key of the team. `connector` with `unreadable`: the file of `service`
-  can't be used, so the keys it needs are not all listed. With `not_read`: `service` is a guide in a folder of the team's
-  own, and the keys that it names are not listed yet. With `not_found`: `bot` lists a connector that no file exists for.
+  codes. `tool` with `unreadable`: which keys the tool `tool` of `bot` reads is not known. They are not listed, and until
+  the tool can be read nobody can set or remove a key of the team. `tool` is null for one that no library has. `connector` with `unreadable`: the file of `service`
+  can't be used, so the keys it needs are not all listed. With `not_read`: `service` is a guide in a folder that `bot`
+  lists, and the keys that it names are not listed for that bot yet. With `not_found`: `bot` lists a connector that no file exists for.
   With `not_a_name`: `bot` lists one by something else than a plain name of at most 40 characters. Neither of the last two is
   listed, and what stands in the settings isn't repeated. `key` with `not_a_name`: something that `bot` uses names a key that
   `connector keys set` can't save one under, as with small letters, or that looks like a key itself. `keys` can have it. `last_tests` with

@@ -1902,7 +1902,7 @@ def _sessions(root: Path, fleet: str | None = None, seconds: float | None = None
 
 def _processes(sessions: dict) -> dict:
     """The process in each of ``sessions`` now. They are asked at the same time, so one that hangs holds up no other."""
-    with ThreadPoolExecutor() as pool:
+    with ThreadPoolExecutor(len(sessions) or 1) as pool:
         return dict(zip(sessions, pool.map(lambda one: one[1](), sessions.values())))
 
 
