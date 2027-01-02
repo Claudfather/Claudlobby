@@ -34,6 +34,8 @@ def register_connector_subparsers(sub):
     list_ = actions.add_parser(
         "list", help="Say where each key comes from, what its last test answered and which running bots have another one")
     list_.add_argument("--bot", metavar="BOT", action=SingleSelector, help="The keys of this bot alone")
+    # For the front end's `connectors` read, which starts this command: the list in the form a screen takes, with `--json`.
+    list_.add_argument("--for-screen", action="store_true", help=argparse.SUPPRESS)
     list_.set_defaults(func=lazy(".connector_keys"), public_command="connector.keys.list")
     test = actions.add_parser(
         "test", help="Ask each provider whether the saved keys work, and record the answers")

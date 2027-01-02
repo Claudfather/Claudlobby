@@ -897,7 +897,7 @@ class TestWhatTheGitRoutingReadsIsDeclared:
         root, _fleet_dir, _fleet, paths = estate
         monkeypatch.setattr(context, "get_resources", lambda: paths.package)
 
-        def unreadable(bot, paths):
+        def unreadable(bot, paths, **_):
             raise ValueError("a fragment that cannot be read")
 
         monkeypatch.setattr("claudlobby.mcp_resolve.required_vars", unreadable)

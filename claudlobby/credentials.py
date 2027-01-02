@@ -120,7 +120,7 @@ def needed_by_the_app() -> list:
             for var, description in GITHUB_APP_ENV_VARS.items()]
 
 
-def declared_by_bot(name: str, bot, paths, *, projects) -> Declared:
+def declared_by_bot(name: str, bot, paths, *, projects, skip_unusable: bool = False) -> Declared:
     """The credentials one bot declares, each labelled with the surface declaring it.
 
     The one walk for this question (#2968). The hourly key check
@@ -169,7 +169,8 @@ def declared_by_bot(name: str, bot, paths, *, projects) -> Declared:
     A walk that raises refuses, with `DeclarationsUnreadable` naming the bot:
     read as declaring nothing, that bot's credentials would go unchecked with
     no word said. A tool that cannot be read is in ``unread`` instead, for each
-    reader to say so and go on with every other key.
+    reader to say so and go on with every other key. ``skip_unusable`` is
+    `mcp_resolve.required_vars`'s.
     """
     from .config import TELEGRAM_PLUGIN_TOKEN_VAR, shares_repo
     from .dotenv import name_refusal
@@ -178,7 +179,7 @@ def declared_by_bot(name: str, bot, paths, *, projects) -> Declared:
     from .tool_resolve import load_tool_manifest
 
     try:
-        needed = list(required_vars(bot, paths))
+        needed = list(required_vars(bot, paths, skip_unusable=skip_unusable))
     except Exception as exc:  # noqa: BLE001 - any failure leaves them unknown
         raise DeclarationsUnreadable(name, exc) from exc
     if github_login.uses_app(bot):
@@ -224,7 +225,7 @@ def declared_by_bot(name: str, bot, paths, *, projects) -> Declared:
     return declared
 
 
-def declared_and_resolved(fleet, paths, *, resolve=None) -> dict[str, tuple[list, dict]]:
+def declared_and_resolved(fleet, paths, *, resolve=None, skip_unusable: bool = False) -> dict[str, tuple[list, dict]]:
     """Each bot's declarations (`declared_by_bot`) and the values it gets, by bot
     id: what its four `.env` levels resolve to (`env_tiers.resolve`, the levels
     its session starts with), and over those what fleet.yaml gives the bot itself
@@ -247,7 +248,7 @@ def declared_and_resolved(fleet, paths, *, resolve=None) -> dict[str, tuple[list
 
     def read(bot_id):
         bot = fleet.bots[bot_id]
-        return (declared_by_bot(bot_id, bot, paths, projects=projects),
+        return (declared_by_bot(bot_id, bot, paths, projects=projects, skip_unusable=skip_unusable),
                 env_tiers.with_fleet_yaml(resolve(paths, bot_name=bot_id, fleet_name=fleet.name), bot_id, bot, paths))
 
     with ThreadPoolExecutor(max_workers=_WORKERS) as pool:

@@ -165,6 +165,12 @@ def test_a_key_change_gets_every_teams_sessions_and_asks_for_their_processes_eac
         later.setattr(Adapter, "_run", staticmethod(lambda _command, *, timeout, **_: asked.append(timeout) or 7))
         later.setattr(Adapter, "session_process", lambda self, *_of: self.runner(["tmux"], timeout=30))
         assert process() == 7 and 0 < asked[-1] <= directory._PROCESS_S
+    # Who can't wait as long gives the look less, and each of these questions a quarter of that.
+    of_a_screen = connector_changes._sessions(root, None, directory.LOCAL_SECONDS)[1]["example", "manager"][1]
+    with monkeypatch.context() as later:
+        later.setattr(Adapter, "_run", staticmethod(lambda _command, *, timeout, **_: asked.append(timeout) or 7))
+        later.setattr(Adapter, "session_process", lambda self, *_of: self.runner(["tmux"], timeout=30))
+        assert of_a_screen() == 7 and 0 < asked[-1] <= directory.LOCAL_SECONDS / 4 < directory._PROCESS_S
     # One that cannot be asked is not known, and what cannot be read at all has seen nothing.
     monkeypatch.setattr(Adapter, "session_process", Mock(side_effect=InventoryError("made up")))
     assert process() == 0

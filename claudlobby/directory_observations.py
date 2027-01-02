@@ -102,7 +102,7 @@ class _InventoryStart:
         return self._query(name, timeout=1)
 
 
-def _sessions(directory, targets, deadline, pool):
+def _sessions(directory, targets, deadline, pool, process_s=_PROCESS_S):
     if not targets or monotonic() >= deadline:
         return {}
     package = targets[0][0].paths.package
@@ -160,7 +160,7 @@ def _sessions(directory, targets, deadline, pool):
             binding = _bind_committed_target(
                 context.paths.root, snapshot, context, bot, adapter, catalog, declarations,
                 max_unit_bytes=MAX_CONFIG_BYTES)
-            process = partial(_process, binding)
+            process = partial(_process, binding, process_s)
             inventory = shared if binding.adapter is adapter else None
             if inventory is None:
                 native = binding.adapter
@@ -192,10 +192,10 @@ def _sessions(directory, targets, deadline, pool):
     return {(ctx.fleet.name, bot): pool.submit(probe, ctx, bot) for ctx, bot in targets}
 
 
-def _process(binding) -> int | None:
+def _process(binding, seconds: float) -> int | None:
     """The process in the bot's session now, 0 or None when that is not known (``session_process``)."""
     spec, native = binding.spec, binding.adapter
-    adapter = _adapter(native.package, monotonic() + _PROCESS_S, native._selected_gui_uid)
+    adapter = _adapter(native.package, monotonic() + seconds, native._selected_gui_uid)
     try:
         return adapter.session_process(spec.bot_dir, spec.label, spec.environment["TMUX_TMPDIR"])
     except _UNAVAILABLE:
@@ -232,12 +232,14 @@ def _absent_activity(bot_dir, root):
     return "stopped" if stop["state"] == "recorded" else "unknown"
 
 
-def observe_sessions(directory: PublishedDirectory, deadline: float) -> dict[tuple[str, str], tuple[str, Callable]]:
+def observe_sessions(directory: PublishedDirectory, deadline: float,
+                     process_s: float = _PROCESS_S) -> dict[tuple[str, str], tuple[str, Callable]]:
     """Each bot's session as ``observe_bots`` has it, by fleet and bot, with a call that asks tmux for the process
-    in it at that moment. A bot can start or restart in between, so it is there to be asked again."""
+    in it at that moment, in ``process_s`` at most. A bot can start or restart in between, so it is there to be asked
+    again."""
     targets = [(ctx, bot) for ctx in directory.contexts for bot in sorted(ctx.fleet.bots)]
     with ThreadPoolExecutor(max_workers=MAX_PROBES) as pool:
-        probes = _sessions(directory, targets, deadline, pool)
+        probes = _sessions(directory, targets, deadline, pool, process_s)
     directory.check()
     found = {(ctx.fleet.name, bot): ("unknown", lambda: None) for ctx, bot in targets}
     for key, job in probes.items():

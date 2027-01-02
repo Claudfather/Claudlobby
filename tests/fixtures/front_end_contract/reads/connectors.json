@@ -1,0 +1,1072 @@
+{
+  "door": "GET /api/owner/connected/read/connectors?fleet=NAME",
+  "about": "One team's connectors and the keys they need, as they are now: by the team's files, a look at its running bots and the last test of each key. `services` has each connector that its bots have, with its keys and the bots that use it. `other_keys` has the keys that belong to no connector. `github` says how the team's own GitHub App stands, `sign_ins` has Claude's sign-in and the computer's own at GitHub, `could_add` the rest of the catalog, and `cannot_tell` what could not be read. The team is required. The computer makes the list anew for each read and gives that ten seconds: read it when the screen opens and after a press, not in rounds. Its `data` has names, kinds and times, never a value or a part of one, and no path. It does show which services a team uses and which bots use them.",
+  "command_line": "`claudlobby --fleet TEAM connector keys list`, which has the same keys and sign-ins, and says where each value is kept.",
+  "guesses": {
+    "answer.data.services[].keys[].bots[].runs_with": "One look at the bot's running session when asked. `current` means that it began with the value that is saved now. A bot that started again during the look reads `not_known`.",
+    "answer.data.github.state": "Worked out from what the team's own file has of an App and from each bot's settings. GitHub is not asked, so it doesn't say whether the App is still there, or which repositories it reaches."
+  },
+  "cases": {
+    "a-team-whose-keys-work": {
+      "about": "The team crew has three bots: lead, writer and tester. Writer and tester have Linear. Its key is saved for the team and worked at the last test, three hours ago, and both bots run with the saved value. No GitHub App is linked, Claude signs the bots in with its account, and `could_add` has the four other services of this computer's catalog, each with the keys it would need. `cannot_tell` is empty: everything could be read.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/connectors?fleet=crew",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "source": "connector keys list",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00"
+        },
+        "data": {
+          "cannot_tell": [],
+          "could_add": [
+            {
+              "id": "github",
+              "keys": [
+                "GITHUB_PAT"
+              ],
+              "name": "GitHub",
+              "own_file": false
+            },
+            {
+              "id": "github-app",
+              "keys": [
+                "GITHUB_APP_ID",
+                "GITHUB_APP_INSTALLATION_ID",
+                "GITHUB_APP_PRIVATE_KEY_PATH"
+              ],
+              "name": "GitHub",
+              "own_file": false
+            },
+            {
+              "id": "notion",
+              "keys": [
+                "NOTION_TOKEN"
+              ],
+              "name": "Notion",
+              "own_file": false
+            },
+            {
+              "id": "railway",
+              "keys": [
+                "RAILWAY_TOKEN"
+              ],
+              "name": "Railway",
+              "own_file": false
+            }
+          ],
+          "fleet": "crew",
+          "github": {
+            "bots": [],
+            "state": "not_linked"
+          },
+          "other_keys": [],
+          "services": [
+            {
+              "bots": [
+                "tester",
+                "writer"
+              ],
+              "id": "linear",
+              "keys": [
+                {
+                  "bots": [
+                    {
+                      "bot": "tester",
+                      "instead": null,
+                      "restart": false,
+                      "runs_with": "current"
+                    },
+                    {
+                      "bot": "writer",
+                      "instead": null,
+                      "restart": false,
+                      "runs_with": "current"
+                    }
+                  ],
+                  "checked_at": "2027-01-15T05:00:00+00:00",
+                  "fix_key": null,
+                  "help": {
+                    "code": "set_key",
+                    "command": "claudlobby --fleet crew connector keys set LINEAR_API_KEY",
+                    "window": {
+                      "bot": null,
+                      "fleet": "crew",
+                      "key": "LINEAR_API_KEY"
+                    }
+                  },
+                  "id": "LINEAR_API_KEY@fleet/crew",
+                  "key": "LINEAR_API_KEY",
+                  "place": "team",
+                  "place_bot": null,
+                  "set": true,
+                  "since": null,
+                  "state": "works",
+                  "why": null
+                }
+              ],
+              "name": "Linear",
+              "own_file": false
+            }
+          ],
+          "sign_ins": [
+            {
+              "bots": [
+                {
+                  "bot": "lead",
+                  "restart": false,
+                  "runs_with": null
+                },
+                {
+                  "bot": "tester",
+                  "restart": false,
+                  "runs_with": null
+                },
+                {
+                  "bot": "writer",
+                  "restart": false,
+                  "runs_with": null
+                }
+              ],
+              "checked_at": null,
+              "fix_key": null,
+              "help": null,
+              "id": null,
+              "key": null,
+              "place": "account",
+              "place_bot": null,
+              "refused": [],
+              "service": "claude",
+              "set": null,
+              "since": null,
+              "state": null,
+              "why": null
+            }
+          ]
+        }
+      }
+    },
+    "a-key-that-was-never-tested": {
+      "about": "The same team after its lead got Railway and a person saved the key for it by hand. `set` is true, `state` is `never_tested` and there is no `checked_at`. The next hourly check tests it.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/connectors?fleet=crew",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "source": "connector keys list",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00"
+        },
+        "data": {
+          "cannot_tell": [],
+          "could_add": [
+            {
+              "id": "github",
+              "keys": [
+                "GITHUB_PAT"
+              ],
+              "name": "GitHub",
+              "own_file": false
+            },
+            {
+              "id": "github-app",
+              "keys": [
+                "GITHUB_APP_ID",
+                "GITHUB_APP_INSTALLATION_ID",
+                "GITHUB_APP_PRIVATE_KEY_PATH"
+              ],
+              "name": "GitHub",
+              "own_file": false
+            },
+            {
+              "id": "notion",
+              "keys": [
+                "NOTION_TOKEN"
+              ],
+              "name": "Notion",
+              "own_file": false
+            }
+          ],
+          "fleet": "crew",
+          "github": {
+            "bots": [],
+            "state": "not_linked"
+          },
+          "other_keys": [],
+          "services": [
+            {
+              "bots": [
+                "tester",
+                "writer"
+              ],
+              "id": "linear",
+              "keys": [
+                {
+                  "bots": [
+                    {
+                      "bot": "tester",
+                      "instead": null,
+                      "restart": false,
+                      "runs_with": "current"
+                    },
+                    {
+                      "bot": "writer",
+                      "instead": null,
+                      "restart": false,
+                      "runs_with": "current"
+                    }
+                  ],
+                  "checked_at": "2027-01-15T05:00:00+00:00",
+                  "fix_key": null,
+                  "help": {
+                    "code": "set_key",
+                    "command": "claudlobby --fleet crew connector keys set LINEAR_API_KEY",
+                    "window": {
+                      "bot": null,
+                      "fleet": "crew",
+                      "key": "LINEAR_API_KEY"
+                    }
+                  },
+                  "id": "LINEAR_API_KEY@fleet/crew",
+                  "key": "LINEAR_API_KEY",
+                  "place": "team",
+                  "place_bot": null,
+                  "set": true,
+                  "since": null,
+                  "state": "works",
+                  "why": null
+                }
+              ],
+              "name": "Linear",
+              "own_file": false
+            },
+            {
+              "bots": [
+                "lead"
+              ],
+              "id": "railway",
+              "keys": [
+                {
+                  "bots": [
+                    {
+                      "bot": "lead",
+                      "instead": null,
+                      "restart": false,
+                      "runs_with": "current"
+                    }
+                  ],
+                  "checked_at": null,
+                  "fix_key": null,
+                  "help": {
+                    "code": "set_key",
+                    "command": "claudlobby --fleet crew connector keys set RAILWAY_TOKEN",
+                    "window": {
+                      "bot": null,
+                      "fleet": "crew",
+                      "key": "RAILWAY_TOKEN"
+                    }
+                  },
+                  "id": "RAILWAY_TOKEN@fleet/crew",
+                  "key": "RAILWAY_TOKEN",
+                  "place": "team",
+                  "place_bot": null,
+                  "set": true,
+                  "since": null,
+                  "state": "never_tested",
+                  "why": null
+                }
+              ],
+              "name": "Railway",
+              "own_file": false
+            }
+          ],
+          "sign_ins": [
+            {
+              "bots": [
+                {
+                  "bot": "lead",
+                  "restart": false,
+                  "runs_with": null
+                },
+                {
+                  "bot": "tester",
+                  "restart": false,
+                  "runs_with": null
+                },
+                {
+                  "bot": "writer",
+                  "restart": false,
+                  "runs_with": null
+                }
+              ],
+              "checked_at": null,
+              "fix_key": null,
+              "help": null,
+              "id": null,
+              "key": null,
+              "place": "account",
+              "place_bot": null,
+              "refused": [],
+              "service": "claude",
+              "set": null,
+              "since": null,
+              "state": null,
+              "why": null
+            }
+          ]
+        }
+      }
+    },
+    "a-key-with-an-open-problem": {
+      "about": "The same team after Linear refused the key at the last check, 50 minutes ago. `state` is `fails`, and `since`, `why`, `fix_key` and `help` are those of the open problem. `the-team-of-reads-connectors` in `reads/keys` is the same moment: the key has the same `id` and the same `help` there.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/connectors?fleet=crew",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "source": "connector keys list",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00"
+        },
+        "data": {
+          "cannot_tell": [],
+          "could_add": [
+            {
+              "id": "github",
+              "keys": [
+                "GITHUB_PAT"
+              ],
+              "name": "GitHub",
+              "own_file": false
+            },
+            {
+              "id": "github-app",
+              "keys": [
+                "GITHUB_APP_ID",
+                "GITHUB_APP_INSTALLATION_ID",
+                "GITHUB_APP_PRIVATE_KEY_PATH"
+              ],
+              "name": "GitHub",
+              "own_file": false
+            },
+            {
+              "id": "notion",
+              "keys": [
+                "NOTION_TOKEN"
+              ],
+              "name": "Notion",
+              "own_file": false
+            }
+          ],
+          "fleet": "crew",
+          "github": {
+            "bots": [],
+            "state": "not_linked"
+          },
+          "other_keys": [],
+          "services": [
+            {
+              "bots": [
+                "tester",
+                "writer"
+              ],
+              "id": "linear",
+              "keys": [
+                {
+                  "bots": [
+                    {
+                      "bot": "tester",
+                      "instead": null,
+                      "restart": false,
+                      "runs_with": "current"
+                    },
+                    {
+                      "bot": "writer",
+                      "instead": null,
+                      "restart": false,
+                      "runs_with": "current"
+                    }
+                  ],
+                  "checked_at": "2027-01-15T07:10:00+00:00",
+                  "fix_key": "LINEAR_API_KEY",
+                  "help": {
+                    "code": "set_key",
+                    "command": "claudlobby --fleet crew connector keys set LINEAR_API_KEY",
+                    "window": {
+                      "bot": null,
+                      "fleet": "crew",
+                      "key": "LINEAR_API_KEY"
+                    }
+                  },
+                  "id": "LINEAR_API_KEY@fleet/crew",
+                  "key": "LINEAR_API_KEY",
+                  "place": "team",
+                  "place_bot": null,
+                  "set": true,
+                  "since": "2027-01-15T07:10:00+00:00",
+                  "state": "fails",
+                  "why": "rejected"
+                }
+              ],
+              "name": "Linear",
+              "own_file": false
+            },
+            {
+              "bots": [
+                "lead"
+              ],
+              "id": "railway",
+              "keys": [
+                {
+                  "bots": [
+                    {
+                      "bot": "lead",
+                      "instead": null,
+                      "restart": false,
+                      "runs_with": "current"
+                    }
+                  ],
+                  "checked_at": "2027-01-15T07:10:00+00:00",
+                  "fix_key": null,
+                  "help": {
+                    "code": "set_key",
+                    "command": "claudlobby --fleet crew connector keys set RAILWAY_TOKEN",
+                    "window": {
+                      "bot": null,
+                      "fleet": "crew",
+                      "key": "RAILWAY_TOKEN"
+                    }
+                  },
+                  "id": "RAILWAY_TOKEN@fleet/crew",
+                  "key": "RAILWAY_TOKEN",
+                  "place": "team",
+                  "place_bot": null,
+                  "set": true,
+                  "since": null,
+                  "state": "works",
+                  "why": null
+                }
+              ],
+              "name": "Railway",
+              "own_file": false
+            }
+          ],
+          "sign_ins": [
+            {
+              "bots": [
+                {
+                  "bot": "lead",
+                  "restart": false,
+                  "runs_with": null
+                },
+                {
+                  "bot": "tester",
+                  "restart": false,
+                  "runs_with": null
+                },
+                {
+                  "bot": "writer",
+                  "restart": false,
+                  "runs_with": null
+                }
+              ],
+              "checked_at": null,
+              "fix_key": null,
+              "help": null,
+              "id": null,
+              "key": null,
+              "place": "account",
+              "place_bot": null,
+              "refused": [],
+              "service": "claude",
+              "set": null,
+              "since": null,
+              "state": null,
+              "why": null
+            }
+          ]
+        }
+      }
+    },
+    "a-bot-that-runs-with-another-value": {
+      "about": "The same team after a person replaced the Linear key and the check found that it works: the problem is gone. Writer was started again and runs with the new value. Tester still runs with the old one: `runs_with` is `another`, and `restart` is true because a restart gives it the saved value.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/connectors?fleet=crew",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "source": "connector keys list",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00"
+        },
+        "data": {
+          "cannot_tell": [],
+          "could_add": [
+            {
+              "id": "github",
+              "keys": [
+                "GITHUB_PAT"
+              ],
+              "name": "GitHub",
+              "own_file": false
+            },
+            {
+              "id": "github-app",
+              "keys": [
+                "GITHUB_APP_ID",
+                "GITHUB_APP_INSTALLATION_ID",
+                "GITHUB_APP_PRIVATE_KEY_PATH"
+              ],
+              "name": "GitHub",
+              "own_file": false
+            },
+            {
+              "id": "notion",
+              "keys": [
+                "NOTION_TOKEN"
+              ],
+              "name": "Notion",
+              "own_file": false
+            }
+          ],
+          "fleet": "crew",
+          "github": {
+            "bots": [],
+            "state": "not_linked"
+          },
+          "other_keys": [],
+          "services": [
+            {
+              "bots": [
+                "tester",
+                "writer"
+              ],
+              "id": "linear",
+              "keys": [
+                {
+                  "bots": [
+                    {
+                      "bot": "tester",
+                      "instead": null,
+                      "restart": true,
+                      "runs_with": "another"
+                    },
+                    {
+                      "bot": "writer",
+                      "instead": null,
+                      "restart": false,
+                      "runs_with": "current"
+                    }
+                  ],
+                  "checked_at": "2027-01-15T07:50:00+00:00",
+                  "fix_key": null,
+                  "help": {
+                    "code": "set_key",
+                    "command": "claudlobby --fleet crew connector keys set LINEAR_API_KEY",
+                    "window": {
+                      "bot": null,
+                      "fleet": "crew",
+                      "key": "LINEAR_API_KEY"
+                    }
+                  },
+                  "id": "LINEAR_API_KEY@fleet/crew",
+                  "key": "LINEAR_API_KEY",
+                  "place": "team",
+                  "place_bot": null,
+                  "set": true,
+                  "since": null,
+                  "state": "works",
+                  "why": null
+                }
+              ],
+              "name": "Linear",
+              "own_file": false
+            },
+            {
+              "bots": [
+                "lead"
+              ],
+              "id": "railway",
+              "keys": [
+                {
+                  "bots": [
+                    {
+                      "bot": "lead",
+                      "instead": null,
+                      "restart": false,
+                      "runs_with": "current"
+                    }
+                  ],
+                  "checked_at": "2027-01-15T07:50:00+00:00",
+                  "fix_key": null,
+                  "help": {
+                    "code": "set_key",
+                    "command": "claudlobby --fleet crew connector keys set RAILWAY_TOKEN",
+                    "window": {
+                      "bot": null,
+                      "fleet": "crew",
+                      "key": "RAILWAY_TOKEN"
+                    }
+                  },
+                  "id": "RAILWAY_TOKEN@fleet/crew",
+                  "key": "RAILWAY_TOKEN",
+                  "place": "team",
+                  "place_bot": null,
+                  "set": true,
+                  "since": null,
+                  "state": "works",
+                  "why": null
+                }
+              ],
+              "name": "Railway",
+              "own_file": false
+            }
+          ],
+          "sign_ins": [
+            {
+              "bots": [
+                {
+                  "bot": "lead",
+                  "restart": false,
+                  "runs_with": null
+                },
+                {
+                  "bot": "tester",
+                  "restart": false,
+                  "runs_with": null
+                },
+                {
+                  "bot": "writer",
+                  "restart": false,
+                  "runs_with": null
+                }
+              ],
+              "checked_at": null,
+              "fix_key": null,
+              "help": null,
+              "id": null,
+              "key": null,
+              "place": "account",
+              "place_bot": null,
+              "refused": [],
+              "service": "claude",
+              "set": null,
+              "since": null,
+              "state": null,
+              "why": null
+            }
+          ]
+        }
+      }
+    },
+    "github-waits-for-its-repositories": {
+      "about": "The same team once an App was made for it at GitHub. The App's number and key are saved, and where it is installed is not: nobody chose its repositories yet, or the computer hasn't looked since.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/connectors?fleet=crew",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "source": "connector keys list",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00"
+        },
+        "data": {
+          "fleet": "crew",
+          "github": {
+            "bots": [],
+            "state": "waits"
+          }
+        }
+      },
+      "cut": "Only data.github is shown. The other parts are as in a-bot-that-runs-with-another-value."
+    },
+    "github-linked-and-unused": {
+      "about": "The same once the App's installation is saved too. The team is linked, and no bot signs in as the App.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/connectors?fleet=crew",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "source": "connector keys list",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00"
+        },
+        "data": {
+          "fleet": "crew",
+          "github": {
+            "bots": [],
+            "state": "linked_unused"
+          }
+        }
+      },
+      "cut": "Only data.github is shown. The other parts are as in a-bot-that-runs-with-another-value."
+    },
+    "github-in-use": {
+      "about": "The same once writer signs in to GitHub as the App. `github` names the bot. The App's three values are the keys of the service `github-app`, which writer needs now, and none of them was tested yet. `github` and `github-app` have one name: tell them apart by `id`.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/connectors?fleet=crew",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "source": "connector keys list",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00"
+        },
+        "data": {
+          "cannot_tell": [],
+          "could_add": [
+            {
+              "id": "notion",
+              "keys": [
+                "NOTION_TOKEN"
+              ],
+              "name": "Notion",
+              "own_file": false
+            }
+          ],
+          "fleet": "crew",
+          "github": {
+            "bots": [
+              "writer"
+            ],
+            "state": "in_use"
+          },
+          "other_keys": [],
+          "services": [
+            {
+              "bots": [
+                "writer"
+              ],
+              "id": "github",
+              "keys": [],
+              "name": "GitHub",
+              "own_file": false
+            },
+            {
+              "bots": [
+                "writer"
+              ],
+              "id": "github-app",
+              "keys": [
+                {
+                  "bots": [
+                    {
+                      "bot": "writer",
+                      "instead": null,
+                      "restart": false,
+                      "runs_with": "current"
+                    }
+                  ],
+                  "checked_at": null,
+                  "fix_key": null,
+                  "help": {
+                    "code": "set_key",
+                    "command": "claudlobby --fleet crew connector keys set GITHUB_APP_ID",
+                    "window": {
+                      "bot": null,
+                      "fleet": "crew",
+                      "key": "GITHUB_APP_ID"
+                    }
+                  },
+                  "id": "GITHUB_APP_ID@fleet/crew",
+                  "key": "GITHUB_APP_ID",
+                  "place": "team",
+                  "place_bot": null,
+                  "set": true,
+                  "since": null,
+                  "state": "never_tested",
+                  "why": null
+                },
+                {
+                  "bots": [
+                    {
+                      "bot": "writer",
+                      "instead": null,
+                      "restart": false,
+                      "runs_with": "current"
+                    }
+                  ],
+                  "checked_at": null,
+                  "fix_key": null,
+                  "help": {
+                    "code": "set_key",
+                    "command": "claudlobby --fleet crew connector keys set GITHUB_APP_INSTALLATION_ID",
+                    "window": {
+                      "bot": null,
+                      "fleet": "crew",
+                      "key": "GITHUB_APP_INSTALLATION_ID"
+                    }
+                  },
+                  "id": "GITHUB_APP_INSTALLATION_ID@fleet/crew",
+                  "key": "GITHUB_APP_INSTALLATION_ID",
+                  "place": "team",
+                  "place_bot": null,
+                  "set": true,
+                  "since": null,
+                  "state": "never_tested",
+                  "why": null
+                },
+                {
+                  "bots": [
+                    {
+                      "bot": "writer",
+                      "instead": null,
+                      "restart": false,
+                      "runs_with": "current"
+                    }
+                  ],
+                  "checked_at": null,
+                  "fix_key": null,
+                  "help": {
+                    "code": "set_key",
+                    "command": "claudlobby --fleet crew connector keys set GITHUB_APP_PRIVATE_KEY_PATH",
+                    "window": {
+                      "bot": null,
+                      "fleet": "crew",
+                      "key": "GITHUB_APP_PRIVATE_KEY_PATH"
+                    }
+                  },
+                  "id": "GITHUB_APP_PRIVATE_KEY_PATH@fleet/crew",
+                  "key": "GITHUB_APP_PRIVATE_KEY_PATH",
+                  "place": "team",
+                  "place_bot": null,
+                  "set": true,
+                  "since": null,
+                  "state": "never_tested",
+                  "why": null
+                }
+              ],
+              "name": "GitHub",
+              "own_file": false
+            },
+            {
+              "bots": [
+                "tester",
+                "writer"
+              ],
+              "id": "linear",
+              "keys": [
+                {
+                  "bots": [
+                    {
+                      "bot": "tester",
+                      "instead": null,
+                      "restart": true,
+                      "runs_with": "another"
+                    },
+                    {
+                      "bot": "writer",
+                      "instead": null,
+                      "restart": false,
+                      "runs_with": "current"
+                    }
+                  ],
+                  "checked_at": "2027-01-15T07:50:00+00:00",
+                  "fix_key": null,
+                  "help": {
+                    "code": "set_key",
+                    "command": "claudlobby --fleet crew connector keys set LINEAR_API_KEY",
+                    "window": {
+                      "bot": null,
+                      "fleet": "crew",
+                      "key": "LINEAR_API_KEY"
+                    }
+                  },
+                  "id": "LINEAR_API_KEY@fleet/crew",
+                  "key": "LINEAR_API_KEY",
+                  "place": "team",
+                  "place_bot": null,
+                  "set": true,
+                  "since": null,
+                  "state": "works",
+                  "why": null
+                }
+              ],
+              "name": "Linear",
+              "own_file": false
+            },
+            {
+              "bots": [
+                "lead"
+              ],
+              "id": "railway",
+              "keys": [
+                {
+                  "bots": [
+                    {
+                      "bot": "lead",
+                      "instead": null,
+                      "restart": false,
+                      "runs_with": "current"
+                    }
+                  ],
+                  "checked_at": "2027-01-15T07:50:00+00:00",
+                  "fix_key": null,
+                  "help": {
+                    "code": "set_key",
+                    "command": "claudlobby --fleet crew connector keys set RAILWAY_TOKEN",
+                    "window": {
+                      "bot": null,
+                      "fleet": "crew",
+                      "key": "RAILWAY_TOKEN"
+                    }
+                  },
+                  "id": "RAILWAY_TOKEN@fleet/crew",
+                  "key": "RAILWAY_TOKEN",
+                  "place": "team",
+                  "place_bot": null,
+                  "set": true,
+                  "since": null,
+                  "state": "works",
+                  "why": null
+                }
+              ],
+              "name": "Railway",
+              "own_file": false
+            }
+          ],
+          "sign_ins": [
+            {
+              "bots": [
+                {
+                  "bot": "lead",
+                  "restart": false,
+                  "runs_with": null
+                },
+                {
+                  "bot": "tester",
+                  "restart": false,
+                  "runs_with": null
+                },
+                {
+                  "bot": "writer",
+                  "restart": false,
+                  "runs_with": null
+                }
+              ],
+              "checked_at": null,
+              "fix_key": null,
+              "help": null,
+              "id": null,
+              "key": null,
+              "place": "account",
+              "place_bot": null,
+              "refused": [],
+              "service": "claude",
+              "set": null,
+              "since": null,
+              "state": null,
+              "why": null
+            }
+          ]
+        }
+      }
+    },
+    "no-team-named": {
+      "about": "Without `fleet`. The read is of one team, so it answers `unknown`.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/connectors",
+      "status": 200,
+      "answer": {
+        "state": "unknown",
+        "provenance": {
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 10,
+          "last_ingest_at": "2027-01-15T07:50:00.123456+00:00"
+        },
+        "remediation": "name one team of this computer to read its connectors"
+      }
+    },
+    "not-a-team-of-this-computer": {
+      "about": "A team that this computer doesn't have. Nothing is started for it.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/connectors?fleet=shop",
+      "status": 200,
+      "answer": {
+        "state": "unknown",
+        "provenance": {
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 10,
+          "last_ingest_at": "2027-01-15T07:50:00.123456+00:00"
+        },
+        "remediation": "no fleet 'shop' on this plane — it holds: crew"
+      }
+    },
+    "it-cannot-tell": {
+      "about": "The list could not be made: what makes it failed, took too long or said something else. Say that you can't tell, and keep the last answer on screen with its time. Never show an empty list, which is a team without connectors.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/connectors?fleet=crew",
+      "status": 200,
+      "answer": {
+        "state": "unavailable",
+        "provenance": {
+          "source": "connector keys list",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00"
+        },
+        "remediation": "the list could not be made; `claudlobby --fleet TEAM connector keys list` says why"
+      }
+    },
+    "a-key-of-no-connector": {
+      "about": "The same team once its lead has a Telegram channel, whose token is in the channel's own folder, and a tool of writer's can't be read. The token belongs to no connector, so it is in `other_keys` with what it is for. `cannot_tell` names the tool: which keys it reads is not known, so they are not listed.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/connectors?fleet=crew",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "source": "connector keys list",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00"
+        },
+        "data": {
+          "cannot_tell": [
+            {
+              "bot": "writer",
+              "service": null,
+              "tool": "report",
+              "what": "tool",
+              "why": "unreadable"
+            }
+          ],
+          "fleet": "crew",
+          "other_keys": [
+            {
+              "bots": [
+                {
+                  "bot": "lead",
+                  "instead": null,
+                  "restart": false,
+                  "runs_with": "not_known"
+                }
+              ],
+              "checked_at": null,
+              "fix_key": null,
+              "help": {
+                "code": "change_bot_file",
+                "command": null,
+                "window": null
+              },
+              "id": "TELEGRAM_BOT_TOKEN@channel/crew",
+              "key": "TELEGRAM_BOT_TOKEN",
+              "place": "bot",
+              "place_bot": "lead",
+              "set": true,
+              "since": null,
+              "state": "never_tested",
+              "used_for": [
+                {
+                  "kind": "telegram",
+                  "name": "lead"
+                }
+              ],
+              "why": null
+            }
+          ]
+        }
+      },
+      "cut": "Only data.other_keys and data.cannot_tell are shown. The other parts are as in github-in-use."
+    }
+  }
+}

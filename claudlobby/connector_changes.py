@@ -1886,22 +1886,23 @@ def _is_stopping(root: Path, bot_dir: Path) -> bool:
         return False  # its restart then says why it is refused
 
 
-def _sessions(root: Path, fleet: str | None = None) -> tuple[tuple, dict]:
+def _sessions(root: Path, fleet: str | None = None, seconds: float | None = None) -> tuple[tuple, dict]:
     """The applied teams of this installation, or ``fleet`` alone, and each of their bots' sessions with the call that
-    asks for the process in it (``observe_sessions``). Both are empty when that cannot be read."""
+    asks for the process in it (``observe_sessions``). Both are empty when that cannot be read. With ``seconds`` the look
+    has that time alone, and each of those calls a quarter of it: a session that doesn't answer was not seen."""
     from .directory import published_directory
     from .directory_observations import observe_sessions
 
     try:
         found = published_directory(root, fleet)
-        return found.contexts, observe_sessions(found, monotonic() + _LOOK_S)
+        return found.contexts, observe_sessions(found, monotonic() + (seconds or _LOOK_S), *([seconds / 4] if seconds else []))
     except Exception:  # noqa: BLE001 - a session that cannot be seen is one that may run
         return (), {}
 
 
 def _processes(sessions: dict) -> dict:
     """The process in each of ``sessions`` now. They are asked at the same time, so one that hangs holds up no other."""
-    with ThreadPoolExecutor() as pool:
+    with ThreadPoolExecutor(len(sessions) or 1) as pool:
         return dict(zip(sessions, pool.map(lambda one: one[1](), sessions.values())))
 
 
