@@ -309,6 +309,7 @@ while an older guided setup's launch is finishing.
 Nudges and feedback are allowed only in the computer's terminal, with `claudlobby host owner allow-actions`. Answers are allowed
 there, too: `claudlobby host owner connect` asks for them together with messages, and later for teams that have only messages.
 The start of a team a person put together allows them with messages when [the page asks for it](#a-team-a-person-put-together).
+A team that runs already and has only messages gets them on one card of its own: [Answers for a team that runs already](#answers-for-a-team-that-runs-already).
 `claudlobby request show REQUEST_ID` is the receipt there;
 `message send`, `task nudge` and `task feedback` send, and `task question answer` answers.
 
@@ -379,7 +380,9 @@ something about it: `answer_empty`, `answer_too_long`, `answer_not_allowed_chara
 
 **Its permission is its own.** One for messages does not cover answers; the yes to a new team's card gives both when that
 card says so. Without it `context` refuses with 403 `denied` and the
-`code` `answers_not_allowed`: say that answering needs a yes at the computer, where `claudlobby host owner connect` asks for it.
+`code` `answers_not_allowed`: offer the [`allow_answers` run](#answers-for-a-team-that-runs-already), which asks the person on one
+card. Where that run can't be had, say that answering needs a yes at the computer, where `claudlobby host owner connect` asks for it.
+`context` with `"kind": "answer"` only reads, so a page can ask it before it offers a button.
 Taking messages back for a team takes answers back with them; answers can also be taken back alone. A 403 without a `code` is as for a message.
 
 ## The window that takes a key
@@ -512,7 +515,7 @@ team doesn't have.
 ## Runs
 
 What the session may not do, the person starts with a press, and the website's page runs it over its own
-connection. All but `run_team`, `settings`, `add_bot`, `set_lead` and `take_off` are in the website's `lib/workspace-runs.ts`. It runs them on Linux computers only.
+connection. All but `run_team`, `settings`, `add_bot`, `set_lead`, `take_off` and `allow_answers` are in the website's `lib/workspace-runs.ts`. It runs them on Linux computers only.
 
 | Run | Carries | Does | A tab may press |
 | --- | --- | --- | --- |
@@ -528,11 +531,12 @@ connection. All but `run_team`, `settings`, `add_bot`, `set_lead` and `take_off`
 | `add_bot`, which no page sends yet | `fleet` (as for `project`), `bot` (one bot, chosen as for a team a person put together), `project` (optional: the name of the team's first project) | Adds one bot to a team that runs already. Every bot on the computer restarts, and the new one starts with them. See [One more bot for a team](#one-more-bot-for-a-team). | |
 | `set_lead`, which no page sends yet | `fleet` (as for `project`), `lead` (a bot of the team, by its short name) | Lets another bot run a team that runs already. The two bots change places, and every bot on the computer restarts. See [Who runs a team](#who-runs-a-team). | |
 | `take_off`, which no page sends yet | `fleet` (as for `project`), `bot` (a bot of the team, by its short name) | Takes one bot off a team that is stopped. The team stays stopped. See [A bot leaves a team](#a-bot-leaves-a-team). | |
+| `allow_answers`, which no page sends yet | `fleet` (as for `project`) | Lets the person answer the questions of one team's bots from the website. See [Answers for a team that runs already](#answers-for-a-team-that-runs-already). | |
 
 - **Asking and hearing back.** A run is asked for with the fields above and ends in one of the endings below. `what-the-page-is-asked-and-says`, in the file of each run a person can press, has them all with every reason, as the two messages the website's page trades today with the view inside it. `the-page-stops-the-run` in `runs/check` has what can stop a run before its question.
 - **Endings:** `approved`, `declined`, `timed_out`, `refused` (the only one with a `reason`) and `stopped`. `approved` means the person said yes and the computer took it, not that the work is done. For an `answer` it means the answer is recorded, and a "not yet" ends as `approved` too: go by the `decision` in the computer's result, which is `decline` after a no on the open card though a yes was asked for. Asking for an `update` starts nothing: `stopped` means the page brought its own Update offer into view.
-- **Cards** come from the computer and say what the yes is for. Show all of it, and take the yes from a real click. A card lapses after 5 minutes, or sooner when what it asks about does. A plan's own `expires_at`, inside the card, is 10 minutes away; `change_settings`, `add_bot`, `set_lead`, `take_off` and a project's card stay open until then, because there is more to read. Where a person gave names, the cards of `answer`, `project`, `run_team`, `settings`, `add_bot`, `set_lead` and `take_off` also have `names`: what they called the `teams`, by alias, and the `bots`, by `fleet/bot`, that the card names. The short names stay in every other key. A name that another team there, or another bot of the team, goes by too is left out, and the key is missing where there is none.
-- **On the wire,** the website's page starts the computer's guide with one of `link_claude` (`true` or `"replace"`; `"signin"` and `"signin_replace"` for [a sign-in over the run](#claudes-sign-in-over-the-run)), `start_team` (`{"goal": …}`, `{"choices": …, "team_id": …}` or `{}`, each also with `"again": true`), `answer`, `project`, `run_team`, `settings`, `add_bot`, `set_lead` or `take_off`. Each card arrives as a `proposal`, and the `decide` that answers it must repeat its `proposal_id` and `digest`. A refusal arrives as an `error` with a `code`. `every-frame-of-a-yes` and `every-frame-of-a-no` in `runs/answer` are two exchanges from start to end, and `a-picture-beside-the-card` is one with a picture of the change's page, which only a page that asks for it gets (`"pictures": true` in `answer`); the other examples show only what the cards say and what the run came to.
+- **Cards** come from the computer and say what the yes is for. Show all of it, and take the yes from a real click. A card lapses after 5 minutes, or sooner when what it asks about does. A plan's own `expires_at`, inside the card, is 10 minutes away; `change_settings`, `add_bot`, `set_lead`, `take_off` and a project's card stay open until then, because there is more to read. Where a person gave names, the cards of `answer`, `project`, `run_team`, `settings`, `add_bot`, `set_lead`, `take_off` and `allow_answers` also have `names`: what they called the `teams`, by alias, and the `bots`, by `fleet/bot`, that the card names. The short names stay in every other key. A name that another team there, or another bot of the team, goes by too is left out, and the key is missing where there is none.
+- **On the wire,** the website's page starts the computer's guide with one of `link_claude` (`true` or `"replace"`; `"signin"` and `"signin_replace"` for [a sign-in over the run](#claudes-sign-in-over-the-run)), `start_team` (`{"goal": …}`, `{"choices": …, "team_id": …}` or `{}`, each also with `"again": true`), `answer`, `project`, `run_team`, `settings`, `add_bot`, `set_lead`, `take_off` or `allow_answers`. Each card arrives as a `proposal`, and the `decide` that answers it must repeat its `proposal_id` and `digest`. A refusal arrives as an `error` with a `code`. `every-frame-of-a-yes` and `every-frame-of-a-no` in `runs/answer` are two exchanges from start to end, and `a-picture-beside-the-card` is one with a picture of the change's page, which only a page that asks for it gets (`"pictures": true` in `answer`); the other examples show only what the cards say and what the run came to.
 - **A no to an `answer`'s open card** counts when its `decide` has `approve: false` and the card's `alias` as its `actor_alias`: the "not yet" is recorded there and then, and the run ends as `answered` with the `decision` `decline` (`every-frame-of-a-no` in `runs/answer`). With `actor_alias: null` the card is only closed: `declined`, and the request still waits. A computer that wasn't updated says `declined` to both. So a page that sent a no with the name and hears anything but `answered`, or whose line broke, asks for a run with the `decision` `decline`: that run looks at everything anew, and the "not yet" is recorded once, however often it is asked for.
 - **Time:** a press is good for 30 seconds. The page then gives 60 seconds to connect, 6 minutes to each step and to the first card, 11 minutes to Claude's install and 22 to an update.
 - **Not on Linux,** the page stops with `failed` before any of the six. The computer's own guide says `not_here`.
@@ -542,7 +546,7 @@ connection. All but `run_team`, `settings`, `add_bot`, `set_lead` and `take_off`
 - **Before an update** the website looks first, and starts it only when nothing else has to come first: `an-update-can-start` and `setup-has-to-come-first` in `runs/check` show both, with every field it goes by. It follows an update that already runs only when that goes to its own version.
 - **An update can close itself:** it was refused while it was being prepared, or its wait for the bots ran out. Nothing was stopped, and the update before it is on record again. The page learns it by sending `closed_version`: `an-update-closed-itself` in `runs/check`, `refused-and-closed` and `that-one-was-closed` in `runs/update`. Every value: [Asking about an update that closed itself](owner-ssh-carrier.md#asking-about-an-update-that-closed-itself).
 - **An update or a check** has a screen of its own on the website's page. `what-the-page-shows` in `runs/update` lists its states. After an update starts, the page looks again after 2, 4, 8 and 16 seconds, then every 5, and stops looking by itself after 10 minutes.
-- **On the command line:** `host update status`, `host update apply` and `host update continue` match `check` and `update`, `fleet setup` starts a team, and `task permission approve` or `decline` answers an approval (`task permission show` gives what they need). `fleet stop`, with `--now` or `--cancel`, and `fleet start` match `run_team`. `config mission preview` and `recompose` match `mission`. No command matches `link` or `project`.
+- **On the command line:** `host update status`, `host update apply` and `host update continue` match `check` and `update`, `fleet setup` starts a team, and `task permission approve` or `decline` answers an approval (`task permission show` gives what they need). `fleet stop`, with `--now` or `--cancel`, and `fleet start` match `run_team`. `config mission preview` and `recompose` match `mission`. `host owner allow-answers` gives what `allow_answers` gives. No command matches `link` or `project`.
 
 ### Stopping a team and starting it again
 
@@ -818,6 +822,42 @@ the endings, and what `overview` says while the bot leaves and after it.
 - **Not told:** whether the bot put work on a branch that nobody has merged. The records don't have that.
 - **Longer lines:** as for a change of a team.
 - **An older version** doesn't know `take_off` and refuses the start as `invalid_request`. Its `overview` has no `takes_off`.
+
+### Answers for a team that runs already
+
+`allow_answers` carries `{"fleet"}`: from then on the person may [answer the questions](#answering-a-question) of that team's bots
+from the website, with one yes. It is for a team whose start allowed messages alone. `runs/allow-answers` has the card and the
+endings, and `not-allowed` in `actions/answer` is what the session says before.
+
+- **Ask first, if you like.** `context` with `"kind": "answer"` says whether answers are allowed for a team, and only reads: a 403
+  with the `code` `answers_not_allowed` is the case for this run.
+- **The card is `allow_answers`.** `fleet` is the team and `alias` the name the team knows the person by, as `human:NAME`: the
+  one they already write to it under. `principal`, `host_uid`, `workspace_id`, `app_user_id`, `issuer` and `operational_origin` say
+  whose permission it is, as on the card of a sign-in. `effects` has three sentences: what the yes does and what an answer never
+  approves, what a bot makes of an answer, and how long it lasts. The team's name is the one the page sent, taken only as a team of this computer's committed
+  configuration; nothing else on the card comes from the page.
+- **The `decide` carries `actor_alias`,** as for the card of a new team. A yes repeats the card's `alias` letter for letter; with
+  another name the run ends as `invalid_request`. A no may send null.
+- **What the yes gives.** A bot takes an answer as the person's own words, and as a yes to what it asked. It covers the
+  questions that wait already, and every device the person connects. It answers no approval: those keep
+  [their own run](#runs). It is written for the person and the name that the team's permission for messages holds, and for
+  nobody else.
+- **It lasts until it is taken back at the computer:** `claudlobby host owner revoke-answers --target-fleet NAME` with the team's
+  name, or `revoke-messages --target-fleet NAME`, which ends both. The card's third sentence is the first line whole, with this
+  team's name in it. No run takes it back, so say where that is done.
+- **The answer is `answers_allowed`** with the `fleet`. Where answers are allowed already, under whatever name, it comes with no
+  card.
+- **Refused before the card,** beside `not_here`, `not_started` and `setup_denied`: `no_team`; `messages_not_allowed` when the
+  person may not write to the team, so that there is nobody to give it to; `no_alias` when the computer's records no longer know
+  the person as that permission names them; `busy` while an update hasn't ended.
+- **Refused after it:** `preview_lapsed` when the owner, the link to the website, the computer's committed configuration (any
+  team's) or the permission for messages is no longer what the card stood on, also when that permission was taken back and given
+  again, and when answers were allowed meanwhile under another name; `busy` when an update keeps the computer. Neither wrote anything. After any other ending, a line that broke too, ask again: a run that finds the
+  permission answers `answers_allowed` with no card.
+- **Where only the command is left:** on a Mac (`not_here`), on a computer with an approval of the older guided setup still on
+  record (`use_full_guide`), and for a team the person may not write to yet. Say there that `claudlobby host owner connect` at
+  the computer asks for it.
+- **An older version** doesn't know `allow_answers` and refuses the start as `invalid_request`.
 
 ### Changing a team's projects
 

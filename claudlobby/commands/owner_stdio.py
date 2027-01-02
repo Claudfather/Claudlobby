@@ -44,9 +44,10 @@ _ACTIONS = frozenset(("prepare_directories", "initialize_owner", "pair_owner",
     "allow_setup", "actor_alias", "register_actor", "allow_messages", "install_provider",
     "start_workspace", "initialize_link_storage", "link_provider", "start_team", "finish_team", "answer_request",
     "add_project", "new_project", "remove_project", "stop_team", "start_again", "change_settings", "add_bot",
-    "set_lead", "take_off"))
+    "set_lead", "take_off", "allow_answers"))
 #: What the computer run can be asked for beside its own steps, at most one per start.
-_INTENTS = {"link_claude", "start_team", "answer", "project", "run_team", "settings", "add_bot", "set_lead", "take_off"}
+_INTENTS = {"link_claude", "start_team", "answer", "project", "run_team", "settings", "add_bot", "set_lead", "take_off",
+            "allow_answers"}
 _BASE = {"version", "type", "seq", "session_id"}
 _FIELDS = {
     "start": {"profile", "expected_uid", "source_revision", "binding_sha256", "finish_setup"},
@@ -256,7 +257,8 @@ class OwnerStdio:
         or the settings intent, ``settings``: ``{"fleet", "target", "set"}``, a name, a mission, a voice or a model;
         or the new-bot intent, ``add_bot``: ``{"fleet", "bot"}``, one more bot for a team, and ``project`` for its first one;
         or the lead intent, ``set_lead``: ``{"fleet", "lead"}``, the bot that runs a team from now on;
-        or the off intent, ``take_off``: ``{"fleet", "bot"}``, a bot that leaves its team.
+        or the off intent, ``take_off``: ``{"fleet", "bot"}``, a bot that leaves its team;
+        or the answers intent, ``allow_answers``: ``{"fleet"}``, a team whose questions the person may answer from now on.
         That start alone may be ``START_BYTES`` long, and ``CHOICES_BYTES`` with choices. With any intent but
         the link's and a null ``update_record`` its ``binding_sha256`` may be null: the intent-first
         run, which the computer admits by its own reads (``host_owner_setup._intent_first``)."""
@@ -294,6 +296,7 @@ class OwnerStdio:
                     or "add_bot" in value and not _bot_intent(value["add_bot"])
                     or "set_lead" in value and not _names(value["set_lead"], "lead")
                     or "take_off" in value and not _names(value["take_off"], "bot")
+                    or "allow_answers" in value and not _names(value["allow_answers"])
                     # Intent-first carries an intent, never the link's, and names no record: the page read nothing.
                     or first and (known is not None or not intents - {"link_claude"})
                     or known is not None and (
@@ -321,9 +324,9 @@ class OwnerStdio:
         identifier = uuid4().hex
         self.approved = self.approved_expires_at = None
         self._pending = action
-        # The team card with the messages mark, and the team run's two cards: the answer carries the
-        # name the team will see.
-        self._named = action in ("start_team", "finish_team", "answer_request") or (
+        # The team card with the messages mark, the team run's two cards and the card that allows answers: the
+        # answer carries the name the team will see.
+        self._named = action in ("start_team", "finish_team", "answer_request", "allow_answers") or (
             action == "allow_setup" and isinstance(scope, dict) and isinstance(scope.get("grant"), dict)
             and scope["grant"].get("messages") == {"sender": "card"})
         try:
@@ -342,7 +345,7 @@ class OwnerStdio:
             if action == "stop_team" and (type(value["now"]) is not bool or scope["now"] and not value["now"]):
                 raise StdioRefused()
             self.approved, self.approved_expires_at = digest, expiry
-            if action in ("actor_alias", "finish_team", "answer_request"):  # these callers compare the start's name
+            if action in ("actor_alias", "finish_team", "answer_request", "allow_answers"):  # these callers compare the name
                 return self._start_name(value)
             if self._named:
                 from ..operation_context import sender_alias_refusal
@@ -529,10 +532,10 @@ def _bot_intent(value):
             and _sendable(value["bot"]["name"]) and _sendable(value["bot"]["job"]))
 
 
-def _names(value, who):
+def _names(value, who=None):
     """The start's lead or off intent: ``{"fleet", who}``, a team's name and that of the bot which runs it from now on, or
-    which leaves it."""
-    return (type(value) is dict and set(value) == {"fleet", who}
+    which leaves it. Its answers intent is the team's name alone."""
+    return (type(value) is dict and set(value) == {"fleet", who} - {None}
             and all(isinstance(name, str) and _FLEET.fullmatch(name) is not None for name in value.values()))
 
 
@@ -661,6 +664,7 @@ def dispatch(args):
                 configured.add_bot = request.get("add_bot")
                 configured.set_lead = request.get("set_lead")
                 configured.take_off = request.get("take_off")
+                configured.allow_answers = request.get("allow_answers")
                 result = run_computer(configured, paths, store, consent=consent, profile=profile,
                                       **({"ssh": ssh} if ssh is not None else {}))
             else:

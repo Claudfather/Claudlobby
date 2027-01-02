@@ -2031,6 +2031,41 @@ def _off_run(paths, store, package, state, asked, *, consent, ssh, checked=None)
                        consent=consent, ssh=ssh, checked=checked)
 
 
+def _answers_run(paths, store, package, state, asked, *, consent, ssh, checked=None):
+    """The computer run with the answers intent (``allow_answers``: ``{"fleet"}``): the connected person may answer the
+    questions of one team's bots from the workspace, on one ``allow_answers`` card, through ``plane/answers_allow.py``.
+
+    Reached only after the run's own admission, as the answer intent is. Refused first ``not_here`` (not Linux, or
+    over SSH) and ``not_started``; then the started computer's operator gate; then ``plan_answers``'s refusals in its
+    order. No card where answers are allowed already: the answer is ``answers_allowed``. The card names the team, the
+    person's name there and whose permission it is, and says what a bot makes of an answer and how long it lasts; but for
+    the team's name, which has to be a committed team's, nothing on it comes from the page. Its yes carries that name, as a team's start does (``invalid_request`` for another).
+    The permission is then written
+    for the person that the team's permission for messages holds, in one transaction with the check that all the card
+    stood on still holds (``preview_lapsed``, or ``busy`` while an update keeps the computer: neither wrote anything).
+    Nobody is registered, and no run takes the permission back."""
+    from .operator_check import operator_checked
+    from .owner_stdio import StdioRefused
+    from ..plane import answers_allow
+    from ..plane.owner_setup import _linux
+    from ..plane.owner_source import STARTED
+    if ssh is not None or not _linux():
+        raise StdioRefused("not_here")
+    if state not in STARTED:
+        raise StdioRefused("not_started")
+    operator_checked(paths.root, checked)
+    try:
+        plan = answers_allow.plan_answers(store, package, asked["fleet"])
+        if plan.said is not None:
+            return CommandOutput(plan.said)
+        if consent.approve(answers_allow.ACTION, plan.card, expires_at=plan.expires_at) != plan.card["alias"]:
+            raise StdioRefused("invalid_request")
+        consent.check_cancel()
+        return CommandOutput(plan.allow())
+    except AccessDenied as exc:
+        raise StdioRefused(exc.code) from None
+
+
 def _change_run(paths, state, plan, *, consent, ssh, checked=None):
     """One change of a team on one card of its own: the ``team_projects.CardChange`` that ``plan()`` works out. A refusal
     says more in its ``data`` where it has some."""
@@ -2143,7 +2178,8 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
     without the project intent (``args.project``, a dict), which goes to ``_project_run``. The
     running-team intent (``args.run_team``, a dict) goes to ``_team_running_run``, the settings intent
     (``args.settings``, a dict) to ``_settings_run``, the new-bot intent (``args.add_bot``, a dict) to ``_bot_run``, the
-    lead intent (``args.set_lead``, a dict) to ``_lead_run`` and the off intent (``args.take_off``, a dict) to ``_off_run``. A start carries at most one. ``ssh`` is as for ``run``. ``args.intent_first`` (only ever ``True``) is a
+    lead intent (``args.set_lead``, a dict) to ``_lead_run``, the off intent (``args.take_off``, a dict) to ``_off_run`` and
+    the answers intent (``args.allow_answers``, a dict) to ``_answers_run``. A start carries at most one. ``ssh`` is as for ``run``. ``args.intent_first`` (only ever ``True``) is a
     start with no binding: only with one of these intents but the link's, after ``_intent_first``'s
     checks.
     """
@@ -2188,7 +2224,9 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
     leads = leads if type(leads) is dict else None
     leaves = getattr(args, "take_off", None)
     leaves = leaves if type(leaves) is dict else None
-    intents = sum(intent is not None for intent in (team, answer, project, running, settings, more, leads, leaves))
+    answers = getattr(args, "allow_answers", None)
+    answers = answers if type(answers) is dict else None
+    intents = sum(intent is not None for intent in (team, answer, project, running, settings, more, leads, leaves, answers))
     if intents + (getattr(args, "link_claude", False) is True) > 1:
         raise StdioRefused("invalid_request")
     if first:
@@ -2216,6 +2254,8 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
         return _lead_run(paths, store, package, state, leads, consent=consent, ssh=ssh, **kept)
     if leaves is not None:
         return _off_run(paths, store, package, state, leaves, consent=consent, ssh=ssh, **kept)
+    if answers is not None:
+        return _answers_run(paths, store, package, state, answers, consent=consent, ssh=ssh, **kept)
     carrier = {}
     if ssh is not None:
         from ..plane.owner_ssh import TRANSPORT

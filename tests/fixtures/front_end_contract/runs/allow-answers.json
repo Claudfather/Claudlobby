@@ -1,0 +1,216 @@
+{
+  "door": "The computer guide with `allow_answers`; no page of the website sends it yet",
+  "about": "`cards` are the questions the computer put to the person, in order, as `action` and `scope`; `answer` is what the run came to. The messages around them are in `every-frame-of-a-yes`; in the others a stand-in for the page took the cards and answered. It lets the person answer the questions of one team's bots from the website: `not-allowed` in actions/answer is what the session says before it, `may-answer` what it says after. The permissions are real records.",
+  "command_line": "`claudlobby host owner allow-answers --target-fleet TEAM --actor human:NAME`, at the computer's own terminal.",
+  "guesses": {},
+  "cases": {
+    "may-not-write-to-the-team": {
+      "about": "The person may not write to this team, so there is nobody to give it to. Refused with no card; `claudlobby host owner connect` at the computer asks for both.",
+      "world": "question_answers",
+      "request": {
+        "allow_answers": {
+          "fleet": "web-app"
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "messages_not_allowed",
+        "data": {}
+      }
+    },
+    "said-no": {
+      "about": "The card: the team, the name the person has there (`alias`), whose permission it is, and in `effects` what the yes does, what a bot makes of an answer and how long it lasts. Nothing changed.",
+      "world": "question_answers",
+      "request": {
+        "allow_answers": {
+          "fleet": "web-app"
+        }
+      },
+      "cards": [
+        {
+          "action": "allow_answers",
+          "scope": {
+            "fleet": "web-app",
+            "alias": "human:paired-owner",
+            "expires_at": 1800000600.0,
+            "principal": {
+              "namespace": "tailscale:controlplane.tailscale.com",
+              "subject": "1001"
+            },
+            "host_uid": "host_00000000000000000000000000000001",
+            "workspace_id": "00000000-0000-4000-8000-000000000008",
+            "app_user_id": "00000000-0000-4000-8000-000000000009",
+            "issuer": "https://accounts.example.test",
+            "operational_origin": "https://plane.example.test",
+            "effects": [
+              "answer the questions of this team's bots from the website, as paired-owner, for owner 1001 (tailscale:controlplane.tailscale.com), workspace 00000000-0000-4000-8000-000000000008 and website user 00000000-0000-4000-8000-000000000009; an answer approves nothing: a merge, a deployment, spending and a deletion keep their own approval",
+              "A bot takes an answer as your own words, and as a yes to what it asked.",
+              "It lasts until it is taken back in this computer's terminal, with `claudlobby host owner revoke-answers --target-fleet web-app`."
+            ]
+          }
+        }
+      ],
+      "refused": {
+        "code": "declined",
+        "data": {}
+      }
+    },
+    "an-update-runs": {
+      "about": "An update of the computer has not ended. Refused with no card; try again when it is done.",
+      "world": "question_answers",
+      "request": {
+        "allow_answers": {
+          "fleet": "web-app"
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "busy",
+        "data": {}
+      }
+    },
+    "messages-were-taken-back-and-given-again": {
+      "about": "While the card was open, the permission for messages was taken back and given again. It is no longer the one the card stood on, so the yes writes nothing. Ask again.",
+      "world": "question_answers",
+      "request": {
+        "allow_answers": {
+          "fleet": "web-app"
+        }
+      },
+      "cards": [
+        {
+          "action": "allow_answers",
+          "scope": {
+            "fleet": "web-app",
+            "alias": "human:paired-owner",
+            "expires_at": 1800000600.0,
+            "principal": {
+              "namespace": "tailscale:controlplane.tailscale.com",
+              "subject": "1001"
+            },
+            "host_uid": "host_00000000000000000000000000000001",
+            "workspace_id": "00000000-0000-4000-8000-000000000008",
+            "app_user_id": "00000000-0000-4000-8000-000000000009",
+            "issuer": "https://accounts.example.test",
+            "operational_origin": "https://plane.example.test",
+            "effects": [
+              "answer the questions of this team's bots from the website, as paired-owner, for owner 1001 (tailscale:controlplane.tailscale.com), workspace 00000000-0000-4000-8000-000000000008 and website user 00000000-0000-4000-8000-000000000009; an answer approves nothing: a merge, a deployment, spending and a deletion keep their own approval",
+              "A bot takes an answer as your own words, and as a yes to what it asked.",
+              "It lasts until it is taken back in this computer's terminal, with `claudlobby host owner revoke-answers --target-fleet web-app`."
+            ]
+          }
+        }
+      ],
+      "refused": {
+        "code": "preview_lapsed",
+        "data": {}
+      }
+    },
+    "every-frame-of-a-yes": {
+      "about": "The page's `decide` carries `actor_alias`, the card's `alias` letter for letter. After the result the session's `context` with `kind: answer` answers 200 (`may-answer` in actions/answer).",
+      "world": "question_answers",
+      "request": {
+        "allow_answers": {
+          "fleet": "web-app"
+        }
+      },
+      "frames": [
+        {
+          "computer": {
+            "profile": "owner-setup-v1",
+            "seq": 1,
+            "session_id": "00000000000000000000000000000019",
+            "type": "hello",
+            "version": 1
+          }
+        },
+        {
+          "page": {
+            "type": "start",
+            "profile": "owner-setup-v1",
+            "expected_uid": 1000,
+            "source_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "binding_sha256": null,
+            "finish_setup": null,
+            "update_record": null,
+            "allow_answers": {
+              "fleet": "web-app"
+            },
+            "version": 1,
+            "seq": 1,
+            "session_id": "00000000000000000000000000000019"
+          }
+        },
+        {
+          "computer": {
+            "digest": "0000000000000000000000000000000000000000000000000000000000000004",
+            "proposal": {
+              "action": "allow_answers",
+              "expires_at": 1800000300.0,
+              "scope": {
+                "alias": "human:paired-owner",
+                "app_user_id": "00000000-0000-4000-8000-000000000009",
+                "effects": [
+                  "answer the questions of this team's bots from the website, as paired-owner, for owner 1001 (tailscale:controlplane.tailscale.com), workspace 00000000-0000-4000-8000-000000000008 and website user 00000000-0000-4000-8000-000000000009; an answer approves nothing: a merge, a deployment, spending and a deletion keep their own approval",
+                  "A bot takes an answer as your own words, and as a yes to what it asked.",
+                  "It lasts until it is taken back in this computer's terminal, with `claudlobby host owner revoke-answers --target-fleet web-app`."
+                ],
+                "expires_at": 1800000600.0,
+                "fleet": "web-app",
+                "host_uid": "host_00000000000000000000000000000001",
+                "issuer": "https://accounts.example.test",
+                "operational_origin": "https://plane.example.test",
+                "principal": {
+                  "namespace": "tailscale:controlplane.tailscale.com",
+                  "subject": "1001"
+                },
+                "workspace_id": "00000000-0000-4000-8000-000000000008"
+              }
+            },
+            "proposal_id": "00000000000000000000000000000020",
+            "seq": 2,
+            "session_id": "00000000000000000000000000000019",
+            "type": "proposal",
+            "version": 1
+          }
+        },
+        {
+          "page": {
+            "type": "decide",
+            "proposal_id": "00000000000000000000000000000020",
+            "digest": "0000000000000000000000000000000000000000000000000000000000000004",
+            "approve": true,
+            "actor_alias": "human:paired-owner",
+            "version": 1,
+            "seq": 2,
+            "session_id": "00000000000000000000000000000019"
+          }
+        },
+        {
+          "computer": {
+            "fleet": "web-app",
+            "seq": 3,
+            "session_id": "00000000000000000000000000000019",
+            "state": "answers_allowed",
+            "type": "result",
+            "version": 1
+          }
+        }
+      ]
+    },
+    "allowed-already": {
+      "about": "Answers are allowed for this team already, also from another browser or after a line that broke: nothing is left to approve, so there is no card.",
+      "world": "question_answers",
+      "request": {
+        "allow_answers": {
+          "fleet": "web-app"
+        }
+      },
+      "cards": [],
+      "answer": {
+        "state": "answers_allowed",
+        "fleet": "web-app"
+      }
+    }
+  }
+}

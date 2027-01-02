@@ -403,8 +403,22 @@ def _allow_action(args, paths, store, terminal, action):
                          lines=(f"Owner {label} allowed for this actor and fleet.",))
 
 
-def _revoke_action(args, store, terminal, action):
+def _named_fleet_uid(paths, name):
+    """The UID of the team that this computer's current configuration has under ``name``. Reads only."""
+    from ..activation_identity import read_current_identity_bindings
+    from ..activation_state import ActivationError
+    try:
+        return read_current_identity_bindings(paths.root, name, package=paths.package)["fleet_uid"]
+    except (ActivationError, ValueError) as exc:  # no such team, or no configuration that can be read at all
+        raise CommandFailure("not_found", f"No team named {json.dumps(name)} could be read from this computer's current "
+                             "configuration. Nothing was taken back. `claudlobby host owner status --json` lists each "
+                             "permission with its fleet UID; --fleet-uid takes one back for a team that is no longer "
+                             "set up.") from exc
+
+
+def _revoke_action(args, paths, store, terminal, action):
     owner = _active_owner(store)
+    fleet_uid = args.fleet_uid if args.fleet_uid is not None else _named_fleet_uid(paths, args.target_fleet)
     current, revoke = {
         "message": (store.current_message_grant, store.revoke_messages),
         "nudge": (store.current_nudge_grant, store.revoke_nudges),
@@ -413,8 +427,8 @@ def _revoke_action(args, store, terminal, action):
         "permission": (store.current_permission_grant, store.revoke_permissions),
         "mission": (store.current_mission_grant, store.revoke_mission),
     }[action]
-    grant = current(expected_owner=owner, fleet_uid=args.fleet_uid)
-    answers = _answers_with(store, owner, args.fleet_uid) if action == "message" else None
+    grant = current(expected_owner=owner, fleet_uid=fleet_uid)
+    answers = _answers_with(store, owner, fleet_uid) if action == "message" else None
     _describe(terminal, owner)
     _describe_binding(terminal, grant.fleet_uid, grant.actor_alias, grant.actor_uid)
     _, label, _, revoke_word = _ACTION_LABELS[action]
@@ -429,7 +443,7 @@ def _revoke_action(args, store, terminal, action):
     if answers is not None or action == "answer":
         terminal.write("An answer that still waits for its bot is not sent after that.\n")
     _approve(terminal, revoke_word)
-    if current(expected_owner=owner, fleet_uid=args.fleet_uid) != grant:
+    if current(expected_owner=owner, fleet_uid=fleet_uid) != grant:
         raise CommandFailure("conflict", f"displayed {action} grant changed; inspect and retry")
     revoke(expected_owner=owner, fleet_uid=grant.fleet_uid, expected_grant=grant,
            **({"expected_answers": answers} if action == "message" else {}))
@@ -884,7 +898,7 @@ def dispatch(args):
                 with _grant_errors(action):
                     if args.owner_action.startswith("allow-"):
                         return _allow_action(args, paths, store, terminal, action)
-                    return _revoke_action(args, store, terminal, action)
+                    return _revoke_action(args, paths, store, terminal, action)
             if args.owner_action in {"initialize-workspace", "confirm-workspace", "revoke-workspace"}:
                 workspace = store.workspace()
                 owner = _active_owner(store)

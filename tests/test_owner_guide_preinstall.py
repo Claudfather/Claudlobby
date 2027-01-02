@@ -941,9 +941,9 @@ def test_computer_with_the_project_key_takes_the_same_route(installed, tmp_path)
     assert snapshot(home) == before
 
 
-# The computer run's running-team, settings, new-bot, lead and off intents: run_team, settings, add_bot, set_lead and take_off, held to
-# the same rules as the project key.
-@pytest.mark.parametrize("key", ["run_team", "settings", "add_bot", "set_lead", "take_off"])
+# The computer run's running-team, settings, new-bot, lead, off and answers intents: run_team, settings, add_bot, set_lead, take_off
+# and allow_answers, held to the same rules as the project key.
+@pytest.mark.parametrize("key", ["run_team", "settings", "add_bot", "set_lead", "take_off", "allow_answers"])
 @pytest.mark.parametrize("extra", [{}, {"update_record": RECORD}, {"binding_sha256": None}])
 def test_prelude_computer_request_takes_the_running_team_and_settings_keys(extra, key):
     module = payload()
@@ -989,6 +989,13 @@ def test_prelude_computer_request_takes_the_running_team_and_settings_keys(extra
     *[(action, frame(take_off=True)) for action in ("setup", "status", "api")],
     *[(action, frame(update_record=None, take_off=True)) for action in ("setup", "status", "api")],
     ("computer", frame(update_record=RECORD, binding_sha256=None, take_off=True)),
+    *[("computer", frame(update_record=None, allow_answers=value)) for value in (False, None, 1, "true", {"fleet": "web-app"})],
+    *[("computer", frame(update_record=None, allow_answers=True, **{other: True}))
+      for other in ("link_claude", "start_team", "answer", "project", "run_team", "settings", "add_bot", "set_lead", "take_off")],
+    ("computer", frame(allow_answers=True)),
+    *[(action, frame(allow_answers=True)) for action in ("setup", "status", "api")],
+    *[(action, frame(update_record=None, allow_answers=True)) for action in ("setup", "status", "api")],
+    ("computer", frame(update_record=RECORD, binding_sha256=None, allow_answers=True)),
 ])
 def test_prelude_running_team_and_mission_keys_refuse_anything_else(action, raw):
     module = payload()

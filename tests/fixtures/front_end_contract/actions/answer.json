@@ -8,7 +8,7 @@
   },
   "cases": {
     "not-allowed": {
-      "about": "Messages are allowed and answers are not: a connection from before answers existed. Only the computer's terminal can allow it.",
+      "about": "Messages are allowed and answers are not: a team whose start allowed messages alone. The `allow_answers` run asks the person for them on one card (runs/allow-answers); the computer's terminal can allow them too.",
       "world": "question_answers",
       "request": {
         "post": "/api/owner/connected/actions/context",
