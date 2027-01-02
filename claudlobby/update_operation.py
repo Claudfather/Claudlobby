@@ -620,7 +620,7 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
     # finalize_prepare has already held any settings or canary review. A preview
     # never reaches this point. Check before fencing scheduled work.
     if not initialize and baseline is None:
-        refuse_startup_prompt(store, rendered, record)
+        refuse_startup_prompt(store, rendered, record, adapter)
     prepare_publication(rendered, store)
     store.prepare_dependencies(interpreter=interpreter)
     record = store.load()
@@ -904,40 +904,59 @@ def _restarting(record):
     return [Path(record["consumers"][key]["intent"]["bot_binding"][0]) for key in _restarting_units(record)]
 
 
-def _startup_problems(rendered, selected=None):
+def _startup_problems(rendered, adapter, selected=None):
     """Use the launch selectors being published, with the bots' final working directories."""
+    from . import env_tiers
     from .first_use import restart_problem
+    from .paths import Paths
 
-    profiles, problems = {}, {}
+    profiles, problems, teams = {}, {}, {}
     changes = {change.target: change for change in rendered.changes}
     for name, paths in rendered.effects["bot_paths"].items():
         directory = Path(paths[0])
         if selected is not None and directory not in selected:
             continue
         conf = rendered.content(changes[str(directory / "bot.conf")]).decode()
-        if why := restart_problem(directory, conf, profiles):
+        levels = ()
+        # Typed restores already check all launch overrides. Named apply needs
+        # the same account check here, including on the far side of a wait.
+        if "restore_levels" not in rendered.effects:
+            team = name.split("/", 1)[0]
+            if team not in teams:
+                root = rendered.data_root
+                folder = Path(rendered.effects["fleet_manifests"][team]).parent
+                scope = Paths(root, package=adapter.package, fleet_dir=None if folder == root else folder)
+                try:
+                    teams[team] = [tier.path for tier in env_tiers.read_tiers(scope, fleet_name=team) if tier.exists]
+                except env_tiers.ResolverUnavailable:
+                    teams[team] = None
+            if teams[team] is None:
+                problems[directory] = f"{name}: Cannot verify Claude's account. Check the launch environment."
+                continue
+            levels = (*teams[team], directory / ".env")
+        if why := restart_problem(directory, conf, profiles, levels=levels):
             problems[directory] = f"{name}: {why}"
     return problems
 
 
-def refuse_startup_prompt(store, rendered, record, *, incoming=None):
+def refuse_startup_prompt(store, rendered, record, adapter, *, incoming=False):
     """Before dispatch, there is no worker to report a refusal. Send one notice here."""
     from .git_update import _STARTUP_BLOCKED, _notify
 
-    if incoming is not None:
+    if incoming:
         # The installed coordinator can predate this guard. It runs the target's
         # render but its own prepare and quiesce. Only inventory on a possible refusal.
-        problems = _startup_problems(rendered)
+        problems = _startup_problems(rendered, adapter)
         if not problems:
             return
         current = read_current_config(store.root, installation=store.installation)
-        rows = freeze_service_intent(current, incoming, Path(current["supervision"]["directory"]))
+        rows = freeze_service_intent(current, adapter, Path(current["supervision"]["directory"]))
         running = {Path(row["bot_binding"][0]) for row in rows
                    if row["bot_binding"] and row["disposition"] == "running"}
         reason = next((why for path, why in problems.items() if path in running), None)
     else:
         running = set(_restarting(record))
-        reason = next(iter(_startup_problems(rendered, running).values()), None) if running else None
+        reason = next(iter(_startup_problems(rendered, adapter, running).values()), None) if running else None
     if reason:
         message = f"{_STARTUP_BLOCKED} {reason}"
         _notify(store, "Claude needs attention", lambda _: f"FLEET ALERT: {message}")
@@ -1591,7 +1610,7 @@ def _quiesce(store, adapter):
     rendered = read_rendered(store.root, record["candidate_render"]) if running else None
 
     def check_startup():
-        if rendered and (why := next(iter(_startup_problems(rendered, running).values()), None)):
+        if rendered and (why := next(iter(_startup_problems(rendered, adapter, running).values()), None)):
             # The worker owns the alert and safe closure once scheduled work is fenced.
             _give_up(store, adapter, startup=why)
 

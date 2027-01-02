@@ -176,7 +176,9 @@ rr_eligible() {
 }
 
 rr_check_startup() {
-    python3 -I -B -S "$LIB_DIR/../first_use.py" "$1"
+    local levels
+    levels="$(FLEET_ROOT="${1%/runtime/bots/*}" env_tier_present_files "$1" "$2")" || return 1
+    python3 -I -B -S "$LIB_DIR/../first_use.py" "$1" <<< "$levels"
 }
 
 # Keep only the original candidates in order, across all requested fleets.
@@ -203,7 +205,7 @@ rr_process_fleet() {
         for bot_id in "${ids[@]}"; do
             bot_dir="$bots_dir/$bot_id"
             rr_eligible "$bot_dir" || { [ "$?" -eq 1 ] && continue; return 1; }
-            if ! why="$(trap - ERR; rr_check_startup "$bot_dir" 2>/dev/null)"; then
+            if ! why="$(trap - ERR; rr_check_startup "$bot_dir" "$fleet" 2>/dev/null)"; then
                 bot_id="${bot_dir##*/}"
                 why="rolling-restart[$fleet]: ${why:-Could not check Claude setup and trust for $bot_id.} No bots restarted."
                 printf '%s\n' "$why" >&2

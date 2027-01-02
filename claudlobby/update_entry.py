@@ -553,7 +553,7 @@ def _render_candidate(store, record, package):
     if record["before"] != record["target"] and unfinalized_update(record):
         from .supervision_inventory import Adapter
         from .update_operation import refuse_startup_prompt
-        refuse_startup_prompt(store, rendered, record, incoming=Adapter(package))
+        refuse_startup_prompt(store, rendered, record, Adapter(package), incoming=True)
     record["candidate_render"] = rendered.fingerprint
     record["restart_notice"] = {"on": rendered.effects["restart_notice"]}
     if not record.get("mission_edit"):  # a person waits for that edit alone, and the next update says them

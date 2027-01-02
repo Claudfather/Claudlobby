@@ -63,9 +63,15 @@ def _answers(path: Path) -> dict:
     return data
 
 
-def restart_problem(directory: Path, conf: str, profiles: dict) -> str | None:
+def restart_problem(directory: Path, conf: str, profiles: dict, *, levels=()) -> str | None:
     """One redacted remedy. Answers are shared only within this look, never across a wait."""
     try:
+        # An explicit ~/.claude and an unset selector read different state files.
+        # Follow the restore policy without sourcing the bot's environment.
+        if levels:
+            from claudlobby.dotenv import assignment_names
+            if any("CLAUDE_CONFIG_DIR" in assignment_names(level) for level in levels):
+                return "Remove the CLAUDE_CONFIG_DIR override from .env and select the account in fleet settings."
         directory = directory.resolve(strict=True)
         workspace = directory
         for folder in (directory, *directory.parents):
@@ -168,6 +174,8 @@ def waiting(adapter, bot_dir: Path) -> FirstUse | None:
 
 if __name__ == "__main__":
     # rolling-restart.sh uses this as a stdlib-only reader, before its first restart.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    levels = [Path(line) for line in sys.stdin.read().splitlines() if line]
     profiles = {}
     for arg in sys.argv[1:]:
         folder = Path(arg)
@@ -176,6 +184,6 @@ if __name__ == "__main__":
         except (OSError, ValueError):
             print(f"{folder.name}: Cannot read bot.conf to check Claude setup. Check the bot's published settings.")
             sys.exit(1)
-        if problem := restart_problem(folder, conf, profiles):
+        if problem := restart_problem(folder, conf, profiles, levels=levels):
             print(f"{folder.name}: {problem}")
             sys.exit(1)

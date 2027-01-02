@@ -155,6 +155,25 @@ def test_incoming_version_catches_lost_repo_trust_before_saving_a_render(case, m
         assert not (case.root / "state/update-work/render").exists()
 
 
+def test_named_restart_refuses_a_team_account_override_before_dispatch(case, monkeypatch):
+    alerts = []
+    monkeypatch.setattr(updater, "_send_notice", lambda store, door, text:
+                        alerts.append(text) or ("carrier_accepted", "test"))
+    before, runs = read_update(case.installation), list(case.dispatches)
+    publication = read_current_config(case.root, installation=case.installation)
+    level = case.root / "local/web-app/.env"
+    override = f"export CLAUDE_CONFIG_DIR='{Path.home()}/account'\n"
+    level.write_text(override)
+    with pytest.raises(updater.UpdateError, match="CLAUDE_CONFIG_DIR"):
+        _apply(case, target=before["target"])
+    assert len(alerts) == 1 and "CLAUDE_CONFIG_DIR" in alerts[0] and str(Path.home()) not in alerts[0]
+    # Preparation may retire the previous render. It must leave its completed request and publication in place.
+    after = read_update(case.installation)
+    assert after["request_id"] == before["request_id"] and after["phase"] == "done" and not after["maintenance"]
+    assert read_current_config(case.root, installation=case.installation) == publication
+    assert case.dispatches == runs and level.read_text() == override
+
+
 def test_same_version_checks_only_an_actual_restart(case, monkeypatch, capsys):
     import yaml
     from tests.test_update_promotion import _settings_command

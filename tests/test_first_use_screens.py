@@ -54,9 +54,20 @@ def test_rolling_restart_uses_the_published_team_on_both_passes(cold, tmp_path):
     assert (tmp_path / "restarted").read_text().splitlines() == ["manager", "worker"]
     assert not (tmp_path / "alerts").exists() and manifest.read_text() == pending
 
+    (tmp_path / "restarted").unlink()
+    # Spelling out even the usual directory selects a different Claude state file.
+    level = root / "runtime/bots/worker/.env"
+    override = f"export CLAUDE_CONFIG_DIR='{tmp_path}/.claude'\n"
+    level.write_text(override)
+    run = roll()
+    assert run.returncode == 1 and "CLAUDE_CONFIG_DIR" in run.stderr and str(tmp_path) not in run.stderr
+    assert (tmp_path / "alerts").read_text().splitlines() == [run.stderr.strip()]
+    assert not (tmp_path / "restarted").exists() and level.read_text() == override
+    level.unlink()
+    (tmp_path / "alerts").unlink()
+
     # The same answers no longer cover the workspace once a repository encloses both bots.
     subprocess.run(["git", "init", "-q", root], env=constructed_env(), check=True)
-    (tmp_path / "restarted").unlink()
     run = roll()
     assert run.returncode == 1 and "Git root" in run.stderr
     assert (tmp_path / "alerts").read_text().splitlines() == [run.stderr.strip()]
