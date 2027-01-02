@@ -69,9 +69,12 @@ def restart_problem(directory: Path, conf: str, profiles: dict, *, levels=()) ->
         # An explicit ~/.claude and an unset selector read different state files.
         # Follow the restore policy without sourcing the bot's environment.
         if levels:
-            from claudlobby.dotenv import assignment_names
-            if any("CLAUDE_CONFIG_DIR" in assignment_names(level) for level in levels):
-                return "Remove the CLAUDE_CONFIG_DIR override from .env and select the account in fleet settings."
+            from claudlobby.dotenv import ACCOUNT_SELECTORS, assignment_names
+            for level in levels:
+                names = assignment_names(level)
+                for key in ACCOUNT_SELECTORS:
+                    if key in names:
+                        return f"Remove the {key} override from .env and select the account in fleet settings."
         directory = directory.resolve(strict=True)
         workspace = directory
         for folder in (directory, *directory.parents):

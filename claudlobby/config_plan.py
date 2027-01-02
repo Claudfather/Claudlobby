@@ -42,6 +42,10 @@ class ConfigInputChanged(PlanError):
         self.path, self.needs_yes = path, needs_yes
 
 
+class AccountOverride(ConfigInputChanged):
+    """A launch input can redirect Claude to a different account before startup."""
+
+
 class LevelUnopened(PlanError):
     """A `.env` file that a bot reads as it starts is there and cannot be opened."""
 
@@ -71,7 +75,12 @@ def channel_access_paths(effects):
 
 def check_launch_overrides(values):
     """A restore has one approved account, command and plugin selection."""
-    for key in ("CLAUDE_CONFIG_DIR", "CLAUDE_FLAGS", "FLEET_MISSION_FILE",
+    from .dotenv import ACCOUNT_SELECTORS
+
+    for key in ACCOUNT_SELECTORS:
+        if key in values:
+            raise AccountOverride(f"remove the {key} override before updating and use the fleet settings")
+    for key in ("CLAUDE_FLAGS", "FLEET_MISSION_FILE",
                 "FLEET_PLUGINS_REQUIRED", "FLEET_PLUGIN_STARTUP_POLICY"):
         if key in values:
             raise ConfigInputChanged(f"remove the {key} override before updating and use the fleet settings")

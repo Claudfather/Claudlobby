@@ -192,6 +192,26 @@ def test_named_restart_refuses_a_team_account_override_before_dispatch(tmp_path,
     assert explicit.read_text() == "{}" and (home / ".claude.json").read_bytes() == implicit
 
 
+def test_software_refuses_launch_account_overrides_with_one_alert(case, monkeypatch, capsys):
+    alerts = []
+    monkeypatch.setattr(updater, "_send_notice", lambda store, door, text:
+                        alerts.append(text) or ("carrier_accepted", "test"))
+    before, runs = read_update(case.installation), list(case.dispatches)
+    publication = read_current_config(case.root, installation=case.installation)
+    level = case.root / "local/web-app/runtime/bots/engineer/.env"
+    for key, override in [("CLAUDE_CONFIG_DIR", "export LABEL=ops CLAUDE_CONFIG_DIR=private-example\n"),
+                          ("HOME", f"export HOME='{Path.home()}/private-example'\n")]:
+        level.write_text(override)
+        code, said = _update(case, monkeypatch, capsys, "--json")
+        assert code == 6 and json.loads(said)["reason"] == "claude_startup"
+        assert len(alerts) == 1 and key in alerts[0] and "private-example" not in alerts[0] + said
+        assert read_update(case.installation)["request_id"] == before["request_id"]
+        assert case.dispatches == runs and level.read_text() == override
+        assert read_current_config(case.root, installation=case.installation) == publication
+        assert not (case.root / "state/update-work/render").exists()
+        alerts.clear()
+
+
 def test_same_version_checks_only_an_actual_restart(case, monkeypatch, capsys):
     import yaml
     from tests.test_update_promotion import _settings_command

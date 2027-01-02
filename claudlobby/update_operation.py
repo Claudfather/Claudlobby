@@ -32,7 +32,7 @@ from .activation_identity import (read_registry_identity_bindings, identity_bind
                                   preflight_registry_scan, registry_rows_behind, require_registered, scan_registry)
 from .config_install import (apply_publication, check_publication_targets, look_before_publication, prepare_publication,
                              PublicationConflict, verify_authored_publication, verify_publication)
-from .config_plan import ConfigInputChanged, read_rendered
+from .config_plan import AccountOverride, ConfigInputChanged, read_rendered
 from .config_units import UnitDriftError
 from .git_update import (MissionConflict, SourceChanged, UpdateError, _epoch, _git, _head, _reason, _said, _say, _sync, added_bot,
                          can_end, changed_words, failed_words, record_progress_wait, assert_conversion_retired,
@@ -483,6 +483,8 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
         except ConfigInputChanged as exc:
             if existing and existing.pop("awaiting_review", None):
                 store.save(existing)
+            if isinstance(exc, AccountOverride) and typed and (approved or existing["update_intent"] == "software"):
+                block_startup(store, str(exc))
             if not existing or not existing.get("mission_edit") or not unconsented_candidate(existing):
                 raise
             raise MissionConflict(str(exc)) from exc
@@ -832,10 +834,15 @@ def verify_prepared_update(store, adapter):
     """Recheck the frozen choice before dispatch and again after the common idle wait."""
     try:
         _verify_prepared_update(store, adapter)
-    except (ConfigInputChanged, UnitDriftError, PublicationConflict, SourceChanged):
-        from .git_update import _note_closing
+    except (ConfigInputChanged, UnitDriftError, PublicationConflict, SourceChanged) as exc:
+        from .git_update import _note_closing, _STARTUP_BLOCKED
         record = store.load()
         if record.get("update_intent") and untouched_update(record, dispatched="job_dispatch" in record):
+            if isinstance(exc, AccountOverride):
+                if "job_dispatch" in record:
+                    _give_up(store, adapter, startup=str(exc))
+                _note_closing(store, record, f"{_STARTUP_BLOCKED} {exc}", refused=True)
+                block_startup(store, str(exc))
             _note_closing(store, record, "Reviewed inputs changed before stopping services.", refused=True)
         raise
 
@@ -939,10 +946,16 @@ def _startup_problems(rendered, adapter, selected=None):
     return problems
 
 
-def refuse_startup_prompt(store, rendered, record, adapter, *, incoming=False):
+def block_startup(store, reason):
     """Before dispatch, there is no worker to report a refusal. Send one notice here."""
     from .git_update import _STARTUP_BLOCKED, _notify
 
+    message = f"{_STARTUP_BLOCKED} {reason}"
+    _notify(store, "Claude needs attention", lambda _: f"FLEET ALERT: {message}")
+    raise UpdateError(message)
+
+
+def refuse_startup_prompt(store, rendered, record, adapter, *, incoming=False):
     if incoming:
         # The installed coordinator can predate this guard. It runs the target's
         # render but its own prepare and quiesce. Only inventory on a possible refusal.
@@ -958,9 +971,7 @@ def refuse_startup_prompt(store, rendered, record, adapter, *, incoming=False):
         running = set(_restarting(record))
         reason = next(iter(_startup_problems(rendered, adapter, running).values()), None) if running else None
     if reason:
-        message = f"{_STARTUP_BLOCKED} {reason}"
-        _notify(store, "Claude needs attention", lambda _: f"FLEET ALERT: {message}")
-        raise UpdateError(message)
+        block_startup(store, reason)
 
 
 def _restarts_of(record, fleet):

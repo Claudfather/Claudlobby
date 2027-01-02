@@ -488,7 +488,7 @@ def _render_candidate(store, record, package):
     computer whose committed configuration lists no team.
     """
     from .config_evidence import account_settings_digest
-    from .config_plan import ConfigInputChanged
+    from .config_plan import AccountOverride, ConfigInputChanged
     from .config_staging import render_git_configuration
     from .connector_conversion import rewritten_files
     from .git_update import _FIRST_UPGRADE_PREDECESSOR, _WEBSITE_PREDECESSOR, _WEBSITE_RECOVERY, _website_translation
@@ -540,6 +540,12 @@ def _render_candidate(store, record, package):
         rendered = render_git_configuration(paths, revision=record["target"], root=store.root, package=package,
                                             validation_warning=warnings.append, **options)
     except ConfigInputChanged as exc:
+        # A typed render validates the launch environment before it can
+        # return a candidate. There is no worker to report a refusal yet.
+        if (isinstance(exc, AccountOverride) and intent == "software"
+                and record["before"] != record["target"] and unfinalized_update(record)):
+            from .update_operation import block_startup
+            block_startup(store, str(exc))
         if exc.needs_yes:
             record["needs_yes"] = True
             store.save(record)

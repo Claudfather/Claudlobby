@@ -511,7 +511,7 @@ def test_losing_setup_during_the_wait_leaves_timers_and_sessions_up(computer):
         assert "bot stop" not in message and "pane" not in message
 
 
-@pytest.mark.parametrize("route", ["settings", "continue", "software"])
+@pytest.mark.parametrize("route", ["settings", "continue", "software", "override"])
 def test_follower_reports_lost_setup_even_if_the_alert_failed(tmp_path, monkeypatch, capsys, clock, leads, route):
     from pathlib import Path
     import yaml
@@ -532,7 +532,10 @@ def test_follower_reports_lost_setup_even_if_the_alert_failed(tmp_path, monkeypa
     follow = updater._follow_progress
 
     def lose_setup():
-        (Path.home() / "account/.claude.json").write_text("{}")
+        if route == "override":
+            (manifest.parent / ".env").write_text("export HOME=private-example\n")
+        else:
+            (Path.home() / "account/.claude.json").write_text("{}")
         case.busy.clear()
 
     def finish(*args, **kwargs):
@@ -551,7 +554,7 @@ def test_follower_reports_lost_setup_even_if_the_alert_failed(tmp_path, monkeypa
     monkeypatch.setattr(updater, "_send_notice", lambda _store, _door, text:
                         case.told.append(text) or ("failed", "unavailable"))
     monkeypatch.setattr(updater, "_follow_progress", finish)
-    if route == "software":
+    if route in {"software", "override"}:
         assert updater._fetch_prepared_target(case.installation, later) == later
         monkeypatch.setattr(updater, "_fetch_prepared_target", lambda *a, **k: later)
         code, result = _settings_command(case, monkeypatch, capsys, "update")
@@ -567,7 +570,8 @@ def test_follower_reports_lost_setup_even_if_the_alert_failed(tmp_path, monkeypa
             code, result = _settings_command(case, monkeypatch, capsys, *command)
         assert result["request_id"] == review["request_id"] and result["next"] == "review"
     assert code == 6 and result["outcome"] == "refused" and result["reason"] == "claude_startup"
-    assert len(case.told) == 1 and "Claude setup" in case.told[0]
+    reason = "HOME" if route == "override" else "Claude setup"
+    assert len(case.told) == 1 and reason in case.told[0] and "private-example" not in case.told[0]
     assert read_update(case.installation)["request_id"] == before["request_id"]
     assert yaml.safe_load(manifest.read_text()) == pending
 

@@ -487,18 +487,25 @@ def _begins(name: str) -> re.Pattern[str]:
     return re.compile(rf"\s*(?:export\s+)?{name}\s*=")
 
 
+ACCOUNT_SELECTORS = ("CLAUDE_CONFIG_DIR", "HOME")
+
+
 def assignment_names(path: Path) -> set[str]:
     """Names read at startup, including an account selector the pane's shell may set."""
     if not path.is_file():
         return set()
-    raw = _present(path)
+    text = _present(path).decode("utf-8")
     begins = _begins(r"([A-Za-z_][A-Za-z0-9_]*)")
-    names = {match[1] for line in raw.decode("utf-8").split("\n") if (match := begins.match(line))}
+    names = {match[1] for line in text.split("\n") if (match := begins.match(line))}
+    # A key saved by key_line has one literal value. Even ${HOME:=...}
+    # inside its single quotes cannot set a second name.
+    raw = re.sub(rf"(?m)^export {_NAME.pattern}='{_VALUE.pattern}'$", "", text).encode("utf-8")
     # The pane sources whole statements, including a second assignment on an
     # export line. Ask the writer's read-only classifier whether removing the
     # selector would change anything or be ambiguous. Never source the file.
-    selector = "CLAUDE_CONFIG_DIR"
-    if selector not in names:
+    for selector in ACCOUNT_SELECTORS:
+        if not raw.strip() or selector in names:
+            continue
         try:
             if _with_line(raw, selector, "", path) != raw:
                 names.add(selector)

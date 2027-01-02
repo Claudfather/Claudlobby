@@ -50,7 +50,7 @@ def test_rolling_restart_uses_the_published_team_on_both_passes(cold, tmp_path):
                               capture_output=True, text=True, timeout=30)
 
     level = root / "runtime/bots/worker/.env"
-    level.write_text("export NOTE='Leave CLAUDE_CONFIG_DIR= alone' # CLAUDE_CONFIG_DIR=comment\n")
+    level.write_text("export NOTE='${CLAUDE_CONFIG_DIR:=example}'\n# HOME=comment\n")
     run = roll()
     assert run.returncode == 0, run.stderr
     assert (tmp_path / "restarted").read_text().splitlines() == ["manager", "worker"]
@@ -62,11 +62,15 @@ def test_rolling_restart_uses_the_published_team_on_both_passes(cold, tmp_path):
     explicit.parent.mkdir(exist_ok=True)
     explicit.write_text("{}")
     implicit = (tmp_path / ".claude.json").read_bytes()
-    for prefix in ("export ", "export TEAM_LABEL=ops "):
-        override = f"{prefix}CLAUDE_CONFIG_DIR='{tmp_path}/.claude'\n"
+    for key, override in [
+        ("CLAUDE_CONFIG_DIR", f"export CLAUDE_CONFIG_DIR='{tmp_path}/.claude'\n"),
+        ("CLAUDE_CONFIG_DIR", f"export TEAM_LABEL=ops CLAUDE_CONFIG_DIR='{tmp_path}/.claude'\n"),
+        ("CLAUDE_CONFIG_DIR", 'export NOTE="${CLAUDE_CONFIG_DIR:=example}"\n'),
+        ("HOME", f"export HOME='{tmp_path}/different'\n"),
+    ]:
         level.write_text(override)
         run = roll()
-        assert run.returncode == 1 and "CLAUDE_CONFIG_DIR" in run.stderr and str(tmp_path) not in run.stderr
+        assert run.returncode == 1 and key in run.stderr and str(tmp_path) not in run.stderr
         assert (tmp_path / "alerts").read_text().splitlines() == [run.stderr.strip()]
         assert not (tmp_path / "restarted").exists() and level.read_text() == override
         assert explicit.read_text() == "{}" and (tmp_path / ".claude.json").read_bytes() == implicit
