@@ -228,12 +228,12 @@ website's page, which reads it for the computer's own teams, as it reads `keys`.
   key that is not set is no fault for that bot.
 - `other_keys` has the team's keys that belong to no connector, in the same shape. `used_for` says what each is for: a
   `kind` of `telegram` (a bot's token, and `name` is the bot), `tool` (a tool of that name reads it) or `project` (a
-  project's own secret), with its `name`, or null for a tool that its settings call by something else than a name.
+  project's own secret), with its `name`, or null for a tool that the settings call by something else than a plain name.
 - `github` says how the team's own GitHub App stands, by what is saved on the computer and by each bot's settings.
   Nothing asks GitHub, so it doesn't say which repositories the App reaches. `state` is `not_linked`; `waits` (an App was
   made and its number and key are saved, and where it is installed is not yet); `linked_unused` (all three are saved, and
   no bot signs in as the App); or `in_use` (all three are saved, and `bots` sign in as it). It is null when only a part is
-  saved or a file of the team can't be read, and `cannot_tell` says which. `bots` are those that sign in as this App, or will
+  saved or a file that may set one of the three can't be read, and `cannot_tell` says which. `bots` are those that sign in as this App, or will
   once it is installed. One with an App's values of its own isn't among them, nor is one that uses an App saved for the whole
   installation, which reads `not_linked` here.
 - `sign_ins` has what the bots sign in with that is no key of a service. Claude's is an account (`place` is `account`, and
@@ -248,8 +248,9 @@ website's page, which reads it for the computer's own teams, as it reads `keys`.
   codes. `tool` with `unreadable`: which keys the tool `tool` of `bot` reads is not known. They are not listed, and until
   the tool can be read nobody can set or remove a key of the team. `connector` with `unreadable`: the file of `service`
   can't be used, so the keys it needs are not all listed. With `not_found`: `bot` lists a connector that no file exists for.
-  With `not_a_name`: `bot` lists one by something else than a name. Neither of the last two is listed, and what stands in the
-  settings isn't repeated. `key` with `not_a_name`: the same for a key that a team's own connector names. `last_tests` with
+  With `not_a_name`: `bot` lists one by something else than a plain name of at most 40 characters. Neither of the last two is
+  listed, and what stands in the settings isn't repeated. `key` with `not_a_name`: something that a bot uses names a key that
+  no key can be saved under. `last_tests` with
   `unreadable`: no key has the answer of its last test, and no problem is shown. `last_tests` or `problems` with
   `not_in_shape`, and `problems` with `unreadable`: an answer or an open problem may not be shown. `github` with
   `partly_saved` or `unreadable`: see `github`. `bot`, `tool` and `service` are null where the code has none.

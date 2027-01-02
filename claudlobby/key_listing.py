@@ -282,7 +282,7 @@ def read_listing(*, root: Path, fleet: str | None, bot: str | None = None, look_
     github = [_on_github(context, plan, one, *declared[one], stops_at) for one in bots]
     return Listing(config.name, sorted(rows.values(), key=_order), signed, github, unread, unrecorded, config.manager,
                    origin.bot_id if origin is not None else None, problems=problems, last=last,
-                   app=_own_app(declared, plan), context=context)
+                   app=_own_app(context, declared, plan, stops_at), context=context)
 
 
 def _order(row: Row):
@@ -333,23 +333,28 @@ def _used_for(name: str, needs, targets) -> set[str]:
     return set(map(_label, _origins(name, needs, targets)))
 
 
-def _own_app(declared, plan) -> OwnApp | None:
+def _own_app(context, declared, plan, stops_at) -> OwnApp | None:
     """What the team's own level has of a GitHub App, by the levels of one of its bots: every bot of a team reads that
     level. Of a bot with a level that can't be read, or with a line that may set one of the three in a form nobody here
     can read, nothing is taken: None when that is so of each. Nothing is asked of GitHub, and no value is kept."""
     names = (NUMBER, INSTALLATION, KEY)
 
-    def clear(values) -> bool:
-        return not any(isinstance(said := _bot_value(plan.session, values, name), Answer) and said.result != "missing"
+    def clear(levels) -> bool:
+        return not any(isinstance(said := _bot_value(plan.session, levels, name), Answer) and said.result != "missing"
                        for name in names)
 
-    values = next((values for _needs, values in declared.values() if clear(values)), None)
-    if values is None:
+    def is_the_teams(bot: str, name: str, values) -> bool:
+        """Whether ``bot`` has the team's value, or none at all: another place can give it another App's."""
+        source = _source(context, plan, bot, name, values, stops_at)
+        return source.sure if source.level == "fleet" else not source.level and source.set is False
+
+    each = (values if (its := getattr(values, "levels", None)) is None else its for _needs, values in declared.values())
+    levels = next(filter(clear, each), None)  # without a name on it, a level that can't be read is still one
+    if levels is None:
         return None
-    levels = getattr(values, "levels", None) or values
     return OwnApp(*(dict(getattr(levels.get(name), "assignments", ())).get("fleet") is True for name in names),
                   frozenset(bot for bot, (_needs, values) in declared.items()
-                            if all((found := values.get(name)) is None or found.tier == "fleet" for name in names)))
+                            if all(is_the_teams(bot, name, values) for name in names)))
 
 
 def _label(origin: str) -> str:

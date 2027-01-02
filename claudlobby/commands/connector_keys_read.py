@@ -323,21 +323,22 @@ _OF_GITHUB = ("github_login", "git_credentials")
 _CONNECTORS = ("mcp", "integration")
 
 
-#: How long a screen's list waits for the bots' sessions. The read that asks for it has 10 seconds for everything
-#: (``plane/connectors_read.SECONDS``), and one session that hangs is a bot that was not seen, not a list that fails.
+#: How long a screen's list waits for the bots' sessions, and then twice a quarter of that for their processes. The read
+#: that asks for it has 10 seconds for everything (``plane/connectors_read.SECONDS``), and a session that hangs is a bot
+#: that was not seen, not a list that fails.
 _LOOK_FOR_A_SCREEN = 4.0
 
 
 def _is_a_key(name) -> bool:
-    """Whether ``name`` can go into an answer, and into the command in it, as the name of a key. A team's own file and a
-    record can hold anything there."""
-    from ..known_values import SHELL_IDENT_RE
-    return isinstance(name, str) and bool(SHELL_IDENT_RE.fullmatch(name)) and shown_key(name) == name
+    """Whether ``name`` can go into an answer, and into the command in it, as the name of a key: one that a key can be
+    saved under, and nothing that begins as a key itself does. A team's own file and a record can hold anything there."""
+    from ..dotenv import _NAME
+    return isinstance(name, str) and bool(_NAME.fullmatch(name)) and shown_key(name[:40]) == name[:40]
 
 
 def _is_a_name(name) -> bool:
     """The same for a connector or a tool, ``dir/name`` too: never a path of this computer, and nothing that looks like a
-    key somebody pasted in the place of a name."""
+    key somebody pasted in the place of a name, which is also why it has 40 characters at most."""
     return isinstance(name, str) and all(shown_key(part) == part for part in name.split("/"))
 
 
@@ -408,9 +409,10 @@ def _screen(listing) -> dict:
         record, opened = (listing.problems or {}).get(KeyResult(owner, name, "", level, "", "").problem), None
         if record is not None:
             try:
-                opened = keys_read._problem(fleet, keys_read._now(record, answers))
-                if not {user.bot for user in users} & set(record["bots"]):
-                    opened = None
+                found = keys_read._problem(fleet, keys_read._now(record, answers))
+                if name != SIGN_IN and not _is_a_key(found["fix_key"]):
+                    raise ValueError("a value at fault that is no name")
+                opened = found if {user.bot for user in users} & set(record["bots"]) else None
             except (KeyError, TypeError, ValueError):  # a record in another shape, of which nothing is passed on
                 unknown("problems", "not_in_shape")
         if test is not None and not (test.at_fault is None or _is_a_key(test.at_fault)):
@@ -477,7 +479,7 @@ def _screen(listing) -> dict:
                  "keys": [key(row) for row in rows.get(name, ())]} for name in has]
     def used_for(origin: str) -> dict:
         kind, _, what = origin.partition("/")
-        return {"kind": kind, "name": what if _is_a_name(what) else None}
+        return {"kind": kind, "name": what if kind != "tool" or _is_a_name(what) else None}  # a bot's and a project's are checked
 
     other_keys = [{**key(row), "used_for": sorted(map(used_for, row.origins), key=lambda use: (use["kind"], use["name"] or ""))}
                   for row in nameable if not any(_service(origin) for origin in row.origins)]

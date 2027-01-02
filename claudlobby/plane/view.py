@@ -2545,7 +2545,8 @@ def create_app(
         about = {"source": "connector keys list", "checked_at": _now_iso()}
         if found is None:
             return JSONResponse({"state": "unavailable", "provenance": about, "remediation":
-                                 "the list could not be made; `claudlobby --fleet TEAM connector keys list` says why"})
+                                 "the list could not be made now; try again, and if that doesn't help, "
+                                 "`claudlobby --fleet TEAM connector keys list` says why"})
         return JSONResponse({"state": SOURCE_OK, "provenance": about, "data": found})
 
     @app.get("/api/identities")

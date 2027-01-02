@@ -105,9 +105,10 @@ def _printed(root, package, fleet: str, until: float) -> bytes | None:
 
 
 def _read(pipe, until: float) -> bytes | None:
-    """All that comes through ``pipe``. None when it goes on after ``until``, or when it is more than a list can be."""
+    """All that comes through ``pipe``. None when it goes on after ``until``, when it is more than a list can be, or when
+    this service can't read it, as without a descriptor left."""
     said = bytearray()
-    with selectors.DefaultSelector() as ready:
+    with suppress(OSError), selectors.DefaultSelector() as ready:
         ready.register(pipe, selectors.EVENT_READ)
         while len(said) <= _MOST_BYTES:
             if not ready.select(max(0, until - time.monotonic())):
@@ -120,9 +121,9 @@ def _read(pipe, until: float) -> bytes | None:
 
 
 def _end(process) -> None:
-    """End the command: first as Ctrl-C at a terminal does, and it then ends the native calls it made, which are in
-    sessions of their own. A second later its own group goes, whatever is left of it. Nobody has asked yet how it ended,
-    so until then the number is still its own."""
+    """End the command: first as Ctrl-C at a terminal does, and a second later its own group goes, whatever is left of
+    it. What it asks a bot's session runs in a session of its own, which neither reaches: each of those ends by the
+    limit that the list gives it. Nobody has asked yet how the command ended, so until then the number is still its own."""
     with suppress(OSError):
         os.kill(process.pid, signal.SIGINT)
     _read(process.stdout, time.monotonic() + 1)
