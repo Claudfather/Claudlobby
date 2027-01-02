@@ -602,6 +602,184 @@
         "state": "blocked",
         "update": null
       }
+    },
+    "a-start-before-its-bots-come-up": {
+      "about": "Asked with `bots_version` while a team's start is under way, before it brings the bots up: `bots` is null, which means \"can't tell\" and never \"none is up\". Say nothing of the bots then. It is null too when the computer's updater is older than the list, and when the answer has no room for it.",
+      "world": "updates",
+      "request": {
+        "action": "update-status",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "compare_revision": "0000000000000000000000000000000000000003",
+          "bots_version": 1
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "binding_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+        "installed_revision": "0000000000000000000000000000000000000003",
+        "interpreter": "same",
+        "operation": "host-update-status-v1",
+        "receipt_is_ancestor": true,
+        "recorded_revision": "0000000000000000000000000000000000000003",
+        "relation": "same",
+        "schema_version": 1,
+        "setup": "started",
+        "state": "recorded",
+        "update": {
+          "bots": null,
+          "dispatched": true,
+          "entered_seconds": null,
+          "failed": false,
+          "health_errors": [],
+          "kind": "first_team",
+          "maintenance": true,
+          "outcome": null,
+          "pending_seconds": null,
+          "phase": "environment",
+          "refused_edit": false,
+          "request_id": "00000000-0000-4000-8000-000000000001",
+          "runner": "entered",
+          "runtime_busy": false,
+          "stage": null,
+          "target": "0000000000000000000000000000000000000003",
+          "unhealthy_units": 0,
+          "units": null,
+          "waiting": false
+        }
+      }
+    },
+    "a-start-with-its-lead-up": {
+      "about": "The same start a little later: the lead is `up` and the others are `not_yet`. The list is in the order in which the computer takes the bots; `fleet` and `bot` are short names. \"1 of 3\" is the number of `up` over its length. `units` counts the team's timed job too, so it says 2 of 4.",
+      "world": "updates",
+      "request": {
+        "action": "update-status",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "compare_revision": "0000000000000000000000000000000000000003",
+          "bots_version": 1
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "binding_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+        "installed_revision": "0000000000000000000000000000000000000003",
+        "interpreter": "same",
+        "operation": "host-update-status-v1",
+        "receipt_is_ancestor": true,
+        "recorded_revision": "0000000000000000000000000000000000000003",
+        "relation": "same",
+        "schema_version": 1,
+        "setup": "started",
+        "state": "recorded",
+        "update": {
+          "bots": [
+            {
+              "bot": "lead",
+              "fleet": "web-app",
+              "state": "up"
+            },
+            {
+              "bot": "engineer",
+              "fleet": "web-app",
+              "state": "not_yet"
+            },
+            {
+              "bot": "reviewer",
+              "fleet": "web-app",
+              "state": "not_yet"
+            }
+          ],
+          "dispatched": true,
+          "entered_seconds": null,
+          "failed": false,
+          "health_errors": [],
+          "kind": "first_team",
+          "maintenance": false,
+          "outcome": null,
+          "pending_seconds": null,
+          "phase": "restore",
+          "refused_edit": false,
+          "request_id": "00000000-0000-4000-8000-000000000001",
+          "runner": "entered",
+          "runtime_busy": false,
+          "stage": null,
+          "target": "0000000000000000000000000000000000000003",
+          "unhealthy_units": 0,
+          "units": {
+            "done": 2,
+            "total": 4
+          },
+          "waiting": false
+        }
+      }
+    },
+    "a-start-that-left-a-bot-down": {
+      "about": "The start ended and the reviewer didn't come up: its `state` is `failed`, `failed` is true and `health_errors` names its service. `up` is what the start wrote down when it saw a bot ready, not a look at it now: go by `presence` once the page can read it.",
+      "world": "updates",
+      "request": {
+        "action": "update-status",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "compare_revision": "0000000000000000000000000000000000000003",
+          "bots_version": 1
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "binding_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+        "installed_revision": "0000000000000000000000000000000000000003",
+        "interpreter": "same",
+        "operation": "host-update-status-v1",
+        "receipt_is_ancestor": true,
+        "recorded_revision": "0000000000000000000000000000000000000003",
+        "relation": "same",
+        "schema_version": 1,
+        "setup": "started",
+        "state": "recorded",
+        "update": {
+          "bots": [
+            {
+              "bot": "lead",
+              "fleet": "web-app",
+              "state": "up"
+            },
+            {
+              "bot": "engineer",
+              "fleet": "web-app",
+              "state": "up"
+            },
+            {
+              "bot": "reviewer",
+              "fleet": "web-app",
+              "state": "failed"
+            }
+          ],
+          "dispatched": true,
+          "entered_seconds": null,
+          "failed": true,
+          "health_errors": [
+            "web-app.reviewer.service"
+          ],
+          "kind": "first_team",
+          "maintenance": false,
+          "outcome": null,
+          "pending_seconds": null,
+          "phase": "done",
+          "refused_edit": false,
+          "request_id": "00000000-0000-4000-8000-000000000001",
+          "runner": "finished",
+          "runtime_busy": false,
+          "stage": null,
+          "target": "0000000000000000000000000000000000000003",
+          "unhealthy_units": 1,
+          "units": null,
+          "waiting": false
+        }
+      }
     }
   }
 }
