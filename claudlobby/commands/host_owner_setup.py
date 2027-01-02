@@ -761,11 +761,14 @@ def _theirs(conn, table, value):
     return None if held is None else (held["actor_uid"], held["actor_alias"]) == (value["actor_uid"], value["alias"])
 
 
-def _admit(store, card, ids, value):
+def _admit(store, card, ids, value, *, early=False):
     """Re-check and write in one immediate transaction: the grants and the record, or none of them.
 
     Messages, and with them answers to the bots' questions when this start's own card said so (``card.answers``):
-    both or neither. One that stands under another name stays as it is, and the other isn't given beside it."""
+    both or neither. One that stands under another name stays as it is, and the other isn't given beside it.
+
+    ``early`` (the early pass of a team start's finish) writes only when it allows. Any other outcome it answers and
+    leaves off the record, so the finish itself decides it when the team's update is done."""
     value = {**value, "fleet_uid": ids["fleet_uid"], "actor_uid": ids["actor_uid"],
              "lead_uid": ids["lead_uid"], "owner_revision": ids["owner"].revision}
     with store._connection(write=True) as conn:
@@ -786,7 +789,8 @@ def _admit(store, card, ids, value):
             value.update(state="allowed", goal=dict(NO_GOAL) if value["goal"] == NO_GOAL
                          else {"request_id": value["goal"]["request_id"], "state": "pending"}
                          if value["lead_uid"] is not None else {"state": "not_sent", "reason": "no_lead"})
-        card.save(conn, {**payload, "messages": value})
+        if not early or value["state"] == "allowed":
+            card.save(conn, {**payload, "messages": value})
     return value
 
 
@@ -986,9 +990,16 @@ _STARTER_REFUSED = ("CLAUDLOBBY_RELEASE_ID", "CLAUDLOBBY_ARTIFACT_ID")
 #: Launch's services and timers may still be loading when the waiter sees the update DONE) plus one read;
 #: nothing later in the finish reads the gate again. Together about 290 s, added up from these limits and
 #: not timed, which leaves about 70 s for everything else.
+#: The early pass of a team start's finish is a process of its own, with this deadline and a gate of its own
+#: that settles sooner (``EARLY_GATE_SETTLE_S``). It sends nothing, and the waiter ends it before the finish.
 #: The page's and a terminal's finish have no deadline.
 UNATTENDED_FINISH_DEADLINE_S = 360
 _DEADLINE_EXIT = 124
+#: The settle time of the operator gate for the early pass of a team start's finish (``--_finish-early``), in place
+#: of the gate's 120 s. That pass runs while the team's other bots still come up, so the unit catalog may move
+#: under its gate, and it is only of use until they are up: the waiter ends it then, and the finish itself follows
+#: with the gate's full time. Chosen to allow the gate's first few reads again (after 1, 2, 4 and 8 s), not timed.
+EARLY_GATE_SETTLE_S = 15
 
 
 @contextmanager
@@ -1081,10 +1092,15 @@ def _start_waiter(paths, data):
     other descriptor, so it holds neither the page's SSH channel open nor a runtime reader lease
     against the cutover. The guide's fixed profile environment, as it is. Any failure is False.
 
+    For a team start it may run one pass before that, as a child: once the record says that the team's
+    lead is up (``lead_ready``), the same command with ``--_finish-early``, which only allows the person's
+    messages. The waiter ends that child before it runs the finish, and on every other way out.
+
     One more descriptor, on purpose: the Launch's liveness lock (``state/setup-finish-<id>.alive``),
     taken here before the start and handed over, so the waiter, then the finish it execs, holds it until
     that process exits however it ends; ``card_status`` reads its release as the computer's finish
-    failing. Already held (another waiter for this Launch alive) is False."""
+    failing. The early pass gets neither this lock nor the log. Already held (another waiter for this
+    Launch alive) is False."""
     fd = alive = None
     try:
         from ..standalone.installation import setup_handoff_argv
@@ -1253,9 +1269,28 @@ def _card_messages(paths, store, grant, record, *, by, effects=None):
 
     ``record`` is the update the finish runs under. The lock and the goal's message id come from the
     team start's own id, never from a later update's: two finishes under two updates are one finish."""
+    return _card_pass(paths, store, grant, record, by=by, effects=effects)
+
+
+def _card_pass(paths, store, grant, record, *, by, effects=None, early=False):
+    """One pass of the finish for a marked card, under its lock: ``_card_messages`` is the whole of it.
+
+    ``early`` is the early pass of a team start (``_team_finished``), which only allows: the label, the
+    registration and the one checked transaction that writes the permission (``_admit``), and then it
+    ends. Where it does not allow (the name is taken, the approval no longer stands, a permission stands
+    under another name), it answers so and records no outcome: it leaves at most the label and the
+    registered name, as a finish that was cut off does, and the finish itself decides. A record that
+    another pass has settled, allowed or refused, it leaves exactly as it is. It never looks at the
+    team's lead again and never comes to the goal, so it sends nothing and writes nothing about the goal
+    beyond what the permission's own record holds. The finish itself follows it and carries on from that
+    record, as after any finish that was cut off."""
     card = _card(store, grant)
     effects = effects or _CardEffects(paths, store, card)
     request_id = getattr(card, "request_id", record["request_id"])
+
+    def refused(value):
+        # An outcome that does not allow is the finish's to record, never the early pass's.
+        return value if early else _keep(store, card, value)
     with _finish_lock(paths.root, request_id) as held:
         if not held:
             return {"state": "in_progress", "by": by}
@@ -1274,7 +1309,7 @@ def _card_messages(paths, store, grant, record, *, by, effects=None):
                     base = card.alias.removeprefix("human:")
                     name = numbered_name(base, effects.taken())
                     if name is None:
-                        return card_answer(store, card, _keep(store, card, {
+                        return card_answer(store, card, refused({
                             "state": "name_taken", "by": by, "alias": card.alias, "renamed": False,
                             "goal": dict(goal) if goal else _unsent(None, "name_taken")}))
                     # Written before anything is registered: a finish that dies resumes with this label.
@@ -1284,13 +1319,13 @@ def _card_messages(paths, store, grant, record, *, by, effects=None):
                 ids = effects.register(value["alias"], stands)
             except _Halt as halt:
                 start = value or {"by": by, "alias": card.alias, "renamed": False}
-                return card_answer(store, card, _keep(store, card, {**start, "state": halt.reason,
+                return card_answer(store, card, refused({**start, "state": halt.reason,
                     "reason": _REASONS[halt.reason],
                     "goal": dict(goal) if goal else _unsent(None, halt.reason)}))
-            value = _admit(store, card, ids, value)
-        elif hasattr(card, "request_id") and _unsettled(value):
+            value = _admit(store, card, ids, value, early=early)
+        elif not early and hasattr(card, "request_id") and _unsettled(value):
             value = _lead_now(store, card, value, effects)
-        if value["state"] == "allowed" and value["goal"]["state"] in ("pending", "unknown"):
+        if not early and value["state"] == "allowed" and value["goal"]["state"] in ("pending", "unknown"):
             value = _keep(store, card, {**value, "goal": _goal(paths, store, card, record, value, effects)})
         return card_answer(store, card, value)
 
@@ -1329,37 +1364,67 @@ def _completed(args, paths, store, terminal, retained, record, package, *, conse
         lines=("Original setup finished; no Launch or message was sent again.",))
 
 
-def _team_finished(binding, paths, store, card, record, package, *, by):
+def _team_finished(binding, paths, store, card, record, package, *, by, early=False):
     """The finish of a team start (``plane/team_start.py``'s ``StartCard``, whose card always carries the
     messages mark), by the binding the finish was started with: that start's plan and update, its
     addition healthy DONE at the installed revision, carrying exactly the card's team file. It applies
-    only what the card showed (``_card_messages``), and an unattended one is refused anything else."""
-    from ..git_update import healthy_done
+    only what the card showed (``_card_messages``), and an unattended one is refused anything else.
+
+    ``early`` is the early pass, which the computer's own waiter starts while the addition still brings
+    the team's other bots up. In the place of healthy DONE it takes the record's own proof that this
+    update has brought the team's lead up (``git_update.lead_proven``), never the record's ``lead_ready``,
+    which is only the waiter's cue. Every other check is the same, and it only allows (``_card_pass``).
+    A refusal here writes nothing."""
+    from ..git_update import healthy_done, lead_proven
     from ..standalone.installation import _setup_binding
     scope = record.get("addition_scope")
     if (_setup_binding(binding) != (card.plan_id, record["request_id"], record["config_fingerprint"],
                                               record["target"])
-            or not healthy_done(record) or package.source_revision != record["target"]
+            or not (healthy_done(record)
+                    or early and lead_proven(record, card.fleet, _lead_of(paths, package, card, record)))
+            or package.source_revision != record["target"]
             or scope != {"manifests": {card.start["path"]: card.start["sha256"]}}):
-        raise CommandFailure("conflict", "the team start is not current healthy DONE; inspect its update")
-    return _start_finished(paths, store, card, record, by=by)
+        raise CommandFailure("conflict", "the team's lead is not up by this start's own update, or the update is "
+                                         "another one; nothing was allowed"
+                             if early else "the team start is not current healthy DONE; inspect its update")
+    return _start_finished(paths, store, card, record, by=by, **({"early": True} if early else {}))
 
 
-def _start_finished(paths, store, card, record, *, by):
-    """The finish itself, once its caller checked ``record``, and its answer."""
-    messages = _card_messages(paths, store, card, record, by=by)
+def _lead_of(paths, package, card, record):
+    """The bot that leads the card's team, for the early pass: by the committed configuration, which has to be the
+    one that ``record`` published, with the team from the card's own team file. None when that can't be said, and
+    then no lead counts as up."""
+    from ..active_config import read_current_config
+    from ..config_plan import PlanError
+    try:
+        current = read_current_config(paths.root, installation=package.installation, revision=record["target"])
+        if current != record.get("candidate_config") or current["fleets"][card.fleet]["manifest"] != card.start["path"]:
+            return None
+        return current["identities"]["fleets"][card.fleet]["manager"]
+    except (PlanError, OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _start_finished(paths, store, card, record, *, by, early=False):
+    """The finish itself, once its caller checked ``record``, and its answer. ``early``: the pass that only
+    allows (``_card_pass``), whose answer says so: the start is not finished by it."""
+    messages = (_card_pass(paths, store, card, record, by=by, early=True) if early
+                else _card_messages(paths, store, card, record, by=by))
     # Unattended, the line goes to the finish's log: never the name (nor, as ever, the goal).
     shown = {key: value for key, value in messages.items() if key != "alias"} if by == "computer" else messages
-    return CommandOutput({"state": "setup_complete", "request_id": card.request_id, "messages": messages},
-                         lines=(card_line(shown),))
+    return CommandOutput({"state": "early_pass" if early else "setup_complete", "request_id": card.request_id,
+                          "messages": messages}, lines=(card_line(shown),))
 
 
-def run(args, paths, store, terminal, *, consent=None, profile=None, ssh=None, unattended=False):
+def run(args, paths, store, terminal, *, consent=None, profile=None, ssh=None, unattended=False, early=False):
     """``ssh`` is the captured server SSH source of an explicit SSH-controlled
     guide: no listener, no owner service, and typed operations on sibling
     channels. It is never inferred from a frame or from the platform alone.
     ``unattended`` is ``--_finish-setup`` with no terminal: it reaches only
-    ``_completed`` or a refusal."""
+    ``_completed`` or a refusal.
+    ``early`` is ``--_finish-early`` beside it: the early pass of a team start's finish. It reaches only
+    ``_team_finished`` or a refusal that writes nothing: a Launch's finish is never early, since its
+    card says "once the team is running"."""
     from . import host_owner as console
     from ..active_config import read_current_config
     from ..git_update import read_update
@@ -1368,6 +1433,8 @@ def run(args, paths, store, terminal, *, consent=None, profile=None, ssh=None, u
     from ..plane.owner_service import service_command
     from ..plane.owner_source import fresh_owner_setup
 
+    if early and (not unattended or consent is not None or terminal is not None):
+        raise CommandFailure("conflict", "the early pass of a finish is the computer's own")
     retained = OwnerSetup(store).retained_state() if os.path.lexists(store.path) else None
     if retained and retained.state == "legacy_recovery_required":
         from ..plane.owner_setup import retained_fields
@@ -1388,7 +1455,12 @@ def run(args, paths, store, terminal, *, consent=None, profile=None, ssh=None, u
         card = named_start(store, getattr(args, "finish_setup", None) or ())
         if card is not None:
             return _team_finished(args.finish_setup, paths, store, card, record, package,
-                                  by="computer" if unattended else "page" if consent is not None else "terminal")
+                                  by="computer" if unattended else "page" if consent is not None else "terminal",
+                                  **({"early": True} if early else {}))
+    if early:
+        # Only a team start has an early pass. A Launch's card says "once the team is running", so its
+        # finish waits for that, and anything else has no finish at all: refused before any write.
+        raise CommandFailure("conflict", "only a team start's finish has an early pass; nothing was allowed")
     if record is not None and not reopened:
         if (not retained or retained.grant is None or record.get("request_id") != retained.launch_id
                 or record.get("config_fingerprint") != retained.launch_plan or record.get("phase") != "done"):

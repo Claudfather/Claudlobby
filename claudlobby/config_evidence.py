@@ -16,7 +16,7 @@ import re
 import shlex
 from typing import Literal
 
-from . import config, local_files
+from . import agent_cli, config, local_files
 from .active_config import _fingerprint, _validate_snapshot, snapshot_from_plan
 from .composer import LEAF_MANAGER_GATED_JOBS, _claude_flags, _resolve_timer_schedule
 from .config_plan import ConfigInputChanged, PlanError, RenderedConfiguration, _digest, _json, authored
@@ -209,7 +209,7 @@ def _compare_evidence(before: _Projection, after: _Projection) -> dict[str, str]
             "models": compare(before.models_sha256, after.models_sha256)}
 
 
-_POLICY_FILES = {"instructions": "CLAUDE.md", "settings": ".claude/settings.local.json"}
+_POLICY_CATEGORIES = ("instructions", "settings")
 
 
 def _policy_files(snapshot: dict, installation: Installation, rendered: RenderedConfiguration | None = None):
@@ -225,19 +225,26 @@ def _policy_files(snapshot: dict, installation: Installation, rendered: Rendered
         if not context.fleet.bots:
             raise PlanError
         for bot, declaration in context.fleet.bots.items():
-            if not bot or bot == ".." or Path(bot).name != bot or declaration.agent_cli != "claude":
+            if not bot or bot == ".." or Path(bot).name != bot:
                 raise PlanError
+            layout = agent_cli.for_bot(declaration)
             directory = context.paths.bot_runtime(bot)
+            targets = layout.policy_files(context.paths, bot)
+            if set(targets) != set(_POLICY_CATEGORIES) or not all(targets.values()):
+                raise PlanError
             row = {}
-            for category, name in _POLICY_FILES.items():
-                # Consume each required target once, even across fleet roots.
-                state = outputs.pop(str(directory / name))
-                if state["kind"] != "file":
-                    raise PlanError
-                if rendered is not None:
-                    rendered.blob(state["sha256"])
-                row[category] = state
-            files[fleet, bot, directory] = row
+            for category, paths in targets.items():
+                row[category] = {}
+                for path in paths:
+                    # Consume each required target once, including separate
+                    # hooks. A provider change invalidates the owner match.
+                    state = outputs.pop(str(path))
+                    if state["kind"] != "file":
+                        raise PlanError
+                    if rendered is not None:
+                        rendered.blob(state["sha256"])
+                    row[category][path] = state
+            files[fleet, bot, directory, declaration.agent_cli] = row
     return files
 
 
@@ -245,7 +252,7 @@ def _compare_staged_policy(current: dict, rendered: RenderedConfiguration, *,
                            installation: Installation, current_fingerprint: str,
                            render_fingerprint: str) -> dict[str, str]:
     """Compare pinned rendered files only. This cannot establish effective policy or admit an update."""
-    unknown = dict.fromkeys(_POLICY_FILES, "unknown")
+    unknown = dict.fromkeys(_POLICY_CATEGORIES, "unknown")
     try:
         if (current["fingerprint"] != current_fingerprint or rendered.fingerprint != render_fingerprint
                 or rendered.directory != installation.data_root / "state/update-work/render"
@@ -257,7 +264,7 @@ def _compare_staged_policy(current: dict, rendered: RenderedConfiguration, *,
         if not before or before.keys() != after.keys():
             return unknown
         result = {}
-        for category in _POLICY_FILES:
+        for category in _POLICY_CATEGORIES:
             changed = any(before[owner][category] != after[owner][category] for owner in before)
             result[category] = "changed" if changed else "same"
         return result
@@ -413,13 +420,38 @@ def _connector_digest(paths, manifests, gaps, known=(), own=None):
         return None
 
 
+def _native_settings(raw):
+    try:
+        import tomllib
+    except ImportError:
+        try:
+            import tomli as tomllib
+        except ImportError:
+            raise ValueError("cannot verify native TOML settings") from None
+    return tomllib.loads(raw.decode())
+
+
+def _connector_manifests(effects, targets, content):
+    """Recheck the same frozen native files at both preparation and approval."""
+    for owner, paths in effects["bot_paths"].items():
+        directory = Path(paths[0])
+        project = directory / agent_cli.for_cli("codex").project_settings
+        manifest = directory / ".mcp.json"
+        if str(project) in targets:
+            # Codex execution is restricted to bots without connectors. Never
+            # substitute an empty Claude manifest for an unverified server.
+            if str(manifest) in targets or _native_settings(content(project)).get("mcp_servers", {}) != {}:
+                raise ValueError("unverified native connector selection")
+        else:
+            yield owner, content(manifest)
+
+
 def verify_connector_selection(rendered, package):
     """Recheck after approval and before effects, from the exact staged manifests."""
     from .paths import Paths
 
     targets = {row.target: row for row in rendered.changes}
-    files = ((owner, rendered.content(targets[str(Path(paths[0]) / ".mcp.json")]))
-             for owner, paths in rendered.effects["bot_paths"].items())
+    files = _connector_manifests(rendered.effects, targets, lambda path: rendered.content(targets[str(path)]))
     reviewed, gaps = rendered.effects.get("settings_gaps", {}), {}
     known = [row[:2] for row in reviewed.get("connectors", {}).get("rows", [])]
     choice = named_proof({"connectors": _connector_digest(Paths(rendered.data_root, package=package), files, gaps, known)}, gaps)
@@ -447,6 +479,21 @@ def _launch_digest(contexts, content, gaps):
     launches, rows = {}, []
     for context in contexts:
         for name, bot in context.fleet.bots.items():
+            layout = agent_cli.for_bot(bot)
+            if bot.agent_cli == "codex":
+                directory = context.paths.bot_runtime(name)
+                lines = content(directory / "bot.conf").decode().splitlines()
+                if [line for line in lines if line.startswith("export CLAUDLOBBY_AGENT_CLI=")] != [
+                        "export CLAUDLOBBY_AGENT_CLI=codex"]:
+                    return None
+                settings = _native_settings(content(directory / layout.project_settings))
+                if (not bot.model or not bot.effort or settings.get("model") != bot.model
+                        or settings.get("model_reasoning_effort") != bot.effort or bot.extra_flags):
+                    return None
+                launches[f"{context.fleet.name}/{name}"] = [
+                    bot.agent_cli, layout.session_args(bot), bot.account, asdict(bot.tool_permissions),
+                    [_digest(content(path)) for path in layout.policy_files(context.paths, name)["settings"]]]
+                continue
             if ("CLAUDE_FLAGS" in bot.env or "CLAUDE_FLAGS" in bot.secret_files
                     or bot.effort and bot.effort not in KNOWN_EFFORTS
                     or bot.permission_mode and bot.permission_mode not in VALID_PERMISSION_MODES):
@@ -510,10 +557,9 @@ def account_settings_digest(rendered, package):
 
 
 def account_files(contexts):
-    """The settings of the Claude account that each bot starts with."""
-    from .composer import account_settings_path
-
-    return {f"{context.fleet.name}/{name}": os.path.abspath(account_settings_path(bot, context.fleet, context.paths))
+    """The private settings file selected by each bot."""
+    return {f"{context.fleet.name}/{name}": os.path.abspath(
+                agent_cli.for_bot(bot).account_settings(bot, context.fleet, context.paths))
             for context in contexts for name, bot in context.fleet.bots.items()}
 
 
@@ -534,7 +580,8 @@ def _outside(builder, package, declarations, contexts=()):
             or package.templates != root / "templates" or package.native != root / "claudlobby/_runtime_scripts"):
         return None
     external = {}
-    access = {path for paths in builder.effects["bot_paths"].values() for path in paths[1:]}
+    from .config_plan import channel_access_paths
+    access = channel_access_paths(builder.effects)
     for path, observed in builder.inputs.items():
         if path in declarations:
             continue
@@ -588,7 +635,7 @@ def _mounts(builder, contexts):
 
 def own_files(builder, contexts, package, accounts):
     """The same with a fingerprint for each file (`local_files`), or None without that digest. ``accounts``: what the settings
-    file of each Claude account holds (`local_files.account`)."""
+    file of each account holds, fingerprinted according to its runtime."""
     if not builder.effects["settings_proof"]["inputs"]:
         return None
     declarations = {item["path"] for pair in builder.effects["fleet_sources"].values() for item in pair.values()}
@@ -624,8 +671,13 @@ def _output_digest(builder, contexts, package, content):
                 state = outputs.get(link)
                 outputs[link] = dict(state, destination=effects["mount_sources"][state["target"]]) if state else {
                     "kind": "left out"}
-            for name in ("CLAUDE.md", ".claude/settings.local.json", "bot.conf", ".mcp.json", "tools", ".claude/skills"):
-                required[directory / name] = "tree" if name in ("tools", ".claude/skills") else "file"
+            layout = agent_cli.for_bot(spec)
+            for files in layout.policy_files(paths, bot).values():
+                required.update(dict.fromkeys(files, "file"))
+            required[directory / "bot.conf"] = "file"
+            required[directory / "tools"] = required[directory / layout.skills] = "tree"
+            if layout.claude_compat:
+                required[directory / ".mcp.json"] = "file"
         path = paths.runtime / "composed.json"
         stamp = json.loads(content(path), object_pairs_hook=unique_object)
         if (stamp["schema"] != 1 or stamp["fleet"] != context.fleet.name
@@ -670,7 +722,7 @@ def settings_proof(builder, contexts, package, host_jobs, tier_order):
                  for name, bot in fleet.bots.items()}]
             jobs[fleet.name] = [context.merged_defaults.get("jobs"), fleet.sweep and asdict(fleet.sweep),
                                 {name: asdict(bot.briefing) for name, bot in fleet.bots.items() if bot.briefing}]
-        files = ((owner, content(Path(paths[0]) / ".mcp.json")) for owner, paths in effects["bot_paths"].items())
+        files = _connector_manifests(effects, builder.changes, content)
         rules = [(row.key, row.polarity, row.carrier, row.env, row.job, row.config) for row in SWITCHES]
         proof["declarations"] = _digest(_json(sources))
         proof["owners"] = _digest(_json([owners, effects["bot_paths"]]))

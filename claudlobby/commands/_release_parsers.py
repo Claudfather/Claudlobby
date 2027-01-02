@@ -329,6 +329,8 @@ def register_release_subparsers(sub, *, stdio_only=False):
     explain.set_defaults(func=_dispatch_config_explain, public_command="config.explain")
     validate = configs.add_parser("validate", help="Validate authored config, or audit composed runtime with --runtime")
     validate.add_argument("--strict", action="store_true", help="Fail on warnings")
+    validate.add_argument("--render", action="store_true",
+                          help="Preview each bot's native files from trusted authored inputs without publishing")
     validate.add_argument("--runtime", action="store_true",
                           help="Audit rendered grants, isolation and runtime-owned sources instead of authored config")
     validate.add_argument("--bot", metavar="BOT", help="Limit --runtime audit to one declared bot")

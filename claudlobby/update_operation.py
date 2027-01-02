@@ -36,13 +36,14 @@ from .config_plan import ConfigInputChanged, read_rendered
 from .config_units import UnitDriftError
 from .git_update import (MissionConflict, SourceChanged, UpdateError, _epoch, _git, _head, _reason, _said, _say, _sync, added_bot,
                          can_end, changed_words, failed_words, record_progress_wait, assert_conversion_retired,
-                         left_running, record_coverage, stops_begun, this_run, unconsented_candidate, undivided,
-                         untouched_update, waited_words)
+                         lead_proven, lead_unit, left_running, record_coverage, stops_begun, this_run, unconsented_candidate,
+                         undivided, untouched_update, waited_words)
 from .standalone.installation import RuntimeInUse, _runtime_lock, install_launcher, install_updater
 from .plane.db import db_file, connect_ro
 from .runtime_versions import SQL_SCHEMA_VERSION
 from .supervision_inventory import InventoryError, _catalog
 from .standalone.supervision_runtime import RuntimeEvidenceError
+from .turn_marks import still_starting
 from .update_services import (
     bots_that_went_down, past_finishing,
     freeze_service_intent, bind_native_parking, consumer_scope, validate_candidate_consumers,
@@ -2187,6 +2188,53 @@ def _ask_bots(store, adapter, current, keys):
     return asked
 
 
+def _new_leads(record, current):
+    """Each team that this update adds, with the bot that leads it, while the record has no `lead_ready` for it. No team
+    for any other update, and none when the committed teams can't be read that way: no cue is written then, and
+    nothing waits for one."""
+    try:
+        manifests = (record.get("addition_scope") or {}).get("manifests")
+        if not manifests:
+            return {}
+        noted, leads = record.get("lead_ready") or {}, current["identities"]["fleets"]
+        return {team: leads[team]["manager"] for team, item in current["fleets"].items()
+                if item["manifest"] in manifests and team not in noted}
+    except (KeyError, TypeError, AttributeError):
+        return {}
+
+
+def _note_lead_ready(store, leads):
+    """Write the cue that a new team's lead can be written to, `lead_ready` on the record, once for each team: the lead's
+    unit, and when this run saw it. Returns the teams that still have none.
+
+    It is a cue for whoever waits to let a person write to the team (`installation._setup_wait`). What allows that
+    reads the lead's row itself (`git_update.lead_proven`), as this does, so the cue only comes when that would hold.
+    It also waits for the lead's own first prompt to be in (`turn_marks.still_starting`): before that a message would
+    wait behind the start, and fail when the start takes too long. Nothing waits for the prompt here: the turn of
+    each later bot looks again, and so does a run that goes on later, for a lead that an earlier run brought up. A
+    team that has its cue keeps it, with its time.
+
+    Nothing of the update depends on the cue, so nothing that goes wrong here ends the restore."""
+    try:
+        record = store.load()
+        noted = dict(record.get("lead_ready") or {})
+        for team, manager in sorted(leads.items()):
+            if team in noted or not lead_proven(record, team, manager):
+                continue
+            key = lead_unit(record, team, manager)
+            directory, label, _tmpdir = record["consumers"][key]["intent"]["bot_binding"]
+            if still_starting(Path(store.root), label, Path(directory).name):
+                continue  # its own first prompt is not in yet
+            noted[team] = {"unit": key, "at": _epoch()}
+        if noted != (record.get("lead_ready") or {}):
+            record["lead_ready"] = noted
+            store.save(record)
+        return {team: manager for team, manager in leads.items() if team not in noted}
+    except Exception as exc:  # noqa: BLE001 - a cue only: the update goes on without it
+        _say(f"claudlobby update: the cue that a new team's lead is ready was not written ({type(exc).__name__})")
+        return leads
+
+
 def _check_delivery_group(record, adapter):
     """A session can disappear while another member of the team starts."""
     for key in _restarting_units(record):
@@ -2215,6 +2263,7 @@ def restore_operation(store, adapter):
     def turn(key):
         return _restore_turn(record["consumers"][key]["intent"])
     keys = sorted(record["consumers"], key=lambda key: (turn(key), _place(key, record["consumers"][key]["intent"]), key))
+    leads = _new_leads(record, current)  # of the teams this update adds, until each has its cue
     for which, keys in groupby(keys, key=turn):
         keys = list(keys)
         asked = _ask_bots(store, adapter, current, keys) if which == _BOTS else {}
@@ -2222,6 +2271,8 @@ def restore_operation(store, adapter):
             with undivided():
                 restore_together(store, keys, adapter, current)
         for key in keys:
+            if leads and which == _BOTS:
+                leads = _note_lead_ready(store, leads)  # after the turn of the bot before this one
             progress = store.load()["consumers"][key]
             if progress.get("restore") == "done" and not progress.get("restore_error"):
                 continue
@@ -2232,6 +2283,8 @@ def restore_operation(store, adapter):
             with undivided():
                 _asked_to_stop(store, key, getattr(adapter, "package", None))
                 _restore_one(store, key, adapter, current, progress, asked=asked.get(key))
+        if leads and which == _BOTS:
+            leads = _note_lead_ready(store, leads)  # after the last bot's turn
     _ask_first_services(store, adapter, current)
     record = store.load()
     if not record.get("restarted_notified"):

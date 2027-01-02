@@ -335,3 +335,35 @@ def test_generated_origin_binds_the_callers_session_uid(estate, monkeypatch):
     assert resolve_task_mutation_context(fleet="origin", package=source_package()).session_uid == derive_session_uid(session)
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID")
     assert resolve_task_mutation_context(fleet="origin", package=source_package()).session_uid is None
+
+
+def test_codex_session_uses_its_primary_id_and_requires_matching_alias():
+    from claudlobby.operation_context import caller_session_uid
+    from claudlobby.plane.ids import derive_session_uid
+
+    native = str(uuid4())
+    env = {"CLAUDLOBBY_AGENT_CLI": "codex", "CLAUDE_CODE_SESSION_ID": str(uuid4())}
+    primary = dict(env, CODEX_SESSION_ID=native)
+    expected = derive_session_uid(native, "codex")
+    assert caller_session_uid(primary) == expected != derive_session_uid(native)
+    assert caller_session_uid(dict(primary, CODEX_THREAD_ID=native)) == expected
+    assert caller_session_uid(dict(env, CODEX_THREAD_ID=native)) is None
+    assert caller_session_uid(dict(primary, CODEX_THREAD_ID=str(uuid4()))) is None
+    for bad in ("", " ", "not-a-session", native + "\n", native.replace("-", ""), "{" + native + "}"):
+        assert caller_session_uid(dict(primary, CODEX_THREAD_ID=bad)) is None
+        assert caller_session_uid(dict(env, CODEX_SESSION_ID=bad, CODEX_THREAD_ID=bad)) is None
+
+
+def test_generated_session_matches_the_declared_origin(estate, monkeypatch):
+    from claudlobby.operation_context import caller_session_uid
+    from claudlobby.plane.ids import derive_session_uid
+
+    root, _, _ = estate
+    _generated(monkeypatch, root)
+    _, origin = resolve_operation_scope(root=root, fleet="target", package=source_package())
+    native = str(uuid4())
+    env = {"CLAUDLOBBY_AGENT_CLI": "codex", "CODEX_SESSION_ID": native}
+    assert caller_session_uid(env, origin=origin) is None
+    origin.fleet.bots[origin.bot_id].agent_cli = "codex"
+    assert caller_session_uid(env, origin=origin) == derive_session_uid(native, "codex")
+    assert caller_session_uid({"CLAUDE_CODE_SESSION_ID": native}, origin=origin) is None

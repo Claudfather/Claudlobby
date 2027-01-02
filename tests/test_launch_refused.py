@@ -61,7 +61,7 @@ def _launch_text() -> str:
     session flag, then a line that prints the flags the launch chose."""
     source = START_BOT.read_text()
     start = source.index("# Resolve only the retained native identity")
-    end = source.index("\n", source.index("\nCLAUDE_FLAGS=", start) + 1) + 1
+    end = source.index("# Kill any prior session", start)
     return source[start:end] + 'printf "launched%s\\n" "$CLAUDE_FLAGS"\n'
 
 
@@ -95,7 +95,8 @@ def _starts(tmp_path, scratch_plane_env, cases, tail=""):
                 **scratch_plane_env(root, socket=socket), FLEET_NAME="tf", BOT_ID="worker",
                 BOT_DIR=worker, CLAUDLOBBY_CLI=cli, NATIVE=native,
                 RECORD=record, TG_CAPTURE=tmp_path / "tg-capture", CLI_CALLS=tmp_path / "cli-calls",
-                SID=SID, TMUX_SOCKET="worker-socket", TMUX_TMPDIR=tmp_path / "tmux",
+                SID=SID, _provider="claude", TMUX_SOCKET="worker-socket", TMUX_SESSION="worker",
+                TMUX_TMPDIR=tmp_path / "tmux",
                 **({"LAUNCH_SILENT": "1"} if case is None else {"LAUNCH_REFUSES": case} if case else {}))
             runs.append(subprocess.run(["bash", "-c", PRELUDE + _launch_text() + tail], env=env, cwd=worker,
                                        capture_output=True, text=True, timeout=120))

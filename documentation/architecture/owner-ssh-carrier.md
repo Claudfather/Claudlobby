@@ -382,7 +382,7 @@ is `invalid_request` (exit 2). Each answer is one line of at most 8192 bytes:
 
 | Action | Operation | Request keys | Answer |
 |---|---|---|---|
-| `update-status` | `host-update-status-v1` | `compare_revision` (optional), `ingress_node_key` (optional), `system_leaf_sha256` (optional, with `ingress_node_key`), `browser_status_version` (optional), `expected_update` (optional, with version 2), `detail_version` (optional), `closed_version` (optional) | `state` (`absent` or `recorded`), `recorded_revision`, `installed_revision`, `receipt_is_ancestor`, `binding_sha256`, `setup` (`untouched`, `in_use` or `started`), `interpreter` (`same` or `changed`), `update` (or `browser_status` when requested), `relation` (`same`, `ahead` or `other`) when asked, `closed` when asked, `system` (`settled`, `optional` or `unsettled`) when asked, and `ingress` (`exact`, `differs` or `unknown`) when asked |
+| `update-status` | `host-update-status-v1` | `compare_revision` (optional), `ingress_node_key` (optional), `system_leaf_sha256` (optional, with `ingress_node_key`), `browser_status_version` (optional), `expected_update` (optional, with version 2), `detail_version` (optional), `closed_version` (optional), `bots_version` (optional) | `state` (`absent` or `recorded`), `recorded_revision`, `installed_revision`, `receipt_is_ancestor`, `binding_sha256`, `setup` (`untouched`, `in_use` or `started`), `interpreter` (`same` or `changed`), `update` (or `browser_status` when requested; with `bots` in it when asked), `relation` (`same`, `ahead` or `other`) when asked, `closed` when asked, `system` (`settled`, `optional` or `unsettled`) when asked, and `ingress` (`exact`, `differs` or `unknown`) when asked |
 | `update` | `host-update-v1` | `expected_installed_revision`, `target_revision`, `closed_version` (optional) | `state` `updating`, `request_id`, `target` |
 | `update-continue` | `host-update-continue-v1` | `request_id`, `closed_version` (optional) | `state` `updating`, `request_id`, `target` |
 
@@ -496,7 +496,10 @@ dispatch that `finished` before `done`, and for an `outcome` of `unfinished` or
 `refused` before `done`. A `runner` that `entered` with no outcome is running,
 however old it is; a hard stop of the job leaves it so. No field carries record
 text, unit names beyond `health_errors`, or a credential, and a key in a shape
-the script does not know reads as `null` or false and refuses nothing.
+the script does not know reads as `null` or false and refuses nothing. Only a
+client that asks with `bots_version` also gets the short names of the teams and
+bots that a start or an update brings up: see
+[Asking which bots are up](#asking-which-bots-are-up).
 
 The updater's job writes those keys. Each dispatch saves `job_clock` with
 `pending_at` and drops any earlier `job_outcome`; the job adds `entered_at` and
@@ -704,6 +707,60 @@ reason in words can be long and is about files of this computer, so it isn't in 
 
 A read pinned with `expected_update` answers `unavailable` once its update has closed. The client then
 asks `update-status` with `closed_version` and compares `request_id`. The key grants nothing.
+
+### Asking which bots are up
+
+`units` counts every service and timer of a start or an update together, so it can't say "1 of 3 bots is
+up". A client that sends `"bots_version":1` with `update-status` is told of each bot (never beside
+`browser_status_version`, and `update` and `update-continue` refuse the key). Without the key every
+answer is unchanged.
+
+`update` then has one more key, `bots`, beside `units`. Where `update` is null, there is none. `bots` is
+null or a list, and null means "can't tell", never "no bot is up":
+
+- in every phase before the computer brings its bots up, which is every phase before `restore`;
+- when the record doesn't say which of its units are bots, or what they are called, or when one bot's
+  name is not of the form below (a `-` or `_` first, or more than 64 characters): the list is whole or it
+  is not given;
+- when the updater on the computer is older than this list. The list is the installed updater's own, and
+  the script makes none from a record that it reads whole;
+- when the answer has no room for it (below).
+
+Otherwise it is a list of `{"fleet": …, "bot": …, "state": …}`, one for each bot that this start or update
+is to have running:
+
+- `fleet` and `bot` are the team's and the bot's own short names, each up to 64 letters, digits, `-` and
+  `_`. No name that a person gave is read for this answer: a page maps them with the names that the
+  start's card shows beside the short ones.
+- `state` is `up`, `not_yet` or `failed`.
+  - `up`: the update started the bot, or found it already started, and saw it ready. Its `restore` is
+    done and it has no `restore_error`, which is the rule that `units` counts by.
+  - `failed`: it has a `restore_error`. Once the update is `done`, `health_errors` names its unit.
+  - `not_yet`: neither.
+- The list is in the order in which the computer takes the bots. On Linux each bot's service waits a few
+  seconds longer than the one before it, a team's leads first, and the bots are watched in that order.
+  On a Mac no service waits, and the order is that of the services' names.
+- Not in the list: a bot that was stopped before and stays stopped, a bot that somebody asked to stop
+  while the update ran (it is in the list until its turn comes), a bot that the update leaves running,
+  and every unit that is no bot. An empty list means that this start or update brings no bot up, as a
+  computer's own first start.
+
+"1 of 3" is the number of `up` over the length of the list.
+
+`up` is the update's own proof from the moment it wrote the bot down, not a look at the bot now. A bot
+that went down afterwards still reads `up`, and a finished update keeps its list as it ended until
+another one is on record. So a page goes by `presence` as soon as it can read it, and by this list only
+until then. The updater writes each bot down when its turn ends: when it has seen the bot ready or has
+given up on it. A bot that is ready before one ahead of it reads `not_yet` until that one's turn has
+ended, so the count can stand still and then rise by several between two looks.
+
+The list takes the room that the rest of the answer leaves of its 8192 bytes. An answer that would be
+longer with it has `"bots":null` and is otherwise the same, so the key costs an answer at most 12 bytes.
+Each bot takes 40 bytes and its two names. A restore's answer has about 800 bytes without the list, and
+each unit in `health_errors` adds its name: 64 bots fit while a team's and a bot's name have 73
+characters together or fewer, 43 bots with the longest names, and over 100 with names of 12
+characters. The updater leaves a list out of its own read when it is longer than 8192 bytes by itself,
+or when that read would pass its own limit with it. `bots_version` grants nothing.
 
 ### Tailscale releases
 

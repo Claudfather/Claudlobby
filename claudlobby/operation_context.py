@@ -34,7 +34,8 @@ if TYPE_CHECKING:
     from .task_operations import TaskActor, TaskOperationContext
 
 
-def caller_session_uid(environ: Mapping[str, str] | None = None) -> str | None:
+def caller_session_uid(environ: Mapping[str, str] | None = None, *,
+                       origin: Context | None = None) -> str | None:
     """Identify a generated caller's session for attribution only (#2145).
 
     Legacy profiles omit the runtime. Explicit blank or unknown runtimes
@@ -43,10 +44,22 @@ def caller_session_uid(environ: Mapping[str, str] | None = None) -> str | None:
     from .native_session import _uuid
 
     env = os.environ if environ is None else environ
-    if env.get("CLAUDLOBBY_AGENT_CLI", "claude") != "claude":
+    cli = env.get("CLAUDLOBBY_AGENT_CLI", "claude")
+    if origin is not None:
+        bot = origin.fleet.bots.get(origin.bot_id)
+        if bot is None or cli != bot.agent_cli:
+            return None
+    if cli == "claude":
+        raw = env.get("CLAUDE_CODE_SESSION_ID", "")
+    elif cli == "codex":
+        # The tool shell gets the primary ID and sometimes its thread alias.
+        # A different or empty alias cannot identify the committing session.
+        raw = env.get("CODEX_SESSION_ID", "")
+        if env.get("CODEX_THREAD_ID", raw) != raw:
+            return None
+    else:
         return None
-    raw = env.get("CLAUDE_CODE_SESSION_ID", "")
-    return derive_session_uid(raw) if _uuid(raw) else None
+    return derive_session_uid(raw, cli) if _uuid(raw) else None
 
 
 class OperationContextError(TaskQueryError):
@@ -318,7 +331,7 @@ def resolve_task_mutation_context(*, root: Path | None = None, fleet: str | None
     destination, origin = _selected_task_contexts(root=root, fleet=fleet, package=package)
     if origin is not None:
         ctx = bind_task_context(destination, origin=origin, operator_alias=operator_alias)
-        return replace(ctx, session_uid=caller_session_uid())
+        return replace(ctx, session_uid=caller_session_uid(origin=origin))
     alias = operator_alias if operator_alias is not None else _local_operator_alias()
     try:
         return bind_task_context(destination, operator_alias=alias)

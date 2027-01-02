@@ -137,17 +137,14 @@ class SystemDefaultsConfig:
 
 @dataclass
 class BotSystemDefaultsConfig:
-    """Per-bot opt-outs from the system defaults (``bots.<name>.system_defaults``).
+    """One bot can omit default skills or request the packaged Claude hooks.
 
-    Narrower than the fleet's :class:`SystemDefaultsConfig` on purpose: only a
-    default the composer resolves per bot can be switched off per bot, and
-    ``skills`` is the one this switch covers (the manager role's ``status``,
-    #2010). Any other key is refused rather than dropped, because a dropped
-    key reads exactly like a working opt-out (#1168 Phase 3 finding 2). It
-    switches off the DEFAULT only: a skill the bot lists itself stays.
+    Omitting hooks here preserves the team's policy. A bot cannot turn off
+    inherited hooks or enable injection when system defaults are disabled.
     """
 
     skills: bool = True
+    hooks: bool = False
 
 
 @dataclass
@@ -1027,7 +1024,7 @@ class BotConfig:
     retired_keys: dict[str, Any] = field(default_factory=dict)
     # Claude Code CLI flags — composed into CLAUDE_FLAGS in bot.conf.
     # --remote-control. Unset (None) takes the role default when FleetConfig is
-    # built: on for the fleet manager, off for every other bot.
+    # built: on for a Claude fleet manager only.
     remote_control: bool | None = None
     # False writes Claude Code's `disableClaudeAiConnectors: true` into the bot's
     # settings: the connections of the claude.ai account it runs on are not loaded.
@@ -1120,7 +1117,7 @@ class BotConfig:
     claudosseum_tenant_id: str | None = None
     autonomous_runner: AutonomousRunnerConfig | None = None
     briefing: BriefingConfig | None = None  # equippable briefing feature (#627)
-    # Per-bot opt-outs from the system defaults (#2010); see the class.
+    # Per-bot choices from the system defaults. See the class.
     system_defaults: BotSystemDefaultsConfig = field(
         default_factory=BotSystemDefaultsConfig
     )
@@ -1282,7 +1279,7 @@ class FleetConfig:
         managers = self.manager_bots()
         for bot in self.bots.values():
             if bot.remote_control is None:
-                bot.remote_control = bot.bot_id in managers
+                bot.remote_control = bot.agent_cli == "claude" and bot.bot_id in managers
             if bot.role is None:
                 bot.role = "manager" if bot.bot_id in managers else "worker"
 
@@ -2630,6 +2627,13 @@ _BOT_KEYS = _PASSED_ON_KEYS | _BOT_ONLY_KEYS
 _DEFAULTS_KEYS = _PASSED_ON_KEYS | {"jobs"}
 
 
+def _selected_cli(raw: dict, defaults: dict) -> str:
+    # An explicit null selects the built-in CLI. Validate every other
+    # value, including false and the empty string, before choosing defaults.
+    value, _ = _select_bot_scalar(raw, defaults, "agent_cli")
+    return _parse_enum("agent_cli", value, KNOWN_AGENT_CLIS) or "claude"
+
+
 def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> BotConfig:
     raw = raw or {}
     for whose, place, written in (
@@ -2687,6 +2691,7 @@ def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> Bot
             return _strict_bool(f"bot '{name}' '{key}'", raw[key])
         return inherited
 
+    selected_cli = _selected_cli(raw, defaults)
     own_connectors = _connectors_of(raw, where=f"bot '{name}'")
     return _one_github_login(BotConfig(
         bot_id=name,
@@ -2727,12 +2732,7 @@ def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> Bot
         effort=_parse_enum(
             "effort", _select_bot_scalar(raw, defaults, "effort")[0], KNOWN_EFFORTS
         ),
-        # An explicit `agent_cli: null` reads as the built-in default (the
-        # composer always needs a string); every other value is checked, a falsy
-        # one ("", 0, false) included, so none of them silently reads as claude.
-        agent_cli=_parse_enum(
-            "agent_cli", _select_bot_scalar(raw, defaults, "agent_cli")[0], KNOWN_AGENT_CLIS,
-        ) or "claude",
+        agent_cli=selected_cli,
         retired_keys={
             key: raw[key] for key in (*_RETIRED_BOT_KEYS, *_RETIRED_BOT_NOTES) if key in raw
         },
@@ -2759,18 +2759,11 @@ def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> Bot
             defaults.get("skill_overrides"), raw.get("skill_overrides"), name
         ),
         auto_compact_window=_parse_auto_compact_window(raw, defaults, name),
-        # Presence-based via `.get` defaults (not `x or default`): an explicit
-        # `channels: []` must win over the fleet default — the documented way
-        # to make a bot channel-less, e.g. to pair with RC-killing env (see the
-        # validator's #533 guard). A deliberate one-off: sibling fields use
-        # `x or default`, but channels is the only one whose explicit-empty is
-        # a load-bearing contract worth the exception.
-        channels=_as_list(
-            raw.get(
-                "channels",
-                defaults.get("channels", "plugin:telegram@claude-plugins-official"),
-            )
-        ),
+        # Only Claude gets its stock Telegram plugin. Keep explicit and
+        # inherited channels (including []) for validation by the provider.
+        channels=_as_list(_select_bot_scalar(
+            raw, defaults, "channels", "plugin:telegram@claude-plugins-official" if selected_cli == "claude" else []
+        )[0]),
         extra_flags=_merge_lists(defaults.get("extra_flags"), raw.get("extra_flags")),
         skills=_merge_lists(defaults.get("skills"), raw.get("skills")),
         connectors=_merge_connectors(_connectors_of(defaults, where="fleet defaults"), own_connectors),
@@ -2886,8 +2879,7 @@ def _coerce_system_defaults(raw: Any) -> SystemDefaultsConfig:
     return SystemDefaultsConfig()
 
 
-#: The system defaults one bot can switch off for itself (BotSystemDefaultsConfig).
-_BOT_SYSTEM_DEFAULT_KEYS = ("skills",)
+_BOT_SYSTEM_DEFAULT_KEYS = ("skills", "hooks")
 
 
 def _coerce_bot_system_defaults(raw: Any, bot_name: str) -> BotSystemDefaultsConfig:
@@ -2906,12 +2898,14 @@ def _coerce_bot_system_defaults(raw: Any, bot_name: str) -> BotSystemDefaultsCon
     unknown = sorted(shown_key(k) for k in set(raw) - set(_BOT_SYSTEM_DEFAULT_KEYS))
     if unknown:
         raise ValueError(
-            f"{where}: only {', '.join(_BOT_SYSTEM_DEFAULT_KEYS)} can be switched "
-            f"off per bot, got {', '.join(unknown)}; switch the others off "
-            "fleet-wide under fleet.system_defaults"
+            f"{where} accepts only {', '.join(_BOT_SYSTEM_DEFAULT_KEYS)}, got {', '.join(unknown)}"
         )
+    if "hooks" in raw and raw["hooks"] is not True:
+        raise ValueError(f"{where}.hooks accepts only true to add package hooks. "
+                         "Omit it to inherit the team's settings.")
     return BotSystemDefaultsConfig(
         skills=_strict_bool(f"{where}.skills", raw.get("skills", True)),
+        hooks="hooks" in raw,
     )
 
 
@@ -3297,6 +3291,8 @@ def scalar_config_origin(fleet_yaml: Path, merged_defaults: dict, field: str,
                 for tier in (raw_bot, merged_defaults))
         _, source = _select_bot_scalar(raw_bot, merged_defaults, field)
         if source == "built_in" and field in _EXPLAIN_BOT_ROLE_DEFAULTS:
+            if field == "remote_control" and _selected_cli(raw_bot, merged_defaults) != "claude":
+                return "built_in", None
             return "role_default", "fleet.manager"
         if source == "fleet.defaults" and field not in (raw_fleet.get("defaults") or {}):
             source = "system_defaults"
@@ -3496,6 +3492,15 @@ def _fleet_document(fleet_yaml: Path, doc, projects_reader, doubled=()) -> tuple
         for bot_name, bot_def in (fleet.get("bots", {}) or {}).items()
     }
     for bot_name, bot in bots.items():
+        if bot.system_defaults.hooks:
+            where = f"bot '{bot_name}': system_defaults.hooks"
+            if bot.agent_cli != "claude":
+                raise ValueError(f"{where} requests Claude Code hooks for {bot.agent_cli}. "
+                                 "Omit this setting for the bot's native hooks.")
+            if not system_defaults_cfg.enabled or not system_section.get("hooks"):
+                raise ValueError(f"{where} requires enabled system defaults and the package hook definitions.")
+            if not system_defaults_cfg.hooks:
+                bot.hooks = _merge_hooks_dedup(system_section["hooks"], bot.hooks)
         bot.expertise = _defaults.with_lead_expertise(bot.expertise, manager=bot_name == fleet.get("manager"))
 
     # projects.yaml is the OVERRIDE, not the prerequisite: a fleet that never

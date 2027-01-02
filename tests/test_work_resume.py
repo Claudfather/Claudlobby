@@ -318,9 +318,9 @@ def test_the_start_reads_the_flag_after_the_old_session_and_before_the_new_one()
     claude is spawned only later, and the old session is killed just before."""
     source = START_BOT.read_text()
     block = source.index(_start_block())
-    assert source.index('_native_mode _native_session_id <<<"$_native_launch"') < block
+    assert source.index('_native_mode _native_detail <<<"$_native_launch"') < block
     assert source.index('kill-session -t "$TMUX_SESSION"') < block
-    assert block < source.index('bot_session_spawn "$TMUX_SOCKET" "$TMUX_SESSION" "$CLAUDE_CMD"')
+    assert block < source.index('bot_session_spawn "$TMUX_SOCKET" "$TMUX_SESSION" "$_session_command"')
     assert source.count('bot_session_spawn "$TMUX_SOCKET"') == 1
 
 
