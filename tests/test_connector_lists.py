@@ -1,4 +1,5 @@
-"""One list ``connectors:`` in place of ``mcp:`` and ``integrations:``, in the text of the file itself (#2156)."""
+"""One list ``connectors:`` in place of ``mcp:`` and ``integrations:``, and a ``github`` line for each bot in it, in the text of
+the file itself (#2156, #3402)."""
 
 import random
 from pathlib import Path
@@ -8,7 +9,8 @@ import pytest
 
 from claudlobby import connector_lists
 from claudlobby.config import load_fleet_snapshot
-from claudlobby.connector_lists import CannotRewrite, rewritten
+from claudlobby.connector_lists import CannotRewrite, rewritten, with_logins
+from claudlobby.github_login import APP, COMPUTER, Logins, named
 
 #: The services that have a server here. `gmail`, `style` and a fleet's own guides have none.
 SERVED = {"posthog", "gws", "linear", "notion", "github"}
@@ -184,7 +186,8 @@ def test_the_lists_become_one_in_their_own_text(before, after):
     assert _new(text) is None
 
 
-@pytest.mark.parametrize("body", ["defaults: {role: x}\nbots:\n  a: {role: x}", "defaults:\n  connectors: [posthog]"])
+@pytest.mark.parametrize("body", ["defaults: {role: x}\nbots:\n  a: {role: x}", "defaults:\n  connectors: [posthog]",
+                                  "more: &all\n  a: {role: x}\nbots:\n  <<: *all"])
 def test_a_file_without_the_two_lists_is_left_alone(body):
     assert _new(_file(body)) is None
 
@@ -210,6 +213,116 @@ def test_a_result_that_is_not_the_same_is_never_used(monkeypatch, said, wrong):
     monkeypatch.setattr(connector_lists._Edits, "applied", lambda self, *part: applied(self, *part).replace(said, wrong))
     with pytest.raises(CannotRewrite, match="in a way that an update can't change in place"):
         _new(_file(body))
+    with pytest.raises(CannotRewrite, match="in a way that an update can't change in place"):
+        with_logins(_file(body.replace("mcp", "connectors")).encode(), {"a": {"login": "computer"}})
+
+
+#: The lines of these two bots, wherever they stand.
+LINES = {"ada": {"login": "computer", "guide": False}, "bo": {"login": {"key": "GH_TOKEN"}}}
+ADAS, BOS = "github: {login: computer, guide: false}", "github: {login: {key: GH_TOKEN}}"
+
+
+@pytest.mark.parametrize(("before", "after"), [
+    pytest.param("""
+        bots:
+          ada:
+            expertise: [x]   # why
+
+          # The second one
+          bo:
+            mission: |
+              A line.
+
+            tools:
+              - t
+          cy: {role: x}
+        """, f"""
+        bots:
+          ada:
+            expertise: [x]   # why
+            connectors:
+              - {ADAS}
+
+          # The second one
+          bo:
+            mission: |
+              A line.
+
+            tools:
+              - t
+            connectors:
+              - {BOS}
+          cy: {{role: x}}
+        """, id="a bot without a list"),
+    pytest.param("""
+        bots:
+          ada:
+            connectors:
+            - posthog   # numbers
+            # - gws
+            role: x
+          bo:
+            role: x
+            connectors:
+              - github:
+                  server: false  # reads
+              - linear
+              - github   # again
+        """, f"""
+        bots:
+          ada:
+            connectors:
+            - posthog   # numbers
+            - {ADAS}
+            # - gws
+            role: x
+          bo:
+            role: x
+            connectors:
+              - {BOS}  # reads
+              - linear
+              # again
+        """, id="a list with a line each"),
+    pytest.param("""
+        bots:
+          ada: {role: x, connectors: []}
+          bo: {connectors: [posthog, {github: {server: false}}, linear], role: x}   # b
+        """, f"""
+        bots:
+          ada: {{role: x, connectors: [{{{ADAS}}}]}}
+          bo: {{connectors: [posthog, {{{BOS}}}, linear], role: x}}   # b
+        """, id="in brackets"),
+    pytest.param("""
+        bots:
+          ada: {role: x}
+          bo:
+            connectors:
+            role: x
+        """, f"""
+        bots:
+          ada: {{role: x, connectors: [{{{ADAS}}}]}}
+          bo:
+            connectors: [{{{BOS}}}]
+            role: x
+        """, id="nothing in it yet"),
+])
+def test_each_bot_gets_its_line_in_the_files_own_text(before, after):
+    for ending in ("\n", "\r\n"):
+        text = _file(before).replace("\n", ending).encode()
+        assert with_logins(text, LINES).decode() == _file(after).replace("\n", ending)
+    assert with_logins(_file(after).encode(), LINES).decode() == _file(after)
+
+
+@pytest.mark.parametrize(("body", "why"), [
+    ("bots:\n  ada: &all\n    connectors: [posthog]\n  bo:\n    <<: *all", "`bo:` takes a list from another place of the file"),
+    ("bots:\n  ada:\n    connectors: &list [posthog]\n  bo:\n    connectors: *list", "in a place that two bots share"),
+    ("bots:\n  ada:\n    connectors:\n      - github:  # reads\n          server: false\n  bo: {role: x}", "its bots are written"),
+    ("bots:\n  ada: {role: x}", "its bots are written in a way"),
+    ("bots:\n  ada: {role: x}\n  bo:", "its bots are written in a way"),
+])
+def test_lines_that_cannot_all_be_written_are_not_written(body, why):
+    with pytest.raises(CannotRewrite, match=why):
+        with_logins(_file(body).encode(), LINES)
 
 
 def _entries(chance, key):
@@ -259,3 +372,14 @@ def test_each_bot_keeps_its_servers_and_guides_however_the_lists_are_written():
         new = rewritten(text.encode(), SERVED.__contains__)
         assert new is None or _gets(new) == _gets(text.encode()), f"seed {seed}\n{text}\n{new.decode()}"
         assert new is None or "\r\n" not in text or new.count(b"\n") == new.count(b"\r\n"), f"seed {seed}"
+        # And with a login for each bot, that and nothing else is new.
+        old, new = new or text.encode(), with_logins(new or text.encode(), {"lead": {"login": "app"}, "ada": LINES["ada"]})
+        team, _ = load_fleet_snapshot(Path("/data/fleet.yaml"), new, None)
+        assert {name: named(bot) for name, bot in team.bots.items()} == {"lead": Logins(APP), "ada": Logins(COMPUTER)}
+        assert _without_github(new) == _without_github(old), f"seed {seed}\n{old.decode()}\n{new.decode()}"
+        assert old.count(b"#") == new.count(b"#") and new.count(b"\r\n") in (0, new.count(b"\n")), f"seed {seed}"
+
+
+def _without_github(content):
+    return {name: ({one for one in servers if one[0] != "github"}, guides - {"github"})
+            for name, (servers, guides) in _gets(content).items()}

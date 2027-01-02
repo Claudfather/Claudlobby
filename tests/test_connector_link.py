@@ -21,6 +21,7 @@ import yaml
 from claudlobby import github_login
 from claudlobby.commands import connector_keys
 from claudlobby.commands.connector_link import _by_hand
+from claudlobby.connector_lists import with_logins
 from claudlobby.config import GithubAppConfig, GitProject, ProjectConfig, load_fleet
 from claudlobby.connectors import _PackLoader
 from claudlobby.credentials import needed_by_the_app
@@ -207,9 +208,13 @@ _FACTS = "    github_app: {slug: crew-bots, bot_user_id: 9001}\n"
     ("x-base: &base\n  connectors: [slack]\n" + _settings("    <<: *base\n    model: opus\n"), ["slack"]),
     (_settings("    model: opus\n", "      connectors: [github, slack]\n"), ["slack"]),
     (_settings("    connectors: [slack]\n    github_app:\n      slug: old-bots\n      enabled: false\n"), ["slack"]),
-    (_settings("    connectors: [slack]\n" + _FACTS), ["slack"])],
+    (_settings("    connectors: [slack]\n" + _FACTS), ["slack"]),
+    (with_logins(_settings("    connectors: [slack]\n").encode(), dict.fromkeys(
+        ("writer", "tester"), {"login": "computer", "guide": False})).decode(), ["slack"]),
+    (_settings("    connectors: [slack]\n", "      connectors: [notion, github: {login: {key: ACME_TOKEN}}]\n"),
+     ["notion", "slack"])],
     ids=["nothing", "lines", "brackets", "empty brackets", "empty", "github", "a login", "older lists", "an owner's login",
-         "merged", "a bot's own", "an old App", "the App's facts"])
+         "merged", "a bot's own", "an old App", "the App's facts", "as an update writes it", "a login of one bot's own"])
 def test_what_it_says_to_write_takes_nothing_from_the_settings(tmp_path, before, others):
     """A name that stands twice in fleet.yaml counts once, the last, and nothing says so."""
     (file := tmp_path / "fleet.yaml").write_text(before)
@@ -221,6 +226,8 @@ def test_what_it_says_to_write_takes_nothing_from_the_settings(tmp_path, before,
         assert (bot.github_app.slug, bot.github_app.bot_user_id) == ("crew-bots", 9001)
         owners = next((entry.owners for entry in had[name] if entry.name == "github"), {})
         assert github_login.of_gh(bot) == github_login.Logins(github_login.APP, owners)
+        assert [entry.guide for entry in bot.connectors if entry.name == "github"] == [
+            next((entry.guide for entry in had[name] if entry.name == "github"), True)]
         rest = [entry for entry in bot.connectors if entry.name != "github"]
         assert rest == [entry for entry in had[name] if entry.name != "github"]
         assert name != "writer" or [entry.name for entry in rest] == others

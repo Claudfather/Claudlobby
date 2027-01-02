@@ -564,10 +564,12 @@ def _event(event: str, who: dict, data: dict, event_id: str | None = None) -> di
 
 
 def _record(rows: list[dict], waits: bool = False) -> str:
-    """Record events with the runtime's recording adapter, which no GitHub token reaches.
+    """Record events with the runtime's recording adapter, which no token
+    that ``gh`` would sign in to github.com with reaches.
     Returns what went wrong, empty when the Plane has them. Not waited on, it is started
     on its own and given the rows: the bot has its answer."""
-    env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN")}
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("GH_TOKEN", "GITHUB_TOKEN", "CLAUDLOBBY_GH_GIVEN", "CLAUDLOBBY_GH_USUAL")}
     env["PLANE_EMIT_CLASS"] = "hook" if waits else "background"
     p = subprocess.Popen([str(_NATIVE / "plane-emit.sh")], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                          stderr=subprocess.PIPE if waits else subprocess.DEVNULL, env=env, start_new_session=not waits)

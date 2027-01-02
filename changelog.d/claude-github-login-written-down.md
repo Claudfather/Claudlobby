@@ -1,0 +1,9 @@
+### Changed — an update writes down which GitHub login a bot has (#3402, #3398)
+
+A bot whose `fleet.yaml` names no GitHub login gets a `github` line in its own `connectors:` with `claudlobby host update apply`, when that changes nothing for it. The line says what the bot signs in with today: this computer's own sign-in or the team's GitHub App. The file from before stays beside the new one. A bot gets no line, and works as before, when its `gh` has a saved `GH_TOKEN` or `GITHUB_TOKEN`, when `git` would reach GitHub at another address or with another login, when anything else would change for it, when it has the App and lacks one of the App's three values, when a Claude settings file gives it a token for `gh`, or when the update can't tell its login. The end of the update names each of these with the reason and what to do. When a settings file can't be changed in place, the update names that file. A bot with a GitHub MCP server, with the connector `github-app`, or with another login for some owners gets no line yet. No update asks about a login or is held up by one, and `claudlobby update` writes no line. The update that brings this version writes none either; the next one does.
+
+- A token that one `gh` command brings itself, as in `GH_TOKEN=$OTHER_KEY gh pr list`, now counts for that command also where a `github` line names the login. When GitHub refuses it the command fails, and the line's login isn't tried.
+- `connector keys list` says that `gh` uses a `GH_TOKEN` or `GITHUB_TOKEN` from a Claude settings file, also for a bot whose `github` line names a login.
+- The key check asks for this computer's GitHub sign-in by a line that gives it to every owner as it does without a line: only for a bot with a GitHub project.
+- `guide: false` in a `github` line that names a login leaves out the guide.
+- `connector link github` also names the bots whose own line has to change for the App to count there.

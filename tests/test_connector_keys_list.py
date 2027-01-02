@@ -1190,6 +1190,22 @@ def test_a_token_that_gh_takes_first_is_its_login_unless_the_line_names_one(crew
     assert "7q9z" not in found
 
 
+def test_a_token_in_a_claude_settings_file_is_the_login_of_gh_with_a_line_too(crew, listed):  # noqa: F811
+    """Claude gives it to each command, and such a token counts before the line's login. One by the name of the line's own key
+    can't be told from that."""
+    for bot, login in (("lead", APP), ("tester", COMPUTER), ("writer", Login("key", "GH_TOKEN"))):
+        _logs_in(crew, bot, ConnectorEntry("github", server=False, login=login, owners={} if bot != "writer" else {"OneOrg": APP}))
+        path = crew.paths.bot_runtime(bot) / ".claude/settings.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"env": {"GITHUB_TOKEN" if bot == "lead" else "GH_TOKEN": "made-up-7q9z"}}))
+    found = listed(as_json=False)["How the bots sign in to GitHub"]
+    assert found.splitlines()[1:] == [
+        "  lead: gh uses the key GITHUB_TOKEN; git uses the team's GitHub App",
+        "  tester: gh uses the key GH_TOKEN; git uses what this computer has for it",
+        "  writer: gh and git use the key GH_TOKEN, for OneOrg the team's GitHub App"]
+    assert "7q9z" not in found
+
+
 def test_a_key_that_the_line_names_is_listed_as_githubs(crew, listed):  # noqa: F811
     crew.needs["lead"] = [decl("ONE_KEY", "github_login/OneOrg"), decl("MAIN_KEY", "github_login/*")]
     shown = listed(as_json=False)

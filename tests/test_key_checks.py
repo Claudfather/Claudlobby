@@ -549,16 +549,17 @@ class TestGhSignIn:
                     if r.key == kc.SIGN_IN]
 
     @pytest.mark.parametrize("login, owners, checked", [
-        (COMPUTER, {}, True), (APP, {"OneOrg": COMPUTER}, True), (APP, {}, False),
-        (Login("key", "ONE_KEY"), {"OneOrg": APP}, False)])
+        (COMPUTER, {}, ["worker"]), (APP, {"OneOrg": COMPUTER}, ["manager", "worker"]), (APP, {}, []),
+        (Login("key", "ONE_KEY"), {"OneOrg": APP}, [])])
     def test_a_github_line_says_whether_a_bot_uses_the_sign_in(self, estate, fake, tmp_path, login, owners, checked):
+        """One that gives every owner this computer's changes nothing, so the manager, without a project, has none to check."""
         fake.on("GET", r"/gh/user/repos\?per_page=1", body=[{"id": 1}])
         line = ConnectorEntry("github", server=False, login=login, owners=owners)
         estate.add("manager").add("worker", projects=[GitProject("site", github="acme/site")])
         for bot in estate.bots.values():
-            bot.connectors = [line]
+            bot.connectors, bot.github_app = [line], GithubAppConfig()  # an older setting, which the line stands in for
         found = [(r.bot, r.result) for r in estate.check(gh=gh_stub(tmp_path, out=PAT)).results if r.key == kc.SIGN_IN]
-        assert found == ([("manager", "works"), ("worker", "works")] if checked else [])
+        assert found == [(bot, "works") for bot in checked]
 
     def test_only_the_computers_sign_in_is_sent(self, estate, fake, tmp_path, monkeypatch):
         """#1377, for `host credentials check` and `host doctor --live` alike: a token

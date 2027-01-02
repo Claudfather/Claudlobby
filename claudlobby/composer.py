@@ -1047,6 +1047,14 @@ def compose_bot_gitconfig(bot: BotConfig, paths: Paths, fleet_name: str | None =
     return out
 
 
+def other_logins_unset(line: github_login.Logins) -> list[str]:
+    """The lines of bot.conf that belong to a ``github`` line which names the bot's login. Git asks gh for this computer's
+    sign-in, and gh would answer with one of these variables."""
+    others = [name for name in github_login.GH_VARIABLES if name != line.usual.key]
+    return ["", "# GitHub — the bot's `github` line names its login, so another one that gh would take is taken away",
+            f"unset {' '.join(others)}"]
+
+
 def _bot_conf_cascade(paths: Paths, fleet: FleetConfig,
                       cascade: dict | None) -> dict:
     """The fleet's .env cascade for a bot.conf render — threaded when the
@@ -1562,10 +1570,7 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
     line = github_login.named(bot)
     routed = not github_login.of_git(bot).plain
     if line is not None:
-        # git asks gh for this computer's sign-in, and gh would answer with one of these.
-        others = [name for name in github_login.GH_VARIABLES if name != line.usual.key]
-        lines += ["", "# GitHub — the bot's `github` line names its login, so another one that gh would take is taken away",
-                  f"unset {' '.join(others)}"]
+        lines += other_logins_unset(line)
     if routed or bot.projects:
         lines.append("")
         lines.append("# Git — per-org / GitHub App credential routing (composed .gitconfig)" if routed
@@ -2052,10 +2057,11 @@ def compose_tool_outputs(
     # rides the operator PAT otherwise (App-auth P3, #1283 R6). Composer-owned
     # content, like the gitconfig. A declared tool of either name gives way to it,
     # and `config validate` says so.
-    if (line := github_login.named(bot)) is not None:
+    line = github_login.named(bot)
+    if line is not None and not line.plain:
         outputs["gh"] = _GH_FIND.replace(_GH_KEEPS, _GH_IS_GIVEN) + github_login.gh_part(line, fleet.name) + _GH_RUN
-    else:
-        outputs["gh"] = _GH_FIND + (_GH_APP_MINT if bot.github_app else "") + _GH_RUN
+    else:  # with this computer's sign-in for every owner, gh does by itself what the line says
+        outputs["gh"] = _GH_FIND + (_GH_APP_MINT if bot.github_app and line is None else "") + _GH_RUN
     outputs[GITHUB_SIGNATURE_FILENAME] = json.dumps({
         "bot": bot.bot_id,
         "fleet": fleet.name,
@@ -2073,7 +2079,7 @@ def _rendered_tools(outputs: dict[str, str]) -> dict[str, RenderedFile]:
 
 
 _GH_KEEPS = "# call keeps the login it would have without this file."
-_GH_IS_GIVEN = "# call has the login that the bot's settings name, and no other."
+_GH_IS_GIVEN = "# call has the login that the bot's settings name, or a token that it brings itself."
 
 # The composed tools/gh wrapper. Runtime-only logic (no Jinja): the native
 # scripts resolve through $CLAUDLOBBY_NATIVE_DIR (exported in bot.conf). It
@@ -2356,7 +2362,7 @@ def resolve_effective_protocols(
 
 def resolve_effective_integrations(bot: BotConfig, paths: Paths) -> list[str]:
     """The entries of the bot's ``connectors`` that give it a guide, by name: ``name``, ``dir/name`` or ``dir/``."""
-    return [entry.name for entry in bot.connectors if connectors.guides(paths, [entry.name])]
+    return [entry.name for entry in bot.connectors if entry.guide and connectors.guides(paths, [entry.name])]
 
 
 def resolve_effective_skills(

@@ -1185,7 +1185,7 @@ def _validate_bots(
         # connectors has nothing to summarize — the skill
         # would render only self-derivable sections. Parse-time already
         # hard-rejects malformed slot names / cron (config._coerce_briefing).
-        if bot.briefing and not bot.connectors:
+        if bot.briefing and not any(entry.server or entry.guide for entry in bot.connectors):
             report.warn(
                 "briefing-no-source",
                 f"bot '{bot_name}': briefing equipped but no connectors "

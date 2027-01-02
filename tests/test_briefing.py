@@ -447,6 +447,11 @@ class TestBriefingValidator:
         fleet, _md = load_fleet(_write(tmp_path / "f", body))
         report = validate(fleet, _make_paths(tmp_path / "f"))
         assert "briefing-no-source" in dict(report.categorized())
+        # A line that only says how the bot signs in to GitHub gives it nothing to sum up.
+        line = "connectors: [{github: {login: computer, guide: false}}]"
+        fleet, _md = load_fleet(_write(tmp_path / "f", body.replace("briefing:\n", f"{line}\n                  briefing:\n")))
+        assert fleet.bots["worker"].connectors
+        assert "briefing-no-source" in dict(validate(fleet, _make_paths(tmp_path / "f")).categorized())
 
     def test_briefing_with_mcp_source_no_warn(self, tmp_path):
         fleet, _md = load_fleet(_write(tmp_path / "f", _BRIEFING_FLEET))

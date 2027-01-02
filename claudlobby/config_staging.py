@@ -485,9 +485,10 @@ def _published_resources(fleet_paths, resources):
 
 @env_tiers.places_kept()
 def _render_configuration(fleet_paths, builder, *, root, package, log, validation_warning, declaration_edit,
-                          published_review=None, update_intent=None, rewritten=None, as_it_was=False):
+                          published_review=None, update_intent=None, rewritten=None, as_it_was=False, before=None):
     """Render the managed Git candidate using final runtime paths. With ``as_it_was`` the teams are read from the
     ``rewritten`` files' bytes of now, and all else is as with the new ones: what differs then is what a bot gets.
+    ``before`` has another text for those files that is read instead.
     With ``published_review`` too, both are only compared: a software update writes no such file, and what would refuse the
     version anyway does so as the files are."""
     from . import local_files
@@ -569,7 +570,7 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
                 raise ConfigInputChanged("the reviewed declaration changed during rendering")
             if published is None:
                 fleet_digest = builder.edit_declaration(paths.fleet_yaml, original, replacement)
-            fleet_content = original if as_it_was else replacement
+            fleet_content = replacement if not as_it_was else (before or {}).get(paths.fleet_yaml, original)
         elif fleet_content is None:
             if edited_path is not None:
                 raise ConfigInputChanged("a published team declaration disappeared during rendering")

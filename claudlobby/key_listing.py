@@ -17,19 +17,22 @@ from functools import cache
 import os
 from pathlib import Path
 import shlex
+import subprocess
 
+from . import session_environment
 from .claude_signin import refused_session, signed_out
 from .command_result import CommandFailure
-from .config import TELEGRAM_PLUGIN_TOKEN_VAR
+from .config import GITHUB_APP_ENV_VARS, TELEGRAM_PLUGIN_TOKEN_VAR
 from .connector_changes import (ANOTHER, NEW, NONE, SETTINGS, UNSEEN, Line, Look, _channel_file, _is_stopping, _stops_at,
                                 in_settings, lines_giving, refuse_another_teams_bot, restart_command, what_it_has)
 from .credentials import declared_and_resolved, unset
 from .env_tiers import IN_FLEET_YAML, place
-from .github_login import APP, GH_VARIABLES, Login, Logins, named, of_gh, of_git
+from .github_login import APP, GH_VARIABLES, Login, Logins, named, of_gh, of_git, uses_app
 from .key_checks import (SIGN_IN, TOOL_FILE, Answer, _bot_value, channel_token, plan_fleet, runs_without_token,
                          without_value)
 from .key_problems import RecordUnusable, group_results, last_run
 from .operation_context import resolve_operation_scope
+from .paths import tmux_socket_for_bot
 from .reference_hints import APPLY_SETTINGS
 
 #: The ``.env`` in the folder of a bot's Telegram channel, as `key_checks.KeyResult.level` has it.
@@ -358,12 +361,15 @@ def _github(plan, bots, stopping, last, unrecorded) -> list[SignIn]:
 
 
 def _on_github(context, plan, bot: str, needs, values, stops_at) -> OnGithub:
-    """What ``bot`` signs in to GitHub with. Without a login in its ``github`` line, ``gh`` takes one of its variables first."""
+    """What ``bot`` signs in to GitHub with. Without a login in its ``github`` line, ``gh`` takes one of its variables first,
+    and with one only a token that a Claude settings file gives to each command."""
     settings = context.fleet.bots[bot]
-    gh, servers = of_gh(settings), []
-    for name in GH_VARIABLES if named(settings) is None else ():
+    gh, line, servers = of_gh(settings), named(settings), []
+    for name in GH_VARIABLES:
+        if line is not None and line.usual.key == name:
+            break  # Another one by this name, or by the second one beside the first, isn't told from the line's own.
         at = _source(context, plan, bot, name, values, stops_at)
-        if at.set is not False or at.skipped:
+        if (at.set is not False or at.skipped) and (line is None or at.level == SETTINGS):
             gh = Logins(Login("key", name))
             break
     for entry in settings.connectors:
@@ -372,6 +378,49 @@ def _on_github(context, plan, bot: str, needs, values, stops_at) -> OnGithub:
         elif entry.server and entry.name == "github-app":
             servers.append(APP)
     return OnGithub(bot, gh, of_git(settings), tuple(servers))
+
+
+def on_github(context) -> dict[str, tuple[OnGithub, list[str], str | None]]:
+    """What each bot of a team signs in to GitHub with, the App's values that it has none of its own for, and why nobody
+    can tell the login that it has, or None. A running bot is looked at too: it can have a token that no file gives it, and
+    that would count before one that a file gives."""
+    declared = declared_and_resolved(context.fleet, context.paths)
+    plan, stops_at = plan_fleet(context.paths, context.fleet, declared=declared), cache(_stops_at)
+    found = {}
+    for bot, settings in context.fleet.bots.items():
+        at = {name: _source(context, plan, bot, name, declared[bot][1], stops_at) for name in (*GH_VARIABLES, *GITHUB_APP_ENV_VARS)}
+        first = next((number for number, name in enumerate(GH_VARIABLES) if at[name].sure), None)
+        counts = [*GH_VARIABLES[:first], *(GITHUB_APP_ENV_VARS if uses_app(settings) else ())]
+        had = _started_with(context, bot) if first != 0 else {}
+        inherits = [name for name in GH_VARIABLES[:first] if (had or {}).get(name)]
+        untold = next((at[name].unclear or f"a line in {at[name].file} can keep a shell from its {name}"
+                       for name in counts if at[name].unclear or at[name].stops is not None), None) or (
+            f"its running session has a {inherits[0]} that none of its settings give" if inherits else
+            "nobody can tell which tokens its running session has" if had is None else None)
+        found[bot] = (_on_github(context, plan, bot, *declared[bot], stops_at),
+                      [name for name in GITHUB_APP_ENV_VARS if at[name].set is False], untold)
+    return found
+
+
+def _started_with(context, bot: str) -> dict[str, str] | None:
+    """The variables that the Claude in a bot's session was started with: none where no session is, and None where one is and
+    can't be read. ``Look`` finds the sessions by the publication and wants the version that is in place. An update asks from
+    the one that isn't yet, so this asks tmux itself."""
+    from .supervision import _TMUX_TMPDIR
+    from .standalone.supervision_inventory import Adapter, private_socket_path
+    from .standalone.supervision_runtime import assert_private_endpoint_quiet
+
+    try:
+        if not ((folder := context.paths.bot_runtime(bot)) / "bot.conf").exists():
+            return {}  # It was never set up.
+        label = tmux_socket_for_bot(folder)
+        if process := Adapter(context.paths.package).session_process(folder, label, _TMUX_TMPDIR):
+            return session_environment.read(process)
+        # tmux leaves its socket behind, so the bot is stopped when nothing answers there. This raises when something does.
+        assert_private_endpoint_quiet(private_socket_path(_TMUX_TMPDIR, label), target=bot)
+        return {}
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        return None
 
 
 def _refusal(user: User, since: str | None, newest: bool, saved) -> Refusal:

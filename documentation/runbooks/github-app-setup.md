@@ -188,9 +188,11 @@ list, or put it in place of the list's `github` entry. When it has `github_app:`
 go under those bots and neither under `defaults:`, since `github_app:` there also gives the App to a bot that names no login.
 
 The `gh` and `git` of the team's bots then sign in as the App and as nobody else, unless a bot's own line names another
-login: [The GitHub login of a bot](../fleet-yaml-schema.md#the-github-login-of-a-bot). A `gh` that you signed in on this
-computer stays there, and a program that goes around the bots' own `gh` and `git` can use it. Apply it with
-`claudlobby config apply` from an operator shell. A running bot has it from its next restart.
+login or a command brings a token itself: [The GitHub login of a bot](../fleet-yaml-schema.md#the-github-login-of-a-bot).
+[An update writes such a line](../fleet-update-lifecycle.md#the-github-login-of-each-bot) into the bots' own lists. So where a
+bot has one, change that one: `connector link` names each. A `gh` that you signed in on this computer stays there, and a
+program that goes around the bots' own `gh` and `git` can use it. Apply it with `claudlobby config apply` from an operator
+shell. A running bot has it from its next restart.
 
 ### The older settings
 

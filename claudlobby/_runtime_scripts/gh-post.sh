@@ -34,7 +34,7 @@ _tmp="${TMPDIR:-/tmp}"
 
 _report() { # <exit code> <message>: one script_error, in the background, holding none of the command's files
     (
-        unset GH_TOKEN GITHUB_TOKEN
+        unset GH_TOKEN GITHUB_TOKEN CLAUDLOBBY_GH_GIVEN CLAUDLOBBY_GH_USUAL
         # shellcheck source=lib-common.sh
         . "$_lib/lib-common.sh" && emit_script_error "${BOT_DIR:-}" "gh-post.sh" "$1" "$2"
     ) </dev/null >/dev/null 2>&1 &
