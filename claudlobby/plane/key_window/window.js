@@ -562,14 +562,14 @@ function waits(state, notice) {
 }
 
 function waitsForThePc(state, notice) {
-  const {app, account, why} = state, [{suspended, state: stands, projects, all_projects}] = state.accounts;
+  const {app, account, why} = state, [{suspended, projects, all_projects}] = state.accounts;
   const isChosen = projects > 0 || all_projects;  // so what it waits for is the permission that it lacks
   draw(why ? "Waiting for GitHub" : suspended ? `${account} paused this at GitHub` : isChosen ? "One more step at GitHub" : "Choose your projects",
     forWhom(state), notice,
     why ? [p(`GitHub didn’t say how it stands: ${sentence(why)}`), hint(state.hint)]
       : suspended ? p("Lift that in the settings there, under the installed Apps.")
       : isChosen ? p(`It may not change the files of ${account}’s projects yet. `, out(app.page, "Allow that at GitHub"), ", then ", out(app.install_page, `approve it for ${account}`), ".")
-      : [stands === "linked" ? p(`It reaches no project of ${account} yet.`) : "", p(`Now say at GitHub which projects ${PC} may reach.`)],
+      : [p(`It reaches no project of ${account} yet.`), p(`Now say at GitHub which projects ${PC} may reach.`)],
     p({role: "status"}, why ? "This page asks again by itself." : "This page sees by itself when that is done."), itsName(state),
     why || suspended || isChosen ? "" : small("When GitHub says that an owner has to approve it, you can close this window meanwhile, and go on once they have approved it."),
     oneBefore(state),

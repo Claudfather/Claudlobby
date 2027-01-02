@@ -158,7 +158,7 @@ def test_what_github_does_not_give_is_said_with_what_to_do(computer, github, pem
     before = file.read_bytes()
     assert "waits for you to choose" in stands(state="waits", suspended=False, name="acme")
     github.installations, github.repositories = [github.on("acme")], []
-    assert "waits for you to choose projects of acme" in stands(state="linked", projects=0)
+    assert "waits for you to choose projects of acme" in stands(state="waits", suspended=False, projects=0)
     github.installations = [github.on("acme", suspended="2026-01-01T00:00:00Z")]
     assert "suspended for acme. Lift that at GitHub" in stands(state="waits", suspended=True)
     github.repositories, github.installations = repositories, [github.on("acme") | {"repository_selection": "all"}]
