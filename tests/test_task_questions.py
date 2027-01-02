@@ -32,7 +32,7 @@ from tests.test_task_write_cli import _call, active  # noqa: F401
 
 
 class Asked:
-    def __init__(self, ctx, conn, **ask):
+    def __init__(self, ctx, conn, question="Open on Sundays?", **ask):
         self.lead, self.conn = ctx, conn
         self.worker = replace(ctx, caller=ctx.bots["worker"])
         self.human = replace(ctx, caller_fleet_uid=None, caller=tasks.TaskActor(
@@ -40,7 +40,7 @@ class Asked:
         admitted = tasks.admit(ctx, str(uuid4()), title="List the hours")
         self.task = tasks.assign(ctx, str(uuid4()), admitted.task_id, bot_id="worker")
         self.request_id = str(uuid4())
-        tasks.escalate(self.worker, self.request_id, self.task.task_id, question="Open on Sundays?", **ask)
+        tasks.escalate(self.worker, self.request_id, self.task.task_id, question=question, **ask)
         self.id = list_task_escalations(conn, fleet_uid=ctx.fleet_uid).items[-1].event_id
 
     def answer(self, text="Yes, until noon.", request_id=None, keep_words=True, ctx=None):

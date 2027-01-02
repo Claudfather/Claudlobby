@@ -112,7 +112,8 @@ def test_a_team_that_keeps_no_words_keeps_no_choices(estate):  # noqa: F811
 
 @pytest.mark.parametrize("kept", ["not json", "{}", "[]", '[{"name": "Yes"}]', '[{"line": "x"}, {"name": "No"}]',
                                   '[{"name": "Yes"}, {"name": "Yes"}]', '[{"name": 1}, {"name": "No"}]', '["Yes", "No"]',
-                                  '[{"name": "Yes\\nor no"}, {"name": "No"}]', "[" * 2000, None, 7])
+                                  '[{"name": "Yes\\nor no"}, {"name": "No"}]', '[{"name": "\\ud800"}, {"name": "No"}]',
+                                  "[" * 2000, None, 7])
 def test_choices_that_cannot_be_read_are_none_and_the_question_still_reads(asked, kept):
     assert questions.read_choices(kept) == ()
     detail = {**_detail(asked), "choices": kept}

@@ -354,19 +354,55 @@ def _checkin_quiet(a) -> int:
     return _with_plane(a.root, fn)
 
 
+#: The most one Telegram message holds. Telegram says "characters" and not how it counts them, and refuses a longer
+#: one whole. So this counts the way that gives the most: UTF-16 units, where an emoji is two.
+TELEGRAM_MOST = 4096
+#: Stands between the choices of one row, and no choice can hold it (`task_questions.read_choices`).
+CHOICE_SEP = "\x1f"
+_CUT = "… (cut here, the question is longer)"
+
+
+def _units(text: str) -> int:
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def _cut(text: str, most: int) -> str:
+    """`text` as it is when it fits in `most`, else its start and the words that say so."""
+    if _units(text) <= most:
+        return text
+    kept, room = [], most - _units(_CUT)
+    for char in text:
+        room -= _units(char)
+        if room < 0:
+            break
+        kept.append(char)
+    return "".join(kept).rstrip() + _CUT
+
+
 def _escalated(a) -> int:
     """`--escalated --fleet F`: `<event_id> <task_id> <by> <occurred_at>
-    <waits> <question>` per OPEN escalation, oldest first, TAB-separated so a
-    question containing spaces survives the read; newlines are stripped for the
-    same reason. `waits` is 0 once a person answered the question or it was taken
-    back, else 1; it stands before the question, which can be empty. Empty =
-    nothing escalated (rc 0); unreachable = rc 3."""
+    <waits> <choices> <question>` per OPEN escalation, oldest first, TAB-separated
+    so a question containing spaces survives the read; newlines are stripped for
+    the same reason. `waits` is 0 once a person answered the question or it was
+    taken back, else 1. `choices` is `-` for a question that offers none, else one
+    `N. name (recommended): line` each, with CHOICE_SEP between them. The question
+    stands last, because it can be empty. The page made of a row fits in one
+    Telegram message: the choices are kept whole (four of the longest take a third
+    of it) and the question is cut. Empty = nothing escalated (rc 0);
+    unreachable = rc 3."""
     def fn(pr, conn):
         for row in pr.escalated_rows(conn, a.fleet, root=a.root):
             question = " ".join((row["question"] or "").split())
             by = " ".join((row["by"] or "-").split()) or "-"
+            choices = [f"{number}. {one.name}{' (recommended)' if one.recommended else ''}"
+                       f"{f': {one.line}' if one.line else ''}" for number, one in enumerate(row["choices"], 1)]
+            # What else fleet-pulse.sh's `_task_escalations` puts on the page: its first words, and a line for each choice.
+            # A line break counts as two here, in case Telegram counts it so.
+            around = (_units(f"NEEDS YOU ({a.fleet}): task {row['task_id']} escalated by {by}: ")
+                      + sum(2 + _units(one) for one in choices))
             print("\t".join((row["event_id"], row["task_id"], by, row["occurred_at"],
-                             "1" if row["waits"] else "0", question)))
+                             "1" if row["waits"] else "0", CHOICE_SEP.join(choices) or "-",
+                             _cut(question, TELEGRAM_MOST - around))))
         return 0
     return _with_plane(a.root, fn)
 

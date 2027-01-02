@@ -158,6 +158,7 @@ def read_choices(text) -> tuple[Choice, ...]:
         found = json.loads(text) if isinstance(text, str) else None
         if not isinstance(found, list):
             return ()
+        json.dumps(found, ensure_ascii=False).encode("utf-8")  # half a sign (a lone surrogate) can't be shown
         return question_choices([[one["name"], *([one["line"]] if one.get("line") is not None else [])] for one in found],
                                 next((number for number, one in enumerate(found, 1) if one.get("recommended") is True), None))
     except (TaskQueryError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
@@ -196,6 +197,13 @@ def _offered(row) -> tuple[Choice, ...]:
     except (ValueError, RecursionError):  # the second: nested too deep to parse
         return ()
     return read_choices(detail.get("choices")) if isinstance(detail, dict) else ()
+
+
+def offered_choices(conn, question_ids) -> dict:
+    """What each of these questions offers to choose from, by its ID. Proves nothing about who asked."""
+    return {row["event_id"]: _offered(row) for row in _rows(
+        conn, "SELECT event_id, detail FROM events WHERE event_id IN (SELECT value FROM json_each(?))",
+        (json.dumps(list(question_ids)),))}
 
 
 def _end(conn, root, row, question_id) -> QuestionEnd | None:
