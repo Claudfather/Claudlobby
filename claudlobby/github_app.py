@@ -2,7 +2,7 @@
 installed on, and what it may do and reach there. So nobody has to look up more than those two.
 
 And what it takes to have a new one made: whose account it is for (``whose``), the page at GitHub and what stands in its form
-(``to_make``), and the number and the key of the App that a person confirmed there (``take``).
+(``to_make``), and the App that a person confirmed there, with its number and its key (``take``).
 
 Keeps nothing. The requests, their limits and what an answer without success means are those of the key check
 (``key_checks``). What GitHub sends is checked for its form before it is shown or saved.
@@ -11,13 +11,13 @@ Keeps nothing. The requests, their limits and what an answer without success mea
 from __future__ import annotations
 
 import base64
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
 import hashlib
 import re
 from secrets import token_hex
 import time
-from typing import Any, Iterator
+from typing import Any, Callable, Iterable, Iterator
 from urllib.parse import quote
 
 from .config import _GITHUB_APP_SLUG_RE
@@ -40,8 +40,8 @@ _REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}/[A-Za-z0-9._-]{1,100}"
 _BRANCH = re.compile(r"(?!-)[^ ~^:?*\[\\]{1,255}")
 #: What GitHub sends the browser back with, once the person confirmed.
 _CODE = re.compile(r"[A-Za-z0-9_-]{1,200}")
-#: How long an App's name can be there.
-_NAME = 34
+#: How long an App's name can be there, without what ``to_make`` puts at its end.
+MOST_OF_A_NAME = 34 - len("-0000")
 _PAGE = 100
 #: By how many seconds this computer's clock can be behind GitHub's, or ahead of it, before GitHub takes no signature made here
 #: (``app_jwt``).
@@ -54,6 +54,10 @@ class NotTold(Exception):
     def __init__(self, why: str, hint: str | None = None):
         super().__init__(why)
         self.hint = hint
+
+
+class NotKnown(NotTold):
+    """GitHub knows no App with that number and key, as once either was deleted there."""
 
 
 @dataclass(frozen=True)
@@ -102,6 +106,16 @@ class App:
 
 
 @dataclass(frozen=True)
+class New:
+    """An App that a person just confirmed at GitHub. ``app`` is what GitHub said of it, or None where that has an odd form: the
+    key comes only this once, so it isn't refused for that."""
+
+    number: str
+    key: str = field(repr=False)
+    app: App | None = None
+
+
+@dataclass(frozen=True)
 class Reach:
     """What an ``App`` reaches with one ``Installation``."""
 
@@ -128,13 +142,16 @@ def look_up(session, number: str, key: str) -> App:
     reply = session.fetch("GET", f"{session.endpoints.github}/app", _github_headers(jwt))
     if reply.status in (401, 404) and session.incident(session.github_page) is None:
         raise _refused(reply, key)
-    said = _json(session, reply)
+    return _app(number, _json(session, reply), lambda: _pages(session, "/app/installations", jwt))
+
+
+def _app(number: str, said: dict, installations: Callable[[], Iterable[dict]] = tuple) -> App:
     account = _of(said, "owner", dict)
     return App(number, _form(_GITHUB_APP_SLUG_RE, said.get("slug")), _account(account), tuple(
         Installation(str(_of(one, "id", int)), _account(on := _of(one, "account", dict)),
                      _of(one, "permissions", dict, empty=True), one.get("suspended_at") is not None, str(_of(on, "id", int)),
                      one.get("repository_selection") == "all")
-        for one in _pages(session, "/app/installations", jwt)), account.get("type") == "Organization",
+        for one in installations()), account.get("type") == "Organization",
         str(_of(account, "id", int)) if account.get("login") else None)
 
 
@@ -180,20 +197,20 @@ def whose(session, name: str) -> tuple[str, str | None]:
     return _account(said), {"User": "person", "Organization": "organization"}.get(str(said.get("type")))
 
 
-def to_make(team: str, account: str, *, of_an_organization: bool, workflows: bool) -> tuple[str, dict]:
+def to_make(account: str, *, name: str, what_for: str, needs: dict[str, tuple[str, str, str]], of_an_organization: bool,
+            workflows: bool) -> tuple[str, dict]:
     """GitHub's page to make an App of ``account`` on, and what its form is sent: an App for that account alone, which GitHub
-    calls nowhere, with what bots' work needs and nothing else. The person can change the name there. No two at GitHub have
-    the same, so this one has something at its end that hardly any other has."""
-    permissions = {name: least for name, (_title, least, _why) in NEEDS.items()} | {"metadata": "read"}
+    calls nowhere, with these ``needs`` in the form of ``NEEDS`` and nothing else. The person can change the name there. No two
+    at GitHub have the same, so this one has something at its end that hardly any other has."""
+    permissions = {one: least for one, (_title, least, _why) in needs.items()} | {"metadata": "read"}
     return f"https://github.com/{_settings(account, of_an_organization)}/apps/new", {
-        "name": f"{team[:_NAME - len('-bots-0000')]}-bots-{token_hex(2)}", "url": f"https://github.com/{account}",
-        "description": f"What the bots of the team {team} work as.", "public": False,
+        "name": f"{name}-{token_hex(2)}", "url": f"https://github.com/{account}", "description": what_for, "public": False,
         "default_permissions": permissions | ({"workflows": "write"} if workflows else {})}
 
 
-def take(session, code: str) -> tuple[str, str]:
-    """The number and the key of the App that a person just confirmed, for the ``code`` that GitHub sent them back with. It gives
-    both only this once. Two more secrets come along, for what no App here does, and go nowhere."""
+def take(session, code: str) -> New:
+    """The App that a person just confirmed, for the ``code`` that GitHub sent them back with. It gives the key only this once.
+    Two more secrets come along, for what no App here does, and go nowhere."""
     session.hold(_form(_CODE, code))
     said = _json(session, session.fetch("POST", f"{session.endpoints.github}/app-manifests/{code}/conversions",
                                         _github_headers()))
@@ -202,7 +219,10 @@ def take(session, code: str) -> tuple[str, str]:
     _public, failed = _openssl(["pkey", "-pubout"], key.encode(), "that key")
     if failed is not None and failed.result == "rejected":  # one that can't be tried just now is kept: there is no second
         raise _odd()
-    return number, key
+    try:
+        return New(number, key, _app(number, said))
+    except NotTold:
+        return New(number, key)
 
 
 def _settings(account: str, of_an_organization: bool) -> str:
@@ -225,7 +245,7 @@ def _refused(reply, key: str) -> NotTold:
                        "and GitHub takes no signature with such a time", "Set the clock, then try again")
     public, _failed = _openssl(["pkey", "-pubout", "-outform", "DER"], key.encode(), "that file")
     print_ = base64.b64encode(hashlib.sha256(public).digest()).decode()
-    return NotTold(
+    return NotKnown(
         "GitHub knows no App with that number and this key",
         "Open the App's page at GitHub. Its App ID is the number at the top, not the Client ID below it. Under \"Private keys\" "
         f"it shows each key that it takes, and the one in your file is SHA256:{print_}. When that isn't there, the file is "

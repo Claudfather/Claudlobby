@@ -197,7 +197,7 @@ def window(crew, fake, monkeypatch, capsys, tmp_path):  # noqa: F811
     monkeypatch.setenv("DISPLAY", ":0")  # which Linux asks for
     monkeypatch.setattr(connector_keys_window, "_LAST_LOOK_S", 0.2)
 
-    def run(does=lambda _page: None, *words, as_json: bool = False, link: bool = False, **given):
+    def run(does=lambda _page: None, *words, as_json: bool = False, link: bool = False, computer: Path | None = None, **given):
         monkeypatch.setattr(key_process, "_ENTRY", ENTRY.replace("{given!r}", repr(
             {"folder": str(tmp_path), "base": fake.base, **given})))
         shown, over, went_wrong = [], threading.Event(), []
@@ -217,8 +217,11 @@ def window(crew, fake, monkeypatch, capsys, tmp_path):  # noqa: F811
         thread = threading.Thread(target=person)
         thread.start()
         command = ["link", "github", *words] if link else ["keys", "set", *(words or [KEY]), "--window"]
+        command = ["--root", str(crew.root), "--fleet", FLEET, "connector", *command]
+        if computer:  # its own link to GitHub, for no team
+            command = ["--root", str(computer), "host", "github", "link"]
         try:
-            status = main(["--root", str(crew.root), "--fleet", FLEET, "connector", *command, *(["--json"] if as_json else [])])
+            status = main([*command, *(["--json"] if as_json else [])])
         finally:
             over.set()
             thread.join()

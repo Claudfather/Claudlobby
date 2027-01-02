@@ -63,7 +63,7 @@ class Window:
     #: The command that says more, once a step went wrong in a way that has no words here.
     says_more = "connector keys list"
 
-    def __init__(self, root: Path, fleet: str, say: Callable[[dict], None], leave: Callable[[], bool]):
+    def __init__(self, root: Path, fleet: str | None, say: Callable[[dict], None], leave: Callable[[], bool]):
         self.root, self.fleet = root, fleet
         self._say, self._is_leaving = say, leave
         #: The step that the page is at.
@@ -99,7 +99,10 @@ class Window:
         if isinstance(exc, CommandFailure):
             return {"why": str(exc), "hint": exc.error.hint if isinstance(exc.error.hint, str) else None}
         why = os.strerror(exc.errno) if isinstance(exc, OSError) and exc.errno else type(exc).__name__
-        return {"why": why, "hint": f"claudlobby --fleet {self.fleet} {self.says_more}"}
+        return {"why": why, "hint": self._claudlobby(self.says_more)}
+
+    def _claudlobby(self, words: str) -> str:
+        return f"claudlobby{f' --fleet {self.fleet}' if self.fleet else ''} {words}"
 
     def _tell(self, state: str, **more: str) -> None:
         """How far a step is that is still under way."""

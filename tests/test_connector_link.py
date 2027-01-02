@@ -184,7 +184,8 @@ def test_an_app_is_linked_with_two_answers_and_one_yes(crew, github, link, keys)
 
 """) and f"{NUMBER}:" not in out  # a heading with nothing below it
     assert crew.restarts == [] and [data["key"] for _event, data in _events(crew, "key_changed")] == [NUMBER, INSTALLATION, KEY]
-    assert "The file that you gave still has the key in it.\n\ncrew-bots is linked. No bot uses it yet." in out
+    assert ("The file that you gave still has the key in it.\n\n"
+            f"crew-bots is the name of {FLEET} on GitHub now. No bot uses it yet.") in out
     # What it says to change in the settings file gives each bot the App and takes nothing away.
     file = crew.paths.fleet_yaml
     file.write_text(_followed(file.read_text(), out[out.index("\n\nAdd this"):out.index("\n\nThe bots of crew then")].splitlines()))
@@ -263,7 +264,7 @@ def test_enter_keeps_what_is_saved_and_says_how_the_app_stands(crew, github, lin
     status, out, shown = link("", "")
     assert status == 0 and crew.level.read_text() == before and "Enter for 42" in shown
     assert "nothing to save" in shown and "2 repositories of acme" in shown
-    assert "crew-bots is linked" in out and "still has the key" not in out
+    assert "crew-bots is the name of" in out and "still has the key" not in out
     crew.paths.fleet_yaml.write_text("fleet: [")  # what was saved stays saved
     status, out, _shown = link("", "")
     assert status == 0 and f"{crew.paths.fleet_yaml} can't be read as it is now." in out

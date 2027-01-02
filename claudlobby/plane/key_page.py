@@ -4,9 +4,9 @@ person's own Tailscale (``owner_key_window``), and the key command's, on the com
 A door settles who may. Then ``answer`` takes one request of the page: a step for the ``KeyProcess`` that has the typed keys,
 or a look at how far that is.
 
-A window that gives a team its GitHub App (#3403) has a page and steps of its own here. Its page goes to GitHub in between. It
-asks its door for something to take along (``away``), and GitHub sends the browser back to ``RETURN_PATH`` with that and a code.
-There the page begins anew, with the code. That is an address that asks for something, the only one here.
+A window for GitHub (#3403), for a team or for this computer, has views and steps of its own here. Its page goes to GitHub in
+between. It asks its door for something to take along (``away``), and GitHub sends the browser back to ``RETURN_PATH`` with
+that and a code. There the page begins anew, with the code. That is an address that asks for something, the only one here.
 """
 
 from __future__ import annotations
@@ -40,14 +40,16 @@ HEADERS = {
 #: without it a browser calls the sender "null", which a website can refuse.
 LINK_HEADERS = HEADERS | {"Referrer-Policy": "strict-origin", "Content-Security-Policy": HEADERS[
     "Content-Security-Policy"].replace("form-action 'none'", "form-action https://github.com")}
-#: The steps of ``KeyWindow`` and, by what it links, those of ``GithubWindow``, with what each is given.
+#: The steps of ``KeyWindow`` and, by what they link, those of ``GithubWindow`` and ``ComputerWindow``, with what each is given.
 STEPS: dict[str | None, dict[str, dict[str, tuple[type, ...]]]] = {
     None: {"open": {}, "enter": {"values": (dict,), "shown": (list,)}, "paste": {"text": (str,)}, "check": {"number": (int,)},
            "choose": {"number": (int,), "option": (int, type(None))}, "save": {"number": (int,)}},
     "github": {"open": {"again": (bool,)}, "go": {"account": (str,), "workflows": (bool,), "kind": (str, type(None))},
                "made": {"code": (str,), "account": (str,)}, "keep": {}, "look": {}}}
+STEPS["computer"] = STEPS["github"]
 #: Which of them can begin with nothing before them.
 BEGIN = {None: frozenset({"open", "enter", "paste"}), "github": frozenset({"open", "go", "made"})}
+BEGIN["computer"] = BEGIN["github"]
 #: How long a page can be at GitHub, whose code is good for no longer.
 AWAY_SECONDS = 3600
 #: What stands in the page that comes back, so nothing that means something in HTML. ``github_app.whose`` has the exact form.
@@ -108,6 +110,8 @@ async def answer(receive, *, link: str | None, process: Callable[[], KeyProcess 
     if link and step == "away" and _fits(asked, {"account": (str,)}) and _AN_ACCOUNT.fullmatch(asked["account"]):
         return {"state": "away", "back": await away(asked["account"])}
     if type(step) is not str or step not in STEPS[link] or not _fits(asked, STEPS[link][step]):
+        raise InvalidRequest
+    if link and step == "made" and not _AN_ACCOUNT.fullmatch(asked["account"]):  # the page's own word, as with "away"
         raise InvalidRequest
     if not await ask(step, asked):
         return {"state": "busy"}

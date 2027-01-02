@@ -408,7 +408,7 @@ person says yes once for each save, in the window, which also names the bots tha
 | Answer | Means |
 | --- | --- |
 | 200 | `pass`, for `/workspace` alone. Keep it nowhere. |
-| 400 `invalid_request` | The row is not one of the three fields in their form. |
+| 400 `invalid_request` | The row has other fields than one of those here, or one of them isn't in its form. |
 | 403 `denied` | The session has ended, or the device isn't on Tailscale. An older computer answers this too, so go by `help.window`. |
 | 503 `unavailable` | The computer can't say right now. Press again. |
 
@@ -434,6 +434,19 @@ For a team that has an App the window shows how that one stands, so a person can
 unless the first is on no account yet. The website learns nothing from it here either: read `keys` again.
 
 At the computer's own screen `claudlobby --fleet TEAM connector link github` opens the same window.
+
+### The same window for the computer's own link to GitHub
+
+`{"link": "github"}`, with no `fleet`, is the pass for the window that
+[links GitHub to the computer itself](../key-commands.md#github-for-this-computer), so that it reaches the person's projects
+there. No team is needed for that, and none gets the link. It goes the same way: whose projects, GitHub's form, back within an
+hour, and the projects chosen at GitHub. It ends once the link reaches a project and may change its files.
+
+When a link waits for the person, or GitHub doesn't know it any more, the window shows that one first. From there, or when all
+links are fine, the person can link another account, or the same one anew. The website learns nothing from the window here
+either. How each link stands is what `claudlobby host github list --json` says on the computer.
+
+At the computer's own screen `claudlobby host github link` opens the same window.
 
 ## Setup operations
 

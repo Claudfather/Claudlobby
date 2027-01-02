@@ -11,8 +11,8 @@ request has to name exactly this address as its host, and all but the page itsel
 for another website only after a question that nothing here answers. There is no limit on tries, which would be a way to lock
 the person out: a thousand of them a second for an hour find the code once in eleven million times.
 
-A window that gives a team its GitHub App (``link``, #3403) lets its page go to GitHub and come back once, within
-``AWAY_SECONDS``, with what it took along in place of the code. ``begin`` starts the process that goes on from there.
+A window for GitHub (``link``, #3403) lets its page go there and come back once, within ``AWAY_SECONDS``, with what it took
+along in place of the code. ``begin`` starts the process that goes on from there.
 """
 
 from __future__ import annotations

@@ -110,6 +110,7 @@ class Crew:
         stand_in("claudlobby.key_problems._deliver", lambda _c, name, text: self.told.append((name, text)) or name)
         stand_in("claudlobby.key_problems._notify", lambda _c, _f, event, text: self.told.append((event, text)) or event)
         stand_in("claudlobby.commands.operator_context.require_operator_context", lambda *_a, **_k: None)
+        stand_in("claudlobby.github_computer.session", lambda: key_checks._Session(endpoints(provider), None))
         stand_in("claudlobby.context.get_resources", lambda: self.paths.package)
         for one in ("MAC_OPENS", "LINUX_OPENS"):  # no browser opens on the screen of whoever runs the tests
             patch(f"claudlobby.commands.connector_keys_window.{one}", "/nowhere/open")

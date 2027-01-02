@@ -705,8 +705,8 @@ def key_window(connected_actions, monkeypatch):  # noqa: F811
     samples, door = Samples(), connected_actions
     samples.name("example", FLEET)
 
-    def ask(case, token=door[8], **row):
-        body = {"fleet": "example", **({} if "link" in row else {"bot": None, "key": "LINEAR_API_KEY"}), **row}
+    def ask(case, token=door[8], team=True, **row):
+        body = {**({"fleet": "example"} if team else {}), **({} if "link" in row else {"bot": None, "key": "LINEAR_API_KEY"}), **row}
         answer = door.client.post(owner_key_window.PASS_PATH, json=body, headers=session_headers(token))
         if answer.status_code == 200:
             samples.say(answer.json()["pass"], "p" * 43)
@@ -716,6 +716,7 @@ def key_window(connected_actions, monkeypatch):  # noqa: F811
     ask("for-one-bot-alone", bot="lead")
     ask("for-several-keys", key=None)
     ask("for-a-github-app", link="github")
+    ask("for-the-computers-own-link", team=False, link="github")
     ask("a-field-too-many", computer="https://studio.example.ts.net")
     ask("over-the-websites-page", token=issue(door.access, door.owner.principal, lent=True).token)
     ask("no-session", token="none")

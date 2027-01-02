@@ -13,11 +13,12 @@ from contextlib import contextmanager, suppress
 from dataclasses import asdict
 import io
 import os
+from pathlib import Path
 import select
 import signal
 import sys
 import termios
-from typing import Callable
+from typing import Any, Callable
 
 from ..command_result import CommandFailure, CommandOutput
 from ..reference_hints import APPLY_SETTINGS
@@ -436,28 +437,34 @@ def refuse_words(args, words, takes: str, why: str) -> None:
         hint=option + why[:1].upper() * bool(option) + why[bool(option):])
 
 
-def at_a_terminal(args, begin, go, *, again: str, piped: bool = False) -> CommandOutput:
-    """``begin`` the changes that ``args`` asks for, with the person who runs this, and ``go`` on with them at their terminal.
-    ``again`` is said to who stops it halfway."""
-    if args.seed:
-        raise CommandFailure("invalid_argument", "the seed fleet keeps no keys")
+def _for_the_operator(args) -> Path:
     from ..context import resolve_paths
     from .operator_context import require_operator_context
 
+    require_operator_context(args.root)
+    return resolve_paths(root=args.root).root
+
+
+def at_a_terminal(args, begin, go, *, again: str, piped: bool = False,
+                  admit: Callable[[Any], Path] = _for_the_operator) -> CommandOutput:
+    """``begin`` the changes that ``args`` asks for, with the person who runs this, and ``go`` on with them at their terminal.
+    ``again`` is said to who stops it halfway. ``admit`` refuses everybody but the operator and gives the installation's root."""
+    if args.seed:
+        raise CommandFailure("invalid_argument", "the seed fleet keeps no keys")
     try:
         with open_terminal(piped) as terminal:
             changes = None
             try:
                 terminal.say("Checking this computer's services first. This can take some seconds.")
-                require_operator_context(args.root)
+                root = admit(args)
                 with reading("which bots read this key cannot be told"):
-                    changes = begin(root=resolve_paths(root=args.root).root, fleet=args.fleet, bot=args.bot)
+                    changes = begin(root=root, fleet=args.fleet, bot=getattr(args, "bot", None))
                 return go(terminal, changes)
             except KeyboardInterrupt:
                 raise CommandFailure("conflict", "interrupted; " + (
                     f"what was done until then stands: {again}" if changes and changes.is_done else "nothing was changed")) from None
     except NoTerminal:
-        require_operator_context(args.root)  # a bot is refused for what it is, with or without a terminal
+        admit(args)  # a bot is refused for what it is, with or without a terminal
         raise
 
 

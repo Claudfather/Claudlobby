@@ -128,7 +128,8 @@ claudlobby workstream open --plan DIR  # a plan's folder, as /claudna:forge writ
 claudlobby --json workstream open --plan DIR --as-shown CODE --request-id UUID  # without a terminal: records what the call without --as-shown and --request-id showed
 claudlobby workstream <open|progress|renew|block|unblock|close|prune> ...  # change it; each takes --request-id
 claudlobby brief --bot <name> [--json] # one read door over fleet state for a bot; a manager's also says how each bot of the team stands
-claudlobby host github link --existing  # link GitHub to this computer itself, for no team: asks for the ID and the key file of a GitHub App that you made, shows what it reaches and saves on your yes
+claudlobby host github link  # link GitHub to this computer itself, for no team, in a browser window on its own screen: you confirm at GitHub and choose your projects there
+claudlobby host github link --existing  # the same at a terminal, also over SSH: asks for the ID and the key file of a GitHub App that you made, shows what it reaches and saves on your yes
 claudlobby host github list [WORD]  # which of your projects at GitHub this computer reaches now, or only those with WORD in their name
 claudlobby host cache warm  # download what the MCP servers start from now; an update and a daily job also do
 claudlobby bot move <bot> --to <fleet> # refuses today: Git roster changes are not yet supported
@@ -445,20 +446,30 @@ With `--json`, `connector keys list` puts these in `data`. No field has a value,
 given it. It needs no team, so you can link GitHub first and see your projects before you start one. For now it only lists them:
 no project is copied to this computer, and nothing is sent to one.
 
-It takes a GitHub App of its own, not the one of a team. At GitHub, under the settings of the account that has your projects,
-make a new App: no webhook, only for that account, and one permission, "Contents: Read and write". GitHub adds "Metadata:
-Read-only" itself. Generate a private key there, install the App and choose its projects. Then run
+At the computer's own screen, run `claudlobby host github link`. A window opens in the browser and asks for the code that the
+terminal shows, and for the name of the account that has your projects. It goes to GitHub with everything filled in. You confirm
+there, come back, and choose your projects at GitHub. GitHub calls this link an App. Its key goes from GitHub to this computer
+by itself, so there is none to copy. You need to be the owner of that account, or one of the organization's owners.
+
+Over SSH, or with no browser, make the App by hand. At GitHub, under the settings of the account that has your projects, make a
+new App: no webhook, only for that account, and one permission, "Contents: Read and write". GitHub adds "Metadata: Read-only"
+itself. Generate a private key there, install the App and choose its projects. Then run
 `claudlobby host github link --existing` in your own terminal. It asks for the App ID and the path of the key file, and shows the
 App and its projects before it asks for your yes.
 
 - **What it may do** is what you gave it at GitHub: read and write the content of the projects you chose, their main branch too
-  unless GitHub protects it. It can't open pull requests or issues, or change a project's settings.
-- **Where the key is:** in a file under the installation's `state/keys/.github/`, one for each account at GitHub. Delete the file
-  that you downloaded when you don't need it any more.
+  unless GitHub protects it. It can't open pull requests or issues, or change a project's settings. The window asks for nothing
+  else, but for the files of GitHub Actions if you tick that under "More".
+- **Where the key is:** in a file under the installation's `state/keys/.github/`, one for each account at GitHub. If you
+  downloaded the key yourself, delete that file when you don't need it any more.
 - **Other projects, or none:** choose them on the App's page at GitHub. `list` asks GitHub each time, so it always has your last
   choice.
 - **Projects in two accounts,** such as your own and an organization's: link one App for each.
-- **Another App, or a new key for the same one:** run `link` again. What was saved for that account is replaced.
+- **Another App for the same account:** run `link` again. The new one takes the place of what was saved for that account. The
+  App from before stays at GitHub until you delete it there.
+- **A new key for the same App:** generate it on the App's page at GitHub and give it to `link --existing`.
+- **A link that GitHub doesn't know any more,** as when its App was deleted there: run `link` again. The window shows such a
+  link first, and one that still needs something from you at GitHub, such as the choice of projects.
 - **To end it,** delete the App at GitHub, then the account's file in that folder. Its name is the account's number at GitHub,
   `id` in `list --json`.
 

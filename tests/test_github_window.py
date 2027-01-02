@@ -9,15 +9,16 @@ was told is looked through at the end. Everything is made up.
 from __future__ import annotations
 
 import errno
+from functools import partial
 import json
 from pathlib import Path
 import re
 
 import pytest
 
-from claudlobby import dotenv, github_login, github_window
+from claudlobby import dotenv, github_computer, github_login, github_window
 from claudlobby.config import ConnectorEntry, ProjectConfig
-from claudlobby.connector_changes import read_for
+from claudlobby.connector_changes import KeyChanges, read_for
 from claudlobby.credentials import needed_by_the_app
 from claudlobby.dotenv import read
 from claudlobby.github_app import NEEDS, Installation, to_make
@@ -52,9 +53,9 @@ class Maker(GitHub):
 
 
 class Page:
-    def __init__(self, crew):  # noqa: F811
+    def __init__(self, window):
         self.told: list[dict] = []
-        self.window = GithubWindow(crew.root, FLEET, say=self.told.append)
+        self.window = window(say=self.told.append)
 
     def __getattr__(self, step: str):
         def take(*given, **more):
@@ -72,10 +73,15 @@ def github(crew, fake, keys, tmp_path):  # noqa: F811
 
 @pytest.fixture
 def page(crew, github):  # noqa: F811
+    yield from pages(github, partial(GithubWindow, crew.root, FLEET))
+
+
+def pages(github: Maker, window):
+    """Makes a page of such a window, as often as a test asks for one, and looks through what they were told at the end."""
     made: list[Page] = []
 
     def make() -> Page:
-        made.append(Page(crew))
+        made.append(Page(window))
         return made[-1]
 
     yield make
@@ -170,9 +176,10 @@ def test_the_account_decides_the_page_at_github(fake, page, account, answer, kin
 
 
 @pytest.mark.parametrize("team, workflows", [(FLEET, False), ("a-team-with-a-name-that-is-much-too-long", True)])
-def test_what_github_is_asked_for(team, workflows):
-    _address, form = to_make(team, "acme", of_an_organization=True, workflows=workflows)
+def test_what_github_is_asked_for(crew, team, workflows):  # noqa: F811
+    _address, form = to_make("acme", of_an_organization=True, workflows=workflows, **GithubWindow(crew.root, team)._what_for())
     assert re.fullmatch(rf"{team[:24]}-bots-[0-9a-f]{{4}}", form["name"]) and len(form["name"]) <= 34
+    assert form["description"] == f"What the bots of the team {team} work as."
     needs = {"contents": "write", "issues": "write", "pull_requests": "write", "statuses": "write", "checks": "read",
              "actions": "read", "metadata": "read"}
     assert form["default_permissions"] == needs | ({"workflows": "write"} if workflows else {})
@@ -263,11 +270,34 @@ def test_a_key_that_the_disk_refuses_is_kept_until_it_is_saved(crew, fake, githu
     assert one.keep()["state"] == "waits" and len(_copies(crew)) == len(copies) + 1 and fake.count(ASKED) == asked
 
 
-def test_openssl_that_cannot_run_costs_no_key(crew, github, page, monkeypatch):  # noqa: F811
-    monkeypatch.setattr("claudlobby.key_checks._SEARCH_PATH", "/nowhere")
+def test_what_goes_wrong_after_the_save_does_not_undo_it(crew, page, monkeypatch):  # noqa: F811
+    def fails(*_given, **_more):
+        raise OSError(errno.EIO, "x")
+
+    monkeypatch.setattr(KeyChanges, "record", fails)
     state = page().made(CODE, "acme")
-    assert (state["state"], state["is_saved"], state["app"]) == ("waits", True, None) and "openssl is not" in state["why"]
+    assert (state["state"], state["is_saved"]) == ("failed", True) and len(_copies(crew)) == 1
+
+
+@pytest.mark.parametrize("case, says", [("no openssl", "openssl is not"), ("an odd answer", "a form that it doesn't use")])
+def test_what_keeps_an_app_from_being_looked_at_costs_no_key(crew, github, page, monkeypatch, case, says):  # noqa: F811
+    if case == "no openssl":
+        monkeypatch.setattr("claudlobby.key_checks._SEARCH_PATH", "/nowhere")
+    else:
+        github.app["slug"] = "two words"
+    state = page().made(CODE, "acme")
+    assert (state["state"], state["is_saved"], state["app"]) == ("waits", True, None) and says in state["why"]
     assert len(_copies(crew)) == 1
+
+
+def test_the_computers_own_link_is_one_more_sentence_and_never_in_the_way(crew, page, keys):  # noqa: F811
+    assert page().open()["has_the_computer_a_link"] is False
+    github_computer.save(crew.root, github_computer.Link("777", "acme", "42", (keys / "app.pem").read_text()))
+    assert page().open()["has_the_computer_a_link"] is True
+    (folder := crew.root / github_computer.FOLDER).rename(folder.with_name("aside"))
+    folder.write_text("in the way")
+    state = page().open()
+    assert (state["state"], state["has_the_computer_a_link"]) == ("ready", False)
 
 
 # --- a link that goes on --------------------------------------------------------

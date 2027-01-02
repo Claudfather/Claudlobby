@@ -289,9 +289,9 @@ def register_release_subparsers(sub, *, stdio_only=False):
     token.set_defaults(func=_dispatch_host_github_app, public_command="host.github-app.token")
     github = hosts.add_parser("github", help="Link GitHub to this computer itself, for no team, and see what it reaches")
     links = github.add_subparsers(dest="github_command", required=True)
-    link = _route(links, "link", "host.github.link", "Link one of your accounts at GitHub, at your terminal, by a GitHub App")
-    link.add_argument("--existing", action="store_true", required=True,
-                      help="With an App that you made: asks for its ID and its key file, and saves on your yes")
+    link = _route(links, "link", "host.github.link", "Link one of your accounts at GitHub, in a window on this computer's screen")
+    link.add_argument("--existing", action="store_true",
+                      help="With no window, by a GitHub App that you made: asks for its ID and its key file, and saves on your yes")
     link.set_defaults(func=lazy(".host_github"))
     projects = _route(links, "list", "host.github.list", "Ask GitHub now which of your projects this computer reaches")
     projects.add_argument("word", nargs="?", default="", metavar="WORD", help="Only those that have WORD in their name")

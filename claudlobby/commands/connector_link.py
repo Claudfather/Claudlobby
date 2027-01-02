@@ -205,7 +205,8 @@ def next_steps(changes, app, reached, used: dict) -> list[str]:
     if used and not lack:
         return [f"{_names(used)} {_s(used, 'uses', 'use')} {app.name}."]
     what = (f"{_names(lack)} {_s(lack, 'signs', 'sign')} in as {app.name}. For {_s(lack, 'its', 'their')} commits the settings "
-            "don't have the name and the number that GitHub has." if used else f"{app.name} is linked. No bot uses it yet.")
+            "don't have the name and the number that GitHub has." if used else
+            f"{app.name} is the name of {fleet.name} on GitHub now. No bot uses it yet.")
     facts = {"slug": app.name, "bot_user_id": str(reached.user)}
     try:
         by_hand = _by_hand(path, facts, lack, all_use_it=len(used) == len(fleet.bots))

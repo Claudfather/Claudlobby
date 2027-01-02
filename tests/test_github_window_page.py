@@ -41,12 +41,12 @@ UNSAVED = {"state": "unsaved", "team": FLEET, "command": COMMAND, "why": "No spa
            "is_saved": False}
 NOT_MADE = {"state": "not_made", "team": FLEET, "account": "acme", "command": COMMAND, "why": "GitHub: HTTP 404", "hint": None,
             "number": 0, "is_saved": False}
-GO_ON = {"press": "Go on at GitHub"}
+GO_ON, HAS_ITS_NAME = {"press": "Go on at GitHub"}, f"{FLEET} has its own name on GitHub"
 
 
 def there(answers: list, *does: dict, **more) -> dict:
     """The page before GitHub, or for a team that has an App."""
-    return run(answers, *does, link="github", **more)
+    return run(answers, *does, **{"link": "github", **more})
 
 
 def back(answers: list, *does: dict, **more) -> dict:
@@ -93,8 +93,8 @@ def test_from_the_first_page_to_github_and_back_to_the_last(crew, github, page):
           "It can’t reach else/tool, which doesn’t belong to acme.", "This page sees by itself when that is done.")
     assert choose["links"] == [{"words": "Choose at GitHub", "href": waits["app"]["install_page"], "target": "_blank",
                                 "rel": "noopener noreferrer", "class": "primary"}]
-    assert done["title"] == "crew-bots is linked"
-    _says(done, "It reaches 2 repositories of acme: acme/site and acme/api.",
+    assert done["title"] == HAS_ITS_NAME
+    _says(done, "crew-bots reaches 2 repositories of acme: acme/site and acme/api.",
           f"acme/docs and else/tool are not among them, and {FLEET} works there.", "It lacks Commit statuses: Read and write",
           "writer was restarted with it.")
     assert [link["href"] for link in done["links"]] == [waits["app"]["install_page"], waits["app"]["page"]]
@@ -138,6 +138,13 @@ def test_without_what_brings_it_back_nobody_is_sent_to_github():
         _says(told["views"][1], "is busy just now", "Nothing was changed.")
     told = there([READY, GO, {"status": 403}], GO_ON)
     assert told["sent"] == [] and told["views"][1]["title"] == "This window has ended"
+
+
+def test_a_team_on_a_computer_with_a_link_hears_what_its_own_name_adds():
+    says = f"{PC} has a link to GitHub already, for your projects. With a name of its own, {FLEET} can open pull requests"
+    for has in (True, False):
+        view = there([{**READY, "has_the_computer_a_link": has}])["views"][0]
+        assert (says in " ".join(view["text"])) is has
 
 
 def test_who_owns_an_account_is_asked_when_github_does_not_say():
@@ -228,7 +235,7 @@ def test_a_key_that_is_not_saved_can_be_saved_again():
 def test_it_looks_every_few_seconds_and_changes_nothing_on_the_page_for_that():
     told = there([HAS_ONE, WAITS, {**WAITS}, {**WAITS}, LINKED, "never"], {}, {}, {}, {}, {})
     titles = [view["title"] for view in told["views"]]
-    assert titles == ["One moment…", *["Choose its repositories"] * 3, *["crew-bots is linked"] * 2]
+    assert titles == ["One moment…", *["Choose its repositories"] * 3, *[HAS_ITS_NAME] * 2]
     assert [view["waits"] for view in told["views"]] == [[0], [5000], [5000], [5000], [], []]
     assert [one["step"] for one in _steps(told)] == ["open", "look", "look", "look", "look"]
 
@@ -236,7 +243,7 @@ def test_it_looks_every_few_seconds_and_changes_nothing_on_the_page_for_that():
 def test_nobody_is_asked_while_the_page_is_not_seen():
     told = there([HAS_ONE, WAITS, LINKED], {}, {"is_seen": False, "at_once": True}, {}, {}, {"is_seen": True})
     assert [one["step"] for one in _steps(told)] == ["open", "look", "look"]
-    assert [view["title"] for view in told["views"]][-2:] == ["Choose its repositories", "crew-bots is linked"]
+    assert [view["title"] for view in told["views"]][-2:] == ["Choose its repositories", HAS_ITS_NAME]
 
 
 def test_an_update_during_a_look_is_said_and_it_looks_on():
@@ -322,7 +329,7 @@ def test_a_process_that_was_killed_is_told_and_a_press_begins_another_one():
 
 
 NOTHING, SAVED = "Nothing was changed.", "The App is saved."
-MAY_BE = "Once the window has shown whether one is saved, you can delete any other new one for this team at GitHub"
+MAY_BE = "Once the window has shown whether one is saved, you can delete any other one that was made at GitHub just now"
 GONE = "GitHub gives it to nobody again."
 
 
@@ -368,7 +375,7 @@ def test_every_restart_is_told_as_it_went():
              "repositories": [f"acme/r{at}" for at in range(12)],
              "restarts": {"now": ["a"], "left_alone": ["b"], "stopping": ["c"], "not_running": []}}
     view = there([state])["views"][0]
-    _says(view, "It reaches 12 repositories of acme: acme/r0", "acme/r9 and 2 more.", "writer was restarted with it.",
+    _says(view, "crew-bots reaches 12 repositories of acme: acme/r0", "acme/r9 and 2 more.", "writer was restarted with it.",
           "tester was not restarted: It did not come back.", "a and b get it at the next restart.",
           "c gets it at the next start.", "One gap.", "writer uses crew-bots.")
 
