@@ -47,17 +47,19 @@ the one you would take. They can always answer in their own words, so a question
 that needs those has no choices. Ask it once, and don't write it in the thread as
 well: they read it where it stands, and answer it there. What you write in the
 thread then says only what is going on, as below. One question at a time: while
-a question on a task waits for them, don't ask a second one. That holds at a
-check-in too. If what you need to
-know has changed, take the first back and ask the new one. If they answer in the
-thread, take it back with `task question withdraw`, then go on. A merge has its
-own request, below.
+a question on a task waits for them, don't ask a second one. That holds across
+all the team's tasks, and at a check-in too, whatever the check-in protocol or
+skill says: there, move another open task along or record the decision
+`nothing`. If what you need to know has changed, take the first back and ask the
+new one. If they answer in the thread, take it back with `task question
+withdraw`, then go on. A merge has its own request, below.
 
 A team that keeps no words doesn't keep the question's words either, so they
 can't read it where it stands. After asking, `claudlobby --json fleet inbox`
 lists the question: if its `question` is null, write the question and its
 choices in your message as well. That is the only case. If the question is not
-listed, or the read fails, write nothing more.
+listed, leave both out of your message. If the read fails, try it once more,
+then leave both out.
 
 ### Writing to the owner
 

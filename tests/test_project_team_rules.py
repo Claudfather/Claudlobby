@@ -54,6 +54,7 @@ RULES = [
     (("lead",), "put the question on that task, and only there"),
     (("lead",), "Ask it once, and don't write it in the thread as well"),
     (("lead",), "One question at a time: while a question on a task waits for them, don't ask a second one."),
+    (("lead",), "That holds across all the team's tasks, and at a check-in too, whatever the check-in protocol or skill says"),
     (("lead",), "if its `question` is null, write the question and its choices in your message as well. That is the only case."),
     (("lead",), "Your message says only what is going on: what you understood, what waits for their answer, and who goes on"),
     (("lead",), "Don't repeat the question or its choices in it."),
