@@ -121,7 +121,7 @@ def test_never_consults_the_process_table():
     """Source-level: the door must contain no namespace scan.
 
     A fallback scan would be a second copy of the predicate, consulted exactly
-    when the two have diverged (the env-tiers.sh refusal, same reasoning).
+    when the two have diverged.
     """
     body = DOOR.read_text()
     code = "\n".join(

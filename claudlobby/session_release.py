@@ -70,7 +70,7 @@ def _next_start(doctor, name, bot, paths, looked_up: dict, until: float) -> tupl
     if left <= 0:
         return None, NOT_LOOKED_UP
     try:
-        program, known = doctor.program_of(name, bot, paths, timeout=left)
+        program, known = doctor.program_of(name, bot, paths)
     except Exception:
         return None, NOT_LOOKED_UP
     if not known:

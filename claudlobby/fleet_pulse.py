@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+from uuid import UUID
 
 from .config import FLEET_PULSE_TIMEOUT_RANGE
 from .context import native_environment
@@ -217,6 +219,34 @@ def _remind(installation, roster) -> None:
         print(f"fleet-pulse: the daily reminder of an unfinished update failed: {type(exc).__name__}", file=sys.stderr)
 
 
+def _start_alerts(context, bots, deadline: float) -> None:
+    """Consume only admitted bots' redacted observations, never text supplied by a bot."""
+    from .recording_alerts import page_start_failures
+    from .standalone.start_env import SKIPPED
+
+    pending = []
+    for bot in bots:
+        try:
+            marker = context.paths.bot_runtime(bot) / "data" / SKIPPED
+            if not marker.is_file() or marker.is_symlink():
+                continue
+            incident, source, count = marker.read_text().split()
+            if (str(UUID(incident)) != incident or not re.fullmatch(r"(host|root|fleet|bot):[1-9][0-9]*", source)
+                    or not re.fullmatch(r"[1-9][0-9]*", count)):
+                raise ValueError("invalid start observation")
+            tier, line = source.split(":")
+            pending.append((bot, incident, f"FLEET ALERT [{context.fleet.name}] {bot} skipped {count} unsupported "
+                            f".env line(s) at startup, first at {tier} line {line}. Run config validate."))
+        except (OSError, ValueError) as exc:
+            print(f"fleet-pulse: {bot} startup alert unreadable ({type(exc).__name__})", file=sys.stderr)
+
+    if pending:
+        try:
+            page_start_failures(context, pending, until=deadline)
+        except Exception as exc:
+            print(f"fleet-pulse: startup alerts unresolved ({type(exc).__name__})", file=sys.stderr)
+
+
 def pulse_fleet(*, root: Path, fleet: str | None) -> FleetPulseResult:
     with mutation_admission(root, expected_release=os.environ.get("CLAUDLOBBY_RELEASE_ID")) as release:
         destination, origin = resolve_operation_scope(root=root, fleet=fleet)
@@ -244,8 +274,12 @@ def pulse_fleet(*, root: Path, fleet: str | None) -> FleetPulseResult:
                         f"{destination.fleet.name}.pulse-summary.txt")
         pulse = destination.fleet.fleet_pulse
         # Beside the sweep: a carrier that does not answer takes nothing of the sweep's time.
-        reminder = threading.Thread(target=_remind, args=(release.installation, roster), daemon=True)
-        reminder.start()
+        deadline = _run_started() + largest_cap(pulse.timeout_s if pulse else None)
+        bots = roster.teams[destination.fleet.name][1]
+        notices = (threading.Thread(target=_remind, args=(release.installation, roster), daemon=True),
+                   threading.Thread(target=_start_alerts, args=(destination, bots, deadline), daemon=True))
+        for notice in notices:
+            notice.start()
         try:
             summary, stderr_tail, returncode = _sweep([str(native), destination.fleet.name], env,
                                                       timeout_s=pulse.timeout_s if pulse else None,
@@ -253,7 +287,10 @@ def pulse_fleet(*, root: Path, fleet: str | None) -> FleetPulseResult:
         except OSError as exc:
             raise FleetPulseError("private fleet pulse could not start", effect_attempted=False) from exc
         finally:
-            reminder.join()
+            for notice in notices:
+                notice.join(max(0, deadline + TERM_GRACE_S + REAP_WAIT_S - time.monotonic()))
+            if any(notice.is_alive() for notice in notices):
+                print("fleet-pulse: notices still pending at exit", file=sys.stderr)
         if returncode:
             if "published supervision roster" in stderr_tail:
                 raise FleetPulseError("published supervision roster changed or unavailable", effect_attempted=True)

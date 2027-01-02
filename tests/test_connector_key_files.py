@@ -117,15 +117,15 @@ def test_the_old_one_can_go_once_nothing_names_it_and_no_file_is_deleted(crew, f
 
 
 @pytest.mark.parametrize("line", ['{}="$HOME/old.json"', "export {}=~/old.json"])
-def test_a_line_that_begins_with_the_home_folder_names_the_old_file_too(crew, files, set_key, line):  # noqa: F811
+def test_a_home_expansion_cannot_identify_the_old_file(crew, files, set_key, line):  # noqa: F811
     _old, new = files
     (old := crew.home / "old.json").write_text(OLD_TEXT)
     crew.level.write_text(line.format(NAME) + "\n")
     crew.started("dan", "others", HANDED_ON=OLD_TEXT)
     crew.down("writer"), crew.down("tester")  # so that only the line tells which file it was
     out = set_key("yes", words=(NAME, "--file", str(new)))[1]
-    assert f"  - dan of others runs with it, as HANDED_ON, until it restarts: {OTHERS}.\n" in out
-    assert f"Older file of {NAME}, still there: {old}. Leave it" in out
+    assert f"what it was cannot be told from {crew.level}" in out and CAN_GO not in out
+    assert str(old) not in out and "HANDED_ON" not in out
 
 
 @pytest.mark.parametrize("by", ["a file that its own names", "a path from its folder", "fleet.yaml"])

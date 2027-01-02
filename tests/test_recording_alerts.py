@@ -247,3 +247,87 @@ def test_confirmed_write_clear_waits_for_inflight_alert_marker(private_alert, mo
         assert clear.result(timeout=12).manager
     assert _notify(private_alert).manager.status == "submitted"
     assert len((root / "manager-capture").read_text().splitlines()) == 2
+
+
+def test_startup_skips_bad_rows_and_only_rearms_the_page_after_recovery(private_alert, capsys, monkeypatch):
+    from claudlobby.config import FleetPulseConfig
+    from claudlobby.fleet_pulse import _start_alerts
+    from claudlobby.standalone.start_env import startup_environment
+
+    context, _, manager, tier = private_alert
+    monkeypatch.setattr("claudlobby.message_context._transport", lambda *_: manager)
+    root = context.paths.root
+    context.fleet.fleet_pulse = FleetPulseConfig(escalation_chat_id=tier["FLEET_PULSE_ESCALATION_CHAT_ID"],
+                                                escalation_state_dir=tier["FLEET_PULSE_ESCALATION_STATE_DIR"])
+    bot = context.paths.bot_runtime("manager")
+    bot.mkdir(parents=True)
+    source = bot / ".env"
+    pane, chat = root / "manager-capture", root / "telegram-capture"
+    offline = root / "telegram-fails"
+    offline.touch()
+
+    def start_and_pulse(failed):
+        source.write_text(("BAD=$(secret-token)\n" if failed else "") + "OK=present\n")
+        assert startup_environment(root / "home", root, None, bot) == {"OK": "present"}
+        _start_alerts(context, ["manager"], time.monotonic() + 30)
+
+    start_and_pulse(True)
+    assert "channel=telegram status=failed" in capsys.readouterr().err
+    assert not chat.exists()
+    offline.unlink()
+    start_and_pulse(True)
+    start_and_pulse(True)
+    assert len(pane.read_text().splitlines()) == len(chat.read_text().splitlines()) == 1
+    start_and_pulse(False)
+    assert "assignments recovered" in capsys.readouterr().err
+    start_and_pulse(True)
+    for page in (pane, chat):
+        assert page.read_text().count("bot line 1") == 2
+        assert "secret-token" not in page.read_text()
+
+    # A manager timeout on each bot must still leave both chat attempts
+    # inside the same 30-second scheduled pulse.
+    start_and_pulse(False)
+    other = context.paths.bot_runtime("worker")
+    other.mkdir(parents=True, exist_ok=True)
+    for directory in (bot, other):
+        (directory / ".env").write_text("BAD=$(secret-token)\n")
+        startup_environment(root / "home", root, None, directory)
+    waits = []
+
+    def stalled(*args, timeout, **kwargs):
+        waits.append(timeout)
+        raise TimeoutError
+
+    monkeypatch.setattr(alerts, "_submit", stalled)
+    _start_alerts(context, ["manager", "worker"], time.monotonic() + 30)
+    assert len(waits) == 2 and all(0 < wait <= 30 for wait in waits)
+    assert chat.read_text().count("bot line 1") == 4
+
+    # A single bad shared file can affect the whole team. Three seconds
+    # per healthy chat request fits ten bots in a 30s pulse, then two.
+    from types import SimpleNamespace
+
+    bots = [f"worker{i}" for i in range(12)]
+    (root / ".env").write_text("BAD=$(secret-token)\n")
+    for name in bots:
+        directory = context.paths.bot_runtime(name)
+        directory.mkdir()
+        startup_environment(root / "home", root, None, directory)
+    now = 0.0
+    run = alerts._run
+
+    def send(command, *, timeout, **kwargs):
+        nonlocal now
+        if str(command[0]).endswith("tg-post.sh"):
+            now += min(3, timeout)
+            if timeout < 3:
+                raise TimeoutError
+        return run(command, timeout=timeout, **kwargs)
+
+    monkeypatch.setattr(alerts, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(alerts, "_run", send)
+    _start_alerts(context, bots, 30)
+    assert chat.read_text().count("root line 1") == 10
+    _start_alerts(context, bots, 60)
+    assert chat.read_text().count("root line 1") == 12

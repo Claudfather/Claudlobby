@@ -483,7 +483,6 @@ def _published_resources(fleet_paths, resources):
     return [replace(paths, published_resources=selected[paths.overlay_library / "resources"]) for paths in fleet_paths]
 
 
-@env_tiers.places_kept()
 def _render_configuration(fleet_paths, builder, *, root, package, log, validation_warning, declaration_edit,
                           published_review=None, update_intent=None, rewritten=None, as_it_was=False):
     """Render the managed Git candidate using final runtime paths. With ``as_it_was`` the teams are read from the

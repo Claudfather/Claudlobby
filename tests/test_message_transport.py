@@ -584,11 +584,13 @@ def _start(destination, package, log, after, **env):
     """start-bot.sh itself, from the line after the one that begins with *after* to its idle mark.
     The wait for Telegram is a stand-in, and the input box plays Claude Code."""
     script = (package.native / "start-bot.sh").read_text(encoding="utf-8")
-    script = script[script.index("\n", script.index(after) + 1):script.index("# Mark bot as idle")]
+    tiers = script[script.index("_sb_load_env() {"):script.index("if [ -n ", script.index('_sb_load_env "${_sb_reader[@]}"'))]
+    script = tiers + script[script.index("\n", script.index(after) + 1):script.index("# Mark bot as idle")]
     root, bot = destination.root, destination.root / destination.session
     env = {"PATH": "/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin", "HOME": str(root / "h"),
            "TMUX_TMPDIR": str(destination.tmux_tmpdir), "CLAUDLOBBY_ROOT": str(root), "BOT_DIR": str(bot),
            "BOT_LABEL": "worker", "TMUX_SOCKET": destination.socket, "TMUX_SESSION": destination.session,
+           "_NATIVE_ADMISSION_PYTHON": sys.executable,
            "PLANE_EMIT_DISABLED": "1", "SESSION_RESUME_COMMAND": "/resume-it", "STARTUP_PROMPT": "Begin.",
            "CLAUDE_BIN": str(Path(__file__).resolve().parent / "fixtures/input-box-stub.py"),
            "CLAUDE_FLAGS": f"--log {shlex.quote(str(log))}",

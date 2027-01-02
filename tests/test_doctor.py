@@ -133,7 +133,7 @@ def doctor_fleet(tmp_path: Path) -> tuple[Path, "FleetConfig", Paths]:
 class TestCheckEnvVars:
     """Each declared key resolved through the four `.env` levels a bot's
     session reads, missing and empty keys reported in one run (#1661, #1662).
-    The real resolver, `env-tiers.sh`, reads them; HOME is a fixture's, so the
+    The in-process resolver reads them; HOME is a fixture's, so the
     host level is never the developer's own."""
 
     @staticmethod
@@ -252,18 +252,18 @@ class TestCheckEnvVars:
         _, fleet, paths = doctor_fleet
 
         def unavailable(*args, **kwargs):
-            raise ResolverUnavailable("env-tiers.sh exited 1")
+            raise ResolverUnavailable("could not examine the selected .env levels")
 
         monkeypatch.setattr("claudlobby.env_tiers.resolve", unavailable)
         row = self._run(fleet, paths)
         assert row.status == "warn"
         assert row.detail == ("the .env levels cannot be read, so no key was read: "
-                              "env-tiers.sh exited 1")
+                              "could not examine the selected .env levels")
 
 
 class TestCheckEnvModes:
     """Each `.env` the fleet's bots read as they start is for its owner only.
-    The real resolver, `env-tiers.sh`, names the host, root and fleet levels;
+    The in-process resolver names the host, root and fleet levels;
     HOME is a fixture's, so the host level is never the developer's own."""
 
     @staticmethod
@@ -338,13 +338,13 @@ class TestCheckEnvModes:
         fleet, paths, _ = levels
 
         def unavailable(*args, **kwargs):
-            raise ResolverUnavailable("env-tiers.sh exited 1")
+            raise ResolverUnavailable("could not examine the selected .env levels")
 
         monkeypatch.setattr("claudlobby.env_tiers.read_tiers", unavailable)
         row = self._run(fleet, paths)
         assert (row.status, row.detail) == (
             "warn", "the .env levels cannot be read, so no file mode was checked: "
-                    "env-tiers.sh exited 1")
+                    "could not examine the selected .env levels")
 
 
 class TestCheckJq:
@@ -1921,10 +1921,7 @@ def _fleet_yaml(*, leaf_manager: bool = True, armed: bool = False, equipped: boo
 def _doctor_root(tmp_path: Path, fleet_yaml: str) -> Path:
     """A throwaway fleet root complete enough for the WHOLE `run_doctor`.
 
-    Wires the repo's real `claudlobby/_runtime_scripts/` rather than stubbing the resolver: task-recheck
-    ships opt-out (on by default), so a resolver-unavailable fallback reads it
-    as ARMED and every disarmed scenario in this file silently collapses to
-    PASS. The `.env` then disarms it so "no door armed" is reachable at all.
+    Set TASK_RECHECK_ENABLED=0 so that "no door armed" is reachable.
     """
     from tests.conftest import write_default_stubs
 
@@ -1942,14 +1939,6 @@ def _doctor_root(tmp_path: Path, fleet_yaml: str) -> Path:
         (root / "library" / kind).mkdir(parents=True, exist_ok=True)
     (root / "templates").mkdir(exist_ok=True)
     (root / "runtime" / "bots").mkdir(parents=True, exist_ok=True)
-    # Wire whatever is MISSING rather than keying on the directory's existence
-    # (origin/main's fix for the same #1588 class, adopted here). `root`
-    # now ships a real `mcp-package-grammar.py`, so `claudlobby/_runtime_scripts/` EXISTS without being
-    # wired, and an existence check skips the wiring silently: the switch
-    # resolver then cannot read its doors, `task-recheck` falls back to ARMED
-    # regardless of `.env`, and `_validate_ignition`'s early return makes every
-    # scenario below pass vacuously.
-    #
     # Per-entry links, never a whole-dir symlink: fixtures delete files under
     # `claudlobby/_runtime_scripts/`, and through a directory symlink those unlinks reach the repo's
     # own copies.
@@ -1959,14 +1948,7 @@ def _doctor_root(tmp_path: Path, fleet_yaml: str) -> Path:
         link = lib / real.name
         if not link.exists():
             link.symlink_to(real)
-    # Repairing is not the same as having repaired: assert the wiring is LIVE
-    # (#1689). Testing for the FILE the resolver needs tests the proposition;
-    # testing that a directory exists is the proxy that failed (#1588).
-    assert (lib / "env-tiers.sh").is_file(), (
-        f"{lib} exists but does not carry the real claudlobby/_runtime_scripts/ — the switch resolver "
-        f"cannot run, so TASK_RECHECK_ENABLED=0 never lands and task-recheck "
-        f"reads ARMED. Every disarmed case here would measure the wrong state."
-    )
+    assert (lib / "lib-common.sh").is_file(), f"{lib} does not carry the real claudlobby/_runtime_scripts/"
     (root / "library" / "expertise" / "orchestration.md").write_text("# Mgr\n")
     (root / "library" / "expertise" / "software-engineering.md").write_text("# Eng\n")
     fleet_ops = root / "library" / "skills" / "fleet-ops"
@@ -2038,11 +2020,7 @@ def _doctor_rungs(tmp_path, monkeypatch, fleet_yaml: str, *, projects: bool = Fa
 class TestCheckIgnition:
     """#1633: does anything give an idle bot on this fleet a turn?
 
-    Uses a real env-tiers resolver (the repo's own claudlobby/_runtime_scripts/, symlinked — the
-    test_switches.py pattern) rather than stubbing it: task-recheck ships
-    opt-out (on by default), so a resolver-unavailable fallback would read it
-    as armed regardless of the scenario under test and every case here would
-    silently collapse to PASS.
+    Check the actual setting so a default-on fallback cannot pass a disarmed case silently.
     """
 
     _FLEET_NO_DOOR = """\
@@ -2287,46 +2265,22 @@ class TestIgnitionGapIsTheRungsOwnPredicate:
 
 
 class TestTheFixtureRefusesDeadWiring:
-    """#1689 positive control: the live-wiring assertion in `_doctor_root`
-    must actually FIRE. An assertion nobody has watched fail is not a check —
-    it is a comment that raises.
-
-    Reproduces the #1588 mechanism verbatim: a `claudlobby/_runtime_scripts/` that exists as a plain
-    DIRECTORY satisfies the `if not ... .exists()` guard, so the symlink is
-    skipped, the switch resolver cannot run, task-recheck falls back to ARMED,
-    and the disarmed scenarios in this file silently measure the opposite of
-    what they intend.
-
-    Why this class earns its place rather than being a comment: MEASURED on a
-    deliberately degraded arm, 6 of the 13 cases in this file stay silent
-    while 7 fail. A reading pass over the same call paths predicted the
-    opposite split and named the wrong tests, so the suite cannot be trusted
-    to distinguish "works" from "never ran" by inspection — which is exactly
-    why the fixture refuses rather than the reader classifying.
-
-    No shortcut for WHICH tests stay silent has survived: neither assertion
-    shape (a presence assertion,
-    `test_a_singleton_fleet_with_projects_still_reports_them`, is silent)
-    nor asserts-why-not-what. The only property that held is the near-tautology
-    that a test is silent exactly when its expected outcome is identical under
-    both wiring states. Hence a structural refusal, which needs no
-    classification to be correct. See Claudfather/Claudlobby#1689.
-    """
+    """The doctor's other scripts still need the shared library, even with an in-process resolver."""
 
     def test_a_pre_created_lib_directory_is_REPAIRED_not_skipped(self, tmp_path):
         """The #1588 arming, verbatim: something creates `claudlobby/_runtime_scripts/` first. The old
         guard skipped the wiring and the suite went quiet; the helper now wires
-        whatever is missing, per entry, and the resolver is live afterwards."""
+        whatever is missing, per entry, and the library is present afterwards."""
         (tmp_path / "r" / "lib").mkdir(parents=True)
         root = _doctor_root(tmp_path, _fleet_yaml())
-        assert (root / "lib" / "env-tiers.sh").is_file()
+        assert (root / "lib" / "lib-common.sh").is_file()
 
     def test_the_assertion_FIRES_when_repair_is_impossible(self, tmp_path):
         """An assertion nobody has watched fail is not a check, it is a comment
-        that raises. `env-tiers.sh` pre-created as a DIRECTORY cannot be
+        that raises. `lib-common.sh` pre-created as a DIRECTORY cannot be
         repaired by a per-entry symlink — `link.exists()` is true, so nothing
         is wired — and `.is_file()` is the predicate that still catches it."""
-        (tmp_path / "r" / "lib" / "env-tiers.sh").mkdir(parents=True)
+        (tmp_path / "r" / "lib" / "lib-common.sh").mkdir(parents=True)
         with pytest.raises(AssertionError, match="does not carry the real claudlobby/_runtime_scripts/"):
             _doctor_root(tmp_path, _fleet_yaml())
 
@@ -2334,7 +2288,7 @@ class TestTheFixtureRefusesDeadWiring:
         self, tmp_path
     ):
         root = _doctor_root(tmp_path, _fleet_yaml())
-        assert (root / "lib" / "env-tiers.sh").is_file()
+        assert (root / "lib" / "lib-common.sh").is_file()
 
 
 class TestTheDeliveryCoverageLine:

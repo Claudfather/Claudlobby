@@ -69,6 +69,7 @@ from . import connectors, dotenv, env_tiers, github_login, tool_resolve
 from .credentials import declared_and_resolved, unset
 from .config import (CHANNEL_TOKEN_FILE, TELEGRAM_PLUGIN_TOKEN_VAR, ConnectorEntry, _own_chat,
                      alert_sender_candidates, telegram_channel_rel, telegram_handle)
+from .standalone import env_files
 
 #: A refusal or an absence: the answers that open a problem.
 FAILING = frozenset({"rejected", "lacks_permission", "missing"})
@@ -1030,8 +1031,6 @@ def _github_hosts(session: _Session) -> tuple[str, ...]:
 #: specially; then perhaps a comment, which neither sends.
 _ALIKE = re.compile(r"""(?:'([^'\x00-\x1f]*)'|"([^"$`\\!\x00-\x1f]*)"|((?!=|[^ \t]*:=)[A-Za-z0-9_./,:@%+=-]*))"""
                     r"(?:[ \t]+#.*)?[ \t]*")
-#: A key file's path may begin with the bot's home.
-_HOME = re.compile(r'~/|("?)\$(?:HOME|\{HOME\})/')
 #: Why a value in no form ``_ALIKE`` takes may read otherwise: the first that applies.
 _OTHERWISE = (("[\x00-\x1f]", "holds a control character, such as a carriage return, which a shell keeps"),
               ("[^\x00-\x7f]", "holds a character outside ASCII, such as a non-breaking space, outside quotes"),
@@ -1105,16 +1104,19 @@ def _a_path(values: dict, name: str) -> Answer | None:
                              "and this check takes the value itself")
 
 
+def _plain_path(line: str) -> str | None:
+    """Read one key-file assignment as startup does. Never expand a skipped line or try an earlier value."""
+    return next(iter(env_files.parse(line).values()), None)
+
+
 def _bot_value(session: _Session, values: dict, name: str) -> str | Answer:
     """What the bot has for ``name``: its value, or the answer when it has
     none (``missing``) or what it has is not known here (``unknown``).
 
-    ``values`` come from ``dotenv.read``, while the bot's session sources each
-    level in a shell. A value is taken only in a form both read alike
-    (``_ALIKE``), and a key file's path may begin with ``~/`` or ``$HOME/``.
-    That shell exports what it reads, so a line needs no ``export``. What
-    fleet.yaml gives is taken as it is: the composer quotes it, and no level
-    wins over it."""
+    ``dotenv.read`` keeps unresolved assignments for diagnostics. A file path
+    must be literal at startup and absolute. Other values still require a
+    form older shell readers also read alike (``_ALIKE``). What fleet.yaml
+    gives wins over every level."""
     res = values.get(name)
     if _in_fleet_yaml(values, name):
         if not res.value:
@@ -1126,28 +1128,26 @@ def _bot_value(session: _Session, values: dict, name: str) -> str | Answer:
         return res.value
     if (unseen := _set_unseen(session, values, name, _may_set)) is not None:
         return unseen
+    if name.endswith("_PATH") and res is not None:
+        value = res.value if getattr(res, "path", None) is None else _plain_path(session.level(res.path)[0].get(name, ""))
+        if value is None or value and not os.path.isabs(value):
+            return Answer("unknown", f"{name} needs a literal absolute path starting with / in .env")
+        return value or _none(session, values, name)
     if unset(res):
         return _none(session, values, name)
-    path = name.endswith("_PATH")
     if getattr(res, "path", None) is None:  # no level file to read it from
-        return os.path.expanduser(res.value) if path else res.value
+        return res.value
     line = session.level(res.path)[0].get(name, "")
     m = re.fullmatch(rf"[ \t]*(?:export +)?{name}=(.*)", line)
     if m is None:
         return Answer("unknown", f"{name} is not set as {name}=value on a line of its own")
-    raw, home = m[1], ""
-    if path and (h := _HOME.match(raw)):
-        if "HOME" in values:
-            return Answer("unknown", f"{name} begins with ~ or $HOME, which a level sets")
-        raw, home = (h[1] or "") + raw[h.end():], str(Path.home()) + "/"
+    raw = m[1]
     alike = _ALIKE.fullmatch(raw)
     if alike is None:
         return Answer("unknown", f"{name} {next(why for rx, why in _OTHERWISE if re.search(rx, raw))}")
-    value = home + next(g for g in alike.groups() if g is not None)
+    value = next(g for g in alike.groups() if g is not None)
     if not value:
         return Answer("missing", f"the {res.tier} level sets {name} empty")
-    if path and not os.path.isabs(value):
-        return Answer("unknown", f"{name} is a relative path, read from the folder the bot runs in")
     return value
 
 

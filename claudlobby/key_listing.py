@@ -13,7 +13,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from functools import cache
 import os
 from pathlib import Path
 import shlex
@@ -21,7 +20,7 @@ import shlex
 from .claude_signin import refused_session, signed_out
 from .command_result import CommandFailure
 from .config import TELEGRAM_PLUGIN_TOKEN_VAR
-from .connector_changes import (ANOTHER, NEW, NONE, SETTINGS, UNSEEN, Line, Look, _channel_file, _is_stopping, _stops_at,
+from .connector_changes import (ANOTHER, NEW, NONE, SETTINGS, UNSEEN, Line, Look, _channel_file, _is_stopping,
                                 in_settings, lines_giving, refuse_another_teams_bot, restart_command, what_it_has)
 from .credentials import declared_and_resolved, unset
 from .env_tiers import IN_FLEET_YAML, place
@@ -55,9 +54,6 @@ class Source:
     unclear: str | None = None
     #: For an empty line: every line that gives the bot the name, the one that wins first.
     lines: tuple[Line, ...] = ()
-    #: For a line that a bot's shell does not reach: the number of the line that stops it, 0 when that is not known, and
-    #: the next line, which the bot then has its value from.
-    stops: tuple[int, Line] | None = None
 
     @property
     def set(self) -> bool | None:
@@ -67,12 +63,7 @@ class Source:
     @property
     def sure(self) -> bool:
         """Whether a bot that starts now is known to get this value. Whether an account is signed in is never known."""
-        return bool(self.value) and not self.unclear and self.stops is None
-
-    @property
-    def skipped(self) -> bool:
-        """An empty line that a bot's shell does not reach, so the bot has the value of the next one."""
-        return self.set is False and self.stops is not None and not self.stops[1].empty
+        return bool(self.value) and not self.unclear
 
 
 @dataclass(frozen=True)
@@ -208,7 +199,6 @@ def read_listing(*, root: Path, fleet: str | None, bot: str | None = None) -> Li
     except Exception as exc:  # noqa: BLE001 - the keys are listed whatever the Plane does
         unrecorded = type(exc).__name__
 
-    stops_at = cache(_stops_at)
     rows: dict[tuple, Row] = {}
     unread = {}
     for one in bots:
@@ -221,12 +211,12 @@ def read_listing(*, root: Path, fleet: str | None, bot: str | None = None) -> Li
                  if not (no_token and need.origin.startswith("telegram/") and unset(values.get(need.name)))}
         names |= set(targets) | {name for target in targets.values() for name in target.reads if not unset(values.get(name))}
         for name in names:
-            source = _source(context, plan, one, name, values, stops_at, targets.get(name))
+            source = _source(context, plan, one, name, values, targets.get(name))
             row = rows.setdefault((name, source), Row(name, source))
             row.used_for |= _used_for(name, needs, targets.values())
             row.users.append(User(one, one in stopping, instead=plan.instead.get((one, name)),
                                   enough=_other_of(plan.neither, one, name)))
-    signed = _claude(context, plan, declared, bots, stopping, stops_at, origin is not None)
+    signed = _claude(context, plan, declared, bots, stopping, origin is not None)
     # Before the sessions are asked again: a refusal is of one of them.
     refused = {user.bot: (found["since"], *refused_session(bot_dir, [one.source.file] if one.key and one.source.file else ()))
                for one in signed for user in one.users
@@ -244,7 +234,7 @@ def read_listing(*, root: Path, fleet: str | None, bot: str | None = None) -> Li
         if row.source.set is not False:
             row.test = _last_test(row.key, row.users, row.source.level, declared, plan, last, unrecorded)
     signed = [*_github(plan, bots, stopping, last, unrecorded), *signed]
-    github = [_on_github(context, plan, one, *declared[one], stops_at) for one in bots]
+    github = [_on_github(context, plan, one, *declared[one]) for one in bots]
     return Listing(config.name, sorted(rows.values(), key=_order), signed, github, unread, unrecorded, config.manager,
                    origin.bot_id if origin is not None else None)
 
@@ -258,7 +248,7 @@ def _other_of(neither, bot: str, name: str) -> str | None:
     return next((b if name == a else a for (who, a), b in neither.items() if who == bot and name in (a, b)), None)
 
 
-def _source(context, plan, bot: str, name: str, values, stops_at, target=None) -> Source:
+def _source(context, plan, bot: str, name: str, values, target=None) -> Source:
     """What gives ``bot`` its value for ``name``. ``values`` is what its levels and fleet.yaml give it, and
     ``target`` its own test."""
     found, lines = values.get(name), tuple(lines_giving(context, bot, name, values.get(name)))
@@ -276,12 +266,11 @@ def _source(context, plan, bot: str, name: str, values, stops_at, target=None) -
     value, unclear = _bot_value(plan.session, values, name), None
     if isinstance(value, Answer):
         unclear = None if value.result == "missing" else value.detail
-        value = found.value if unclear and found is not None else ""
+        # The diagnostic spelling of a skipped path cannot establish which key a bot will get.
+        value = found.value if unclear and found is not None and not name.endswith("_PATH") else ""
     if first is None:
         return Source("", value=value, unclear=unclear)
-    # With no other line for the name there is nothing that a bot could have in the place of this one.
-    stops = stops_at(first.file, name) if len(lines) > 1 else None
-    return Source(first.level, first.file, first.owner, value, unclear, empty, None if stops is None else (stops, lines[1]))
+    return Source(first.level, first.file, first.owner, value, unclear, empty)
 
 
 def _used_for(name: str, needs, targets) -> set[str]:
@@ -308,7 +297,7 @@ def _runs_with(had: dict[str, str], row: Row | SignIn, before) -> str | None:
     if not row.key:
         return None  # an account, which no session shows
     has = what_it_has(had, row.key, row.source.value, (), False).has
-    return CURRENT if has == NEW else UNSEEN if row.source.unclear or row.source.skipped else has
+    return CURRENT if has == NEW else UNSEEN if row.source.unclear else has
 
 
 def _last_test(name: str, users, level: str, declared, plan, last, unrecorded) -> LastTest:
@@ -357,13 +346,13 @@ def _github(plan, bots, stopping, last, unrecorded) -> list[SignIn]:
                    test=_last_test(SIGN_IN, users, "computer", None, plan, last, unrecorded))] if users else []
 
 
-def _on_github(context, plan, bot: str, needs, values, stops_at) -> OnGithub:
+def _on_github(context, plan, bot: str, needs, values) -> OnGithub:
     """What ``bot`` signs in to GitHub with. Without a login in its ``github`` line, ``gh`` takes one of its variables first."""
     settings = context.fleet.bots[bot]
     gh, servers = of_gh(settings), []
     for name in GH_VARIABLES if named(settings) is None else ():
-        at = _source(context, plan, bot, name, values, stops_at)
-        if at.set is not False or at.skipped:
+        at = _source(context, plan, bot, name, values)
+        if at.set is not False:
             gh = Logins(Login("key", name))
             break
     for entry in settings.connectors:
@@ -384,7 +373,7 @@ def _refusal(user: User, since: str | None, newest: bool, saved) -> Refusal:
     return Refusal(since, CURRENT) if saved == [] else Refusal(since, UNSEEN, saved[0] if saved else None)
 
 
-def _claude(context, plan, declared, bots, stopping, stops_at, by_bot) -> list[SignIn]:
+def _claude(context, plan, declared, bots, stopping, by_bot) -> list[SignIn]:
     """What Claude signs these bots in with, one entry per place that has it."""
     from .composer import account_settings_path
 
@@ -396,9 +385,9 @@ def _claude(context, plan, declared, bots, stopping, stops_at, by_bot) -> list[S
         given = None if settings.account == "default" and folder == Path.home() / ".claude" else folder
         source, (how, note) = Source("account", folder), _account_command(given, by_bot)
         for one in _CLAUDES:
-            at = _source(context, plan, bot, one, declared[bot][1], stops_at)
-            if at.set is not False or at.skipped:
-                key, source, how, note = one, at, _new_line(context, one, at) if at.file and not at.skipped else "", ""
+            at = _source(context, plan, bot, one, declared[bot][1])
+            if at.set is not False:
+                key, source, how, note = one, at, _new_line(context, one, at) if at.file else "", ""
                 break
             if at.level != SETTINGS:  # an empty one there takes away what the session has
                 before.append(one)

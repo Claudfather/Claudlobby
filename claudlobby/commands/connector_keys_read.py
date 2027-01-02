@@ -98,8 +98,6 @@ def _to_set(listing, row, bots: list[str], by_bot: bool) -> str:
         return f"to set it: put it in {source.file} as {row.key}. {_names(bots)} {reads} it when {starts}"
     if not source.level:
         return f"to set it: {command}"
-    if source.stops:
-        return _stopped(row)[0]
     own = list(takewhile(lambda line: line.empty and line.level in OF_A_BOT, source.lines))
     if not own:
         return f"an empty line in {source.file} gives it no value. To set it: {command}"
@@ -121,30 +119,6 @@ def _of(line) -> str:
     return in_words(line.level, line.owner, line.file)
 
 
-def _stopped(row) -> tuple[str, str | None] | None:
-    """What keeps a bot's shell from this line, which `connector keys set` refuses too, with what the bots get so. And
-    what repairs it. An empty line there takes nothing away until then, so it goes first."""
-    from ..connector_changes import stopped_shell
-
-    if row.source.stops is None:
-        return None
-    (at, line), bots = row.source.stops, [user.bot for user in row.users]
-    gets = (f"so when {_s(bots, 'it next starts', 'they next start')}, {_names(bots)} {_s(bots, 'gets', 'get')} "
-            + (f"no {row.key}" if line.empty else f"the {row.key} of {_of(line)}"))
-    if row.source.set is False:
-        return (f"an empty line in {row.source.file}, which a bot's shell does not reach, {gets}. Delete that line before you "
-                "repair anything above it" + ("" if line.empty else f", or {_s(bots, 'it gets', 'they get')} none")), None
-    what, repair = stopped_shell(row.source.file, row.key, at)
-    return f"{what}, {gets}{'' if line.empty else ', not this one'}", repair
-
-
-def _problem(row) -> str | None:
-    """What is wrong with the value of a key or a sign-in, or why it is not known. For ``--json``, where no other field
-    says why there is no restart for a bot."""
-    stopped = _stopped(row)
-    return "; ".join(filter(None, (stopped and stopped[0], row.source.unclear))) or None
-
-
 def _restart(listing, bot: str, command: str, by_bot: bool) -> str:
     """The restart of ``bot``. A bot that is refused it is told who runs it."""
     return f"a person or {listing.manager} runs `{command}`" if by_bot and listing.asked_by not in (
@@ -156,8 +130,7 @@ def _running(listing, row, by_bot: bool) -> list[str]:
     And those that are being stopped."""
     from ..connector_changes import ANOTHER, NONE, STOPPED, UNSEEN
 
-    stopped, stopping, source = _stopped(row), [], row.source
-    lines = [_line("Problem", stopped[0]), _line("To fix", stopped[1])] if stopped and stopped[1] else []
+    stopping, source, lines = [], row.source, []
     for user in row.users:
         what = {ANOTHER: "runs with another value", NONE: "runs without it"}.get(user.runs_with)
         if what and source.sure and user.stopping:
@@ -209,7 +182,7 @@ def _sign_in(listing, signed, by_bot: bool) -> list[str]:
     else:
         where = f"the account in {signed.source.file}" if not signed.key else (
             f"{signed.key}, from {_from(signed.source)}" if signed.source.set else
-            f"{signed.key}: {_stopped(signed)[0]}" if signed.source.skipped else f"not known: {signed.source.unclear}")
+            f"not known: {signed.source.unclear}")
         lines = ["", "Claude's sign-in", _line("From", where), *_several("State", _refused(signed.refused))]
     lines.append(_line("Used by", _names([user.bot for user in signed.users])))
     if signed.key and signed.source.file:
@@ -265,8 +238,6 @@ def _refused(refused: dict) -> list[str]:
 
 def _fails(row) -> bool:
     """Whether a bot needs this key and it is not set, or its last test failed."""
-    if row.source.skipped:  # the bots have the value behind an empty line that no shell reaches
-        return False
     return any(not user.instead for user in row.users) if row.source.set is False else bool(
         row.test and row.test.state == "failing")
 
@@ -293,10 +264,10 @@ def _json(listing) -> dict:
     return {
         "fleet": listing.fleet,
         "keys": [{"key": row.key, "used_for": sorted(row.used_for), "level": row.source.level, "file": file(row.source),
-                  "set": row.source.set, "problem": _problem(row), "test": answer(row.test),
+                  "set": row.source.set, "problem": row.source.unclear, "test": answer(row.test),
                   "bots": [{**one, "instead": user.instead} for one, user in zip(bots(row), row.users)]} for row in listing.rows],
         "sign_ins": [{"service": one.service, "level": one.source.level, "file": file(one.source), "key": one.key or None,
-                      "problem": _problem(one), "test": answer(one.test), "bots": bots(one), "to_sign_in": one.how or None,
+                      "problem": one.source.unclear, "test": answer(one.test), "bots": bots(one), "to_sign_in": one.how or None,
                       "refused": [{"bot": bot, "since": refusal.since, "sign_in": refusal.sign_in,
                                    "saved": str(refusal.saved) if refusal.saved else None}
                                   for bot, refusal in one.refused.items()]} for one in listing.sign_ins],

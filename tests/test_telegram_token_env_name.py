@@ -349,7 +349,8 @@ def test_the_resolver_finds_the_token_the_session_start_bot_writes_would_give_th
     # What a program the session starts finds: a variable no file exports does not reach it.
     ask = 'echo ==\n%s bash -c \'. "$1"; exec env\' _ "$BOT_ENV_FILE" || :\n'
     r = subprocess.run(
-        ["bash", "-c", '. "$1"; load_bot_conf "$2"; BOT_DIR="$2"\nsource_env_tiered 2>/dev/null\n' + _block(*START_BOT_READ)
+        ["bash", "-c", '. "$1"; load_bot_conf "$2"; BOT_DIR="$2"\n_NATIVE_ADMISSION_PYTHON=$(command -v python3)\n'
+         + _block("_sb_load_env() {", '_sb_load_env "${_sb_reader[@]}" || exit 7') + _block(*START_BOT_READ)
          + _block(*SESSION_ENV) + ask % "" + ask % 'env -i PATH="$PATH" HOME="$HOME"', "_", str(LIB_COMMON), str(bot)],
         env=constructed_env(HOME=tmp_path / "home"), capture_output=True, text=True, timeout=60)
     plugin = []  # what it gets from a tmux server this start creates, and from one already there

@@ -131,8 +131,23 @@ export PATH
 session_cli_path
 export HOME="$HOME"
 
-# 3-tier env sourcing: global -> fleet -> bot (later tiers override)
-source_env_tiered
+# Both launch and pane read the same data. The empty final record distinguishes a
+# complete read from a failed reader. No assignment is executed or put in argv.
+_sb_load_env() {
+    local _sb_pair
+    while IFS= read -r _sb_pair; do
+        [ -n "$_sb_pair" ] || return 0
+        export "$_sb_pair" || return 7
+    done < <("$@")
+    return 7
+}
+_sb_fleet="${FLEET_ROOT:-}"
+if [ -z "$_sb_fleet" ] && [ -n "${FLEET_NAME:-}" ]; then
+    _sb_fleet=$(resolve_fleet_dir "$FLEET_NAME") || _sb_fleet="$CLAUDLOBBY_ROOT/local/$FLEET_NAME"
+fi
+_sb_reader=("$_NATIVE_ADMISSION_PYTHON" -I -S -B "$_LIB_COMMON_DIR/../standalone/start_env.py"
+            "$HOME" "$CLAUDLOBBY_ROOT" "$_sb_fleet" "$BOT_DIR")
+_sb_load_env "${_sb_reader[@]}" || exit 7
 if [ -n "${_sb_restore_account:-}" ] && {
     [ "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" != "$_sb_restore_account" ] || [ "${CLAUDE_FLAGS:-}" != "$_sb_launch_flags" ]
 }; then
@@ -349,26 +364,19 @@ BOT_ENV_FILE="$BOT_DIR/.tmux-env"
 (umask 177; : > "$BOT_ENV_FILE")
 chmod 600 "$BOT_ENV_FILE"
 
-# Four-tier env sourcing inside the tmux session so Claude Code (and its MCP
-# servers) inherit all env vars. Later tiers override earlier ones, so the most
-# specific tier that ASSIGNS a key decides its value — including assigning it
-# empty, which blanks an upstream secret rather than falling through to it.
-# These source commands run inside the tmux shell, NOT the parent start-bot.sh.
-#
-# The order is NOT restated here. It comes from `env_tier_rows` in lib-common.sh,
-# the same door the Python compositor reads through claudlobby/_runtime_scripts/env-tiers.sh, so the
-# tooling cannot come to disagree with the runtime about where a credential
-# resolves from (#1214 / #1226). This block is now a consumer, not a second
-# copy of the answer.
-#
-# Each tier is sourced under `set -a`, so a line may be written with or without
-# `export` (#1664). A new tmux server also has what source_env_tiered exported
-# above; one that outlived the last session has only what it was started with.
-while IFS= read -r _sb_env_tier; do
-    [ -n "$_sb_env_tier" ] || continue
-    # Restore cannot fall back to another tier when a selected file fails.
-    printf 'set -a\n. %q%s\nset +a\n' "$_sb_env_tier" "${_sb_restore_account:+ || exit 7}" >> "$BOT_ENV_FILE"
-done < <(env_tier_present_files "$BOT_DIR" "${FLEET_NAME:-}")
+# An existing tmux server can still hold the previous start's environment.
+# Write only the reader and its paths, never the values or raw tier contents.
+if [ -n "${_sb_restore_account:-}" ]; then
+    while IFS= read -r _sb_file; do
+        printf '[ -f %q ] || { echo "start-bot: a required environment file disappeared during restore" >&2; exit 7; }\n' "$_sb_file" >> "$BOT_ENV_FILE"
+    done < <(env_tier_present_files "$BOT_DIR" "${FLEET_NAME:-}")
+fi
+{
+    declare -f _sb_load_env
+    printf '_sb_load_env'
+    printf ' %q' "${_sb_reader[@]}"
+    printf ' || exit 7\n'
+} >> "$BOT_ENV_FILE"
 
 # Source bot.conf — the SSOT for all compositor-generated config.
 # set -a auto-exports every assignment so vars reach `exec claude`.

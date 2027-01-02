@@ -69,7 +69,6 @@ One line per script, for routing; operators use the public CLI. **Before changin
 **Shared helpers and query doors**
 - `lib-common.sh` — one door each for pane sends (`pane_send_verified`), fleet events (`emit_fleet_event`), switches (`switch_is_on`); `declared_bots_strict` where empty would license a write
 - `cli-context.sh` — checks an adapter's explicit data root and CLI path; never falls back to PATH
-- `env-tiers.sh` — print the `.env` tier cascade (host, root, fleet, bot) in runtime order
 - `claude-version.sh` — print the Claude Code version, or refuse at rc 3
 - `claude-session-pid.sh` — which Claude Code session the caller runs inside (walks its own ancestry)
 - `fleet-state-update.sh` — atomic, flock-locked updates to `state/fleet-state.json`

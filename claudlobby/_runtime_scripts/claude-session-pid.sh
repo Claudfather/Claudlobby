@@ -25,7 +25,7 @@
 # FAILURE IS LOUD BY DESIGN. Where the session cannot be resolved this prints
 # the literal word `unknown` and exits 3. It never falls back to a process-table
 # search: a fallback would be a second copy of the predicate, consulted exactly
-# when the two have diverged (the `env-tiers.sh` refusal, same reasoning), and a
+# when the two have diverged, and a
 # plausible wrong number is the defect this door exists to remove.
 #
 # Usage:

@@ -351,7 +351,8 @@ def test_what_has_nothing_to_do_with_it_can_change(crew, page, fake):  # noqa: F
     checked = window.enter({KEY: NEW_KEY}, shown=[_host(fake)])
     crew.level.write_text(crew.level.read_text().replace("LAST=1", "LAST=2"))
     assert window.save(checked["number"])["state"] == "saved" and read(crew.level) == {
-        "OTHER": "kept  # a comment", KEY: NEW_KEY, "LAST": "2"}
+        "OTHER": "kept", KEY: NEW_KEY, "LAST": "2"}
+    assert "OTHER=kept  # a comment" in crew.level.read_text().splitlines()
 
 
 # --- when it does not go well -----------------------------------------------------------------

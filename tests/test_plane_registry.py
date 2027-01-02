@@ -56,9 +56,8 @@ def _fleet_root(tmp_path: Path, *, armed: bool = True,
     root = tmp_path / "claudlobby"
     root.mkdir(exist_ok=True)
     # PRODUCTION-SHAPED arming (gauntlet r1: the shipped check read a tier
-    # the estate does not use and every test passed anyway): the REAL
-    # claudlobby/_runtime_scripts/env-tiers.sh resolver + a root-tier .env — exactly the estate's
-    # arming surface.
+    # the estate does not use and every test passed anyway): the actual
+    # tier resolver and a root-tier .env.
     # Opt-OUT since the defaults flip (chunk N): the scan runs unless a tier
     # says exactly 0. `armed=False` therefore writes the OFF value rather than
     # nothing — absence is now the ON case and has its own pin below.

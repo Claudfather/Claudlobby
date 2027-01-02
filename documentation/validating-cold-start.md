@@ -127,7 +127,7 @@ prepends the bot's `tools/` directory to it. Take that entry out of `PATH` by ha
 `GITHUB_PAT`, the real `TELEGRAM_BOT_TOKEN`, and anything else your fleet's `.env` cascade
 resolves are a separate tier `bot.conf` never names (only `TELEGRAM_TOKEN_ENV_NAME`, the *name of*
 the token variable, appears in its text — not the token variable itself). That set can't be
-derived the same way without reading every tier `env-tiers.sh` resolves, which this recipe does
+derived the same way without reading every tier `claudlobby host env tiers` lists, which this recipe does
 not attempt. Named instead, and disclosed as incomplete rather than left implicit:
 
 ```bash

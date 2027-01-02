@@ -6,7 +6,6 @@ import json
 import logging
 import os
 from pathlib import Path
-import shlex
 import shutil
 import subprocess
 
@@ -29,8 +28,7 @@ def private_fleet(tmp_path, monkeypatch):
     (root / "library/mcp").mkdir(parents=True)
     (root / "library/expertise").mkdir(parents=True)
     home.mkdir()
-    for name in ("env-tiers.sh", "lib-common.sh", "supervisor.sh", "mcp-package-grammar.py"):
-        shutil.copy2(SCRIPTS / name, root / "lib" / name)
+    shutil.copy2(SCRIPTS / "mcp-package-grammar.py", root / "lib")
     (root / "library/expertise/engineering.md").write_text("# Engineering\n")
     (root / "library/mcp/sample.json").write_text(json.dumps({
         "sample": {"command": "npx", "args": ["-y", "@example/fixture-mcp@1.2.3"]},
@@ -42,13 +40,9 @@ def private_fleet(tmp_path, monkeypatch):
         monkeypatch.delenv(name)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
-    real_run = subprocess.run
-    def private_query(args, *a, **kw):
-        assert args[:2] == ["bash", str(root / "lib/env-tiers.sh")], args
-        assert kw["env"]["HOME"] == str(home)
-        assert kw["env"]["CLAUDLOBBY_ROOT"] == str(root)
-        assert kw["env"]["BOT_DIR"] == "" or kw["env"]["BOT_DIR"].startswith(str(root) + "/")
-        return real_run(args, *a, **kw)
+    def private_query(*args, **kw):
+        pytest.fail("an env query must not start a process")
+
     monkeypatch.setattr(subprocess, "run", private_query)
     probes = []
     def no_probe(argv):
@@ -76,29 +70,26 @@ def assert_disclosed_without_value(result, marker, capsys, caplog):
     assert "declared packages resolve" in warnings[0]
     captured = capsys.readouterr()
     assert marker not in repr(result) + captured.out + captured.err + caplog.text
-    assert "claudlobby/_runtime_scripts/env-tiers.sh" in warnings[0]
-    assert "dependencies" in warnings[0]
+    assert "claudlobby host env tiers" in warnings[0]
     # Counted under its category, so a warn-baseline still tracks it.
     assert ("mcp-unchecked", warnings[0]) in result.categorized()
     assert not result.has_errors
 
 
-@pytest.mark.parametrize("failure", ["stderr", "malformed-row", "os-error"])
-def test_real_resolver_failures_do_not_disclose_values(private_fleet, failure, monkeypatch, capsys, caplog):
+def test_real_resolver_failures_do_not_disclose_values(private_fleet, monkeypatch, capsys, caplog):
     fleet, paths, probes = private_fleet
-    marker = "SYNTHETIC_PRIVATE_" + failure.upper().replace("-", "_")
-    door = paths.lib / "env-tiers.sh"
-    if failure == "stderr":
-        door.write_text("#!/bin/bash\nprintf '%s' " + shlex.quote("TOKEN=" + marker) + " >&2\nexit 3\n")
-    elif failure == "malformed-row":
-        door.write_text("#!/bin/bash\nprintf '%s\\n' " + shlex.quote("TOKEN=" + marker) + "\n")
-    else:
-        # The real read_tiers catch wraps an OS failure's opaque text.
-        def failed_launch(*a, **kw):
-            raise OSError(marker)
-        monkeypatch.setattr(subprocess, "run", failed_launch)
+    marker = "SYNTHETIC_PRIVATE_OS_ERROR"
+
+    def fail(*args, **kwargs):
+        raise OSError(marker)
+
+    monkeypatch.setattr(env_tiers, "tier_rows", fail)
+    with pytest.raises(env_tiers.ResolverUnavailable) as caught:
+        env_tiers.read_tiers(paths, bot_name="one", fleet_name=fleet.name)
+    assert isinstance(caught.value.__cause__, OSError)
     result = validator.validate(fleet, paths)
     assert_disclosed_without_value(result, marker, capsys, caplog)
+    assert any("authored .env tiers could not be resolved" in w for w in result.warnings)
     assert probes == []
 
 
@@ -120,72 +111,16 @@ def test_other_resolution_errors_still_warn_without_raw_text(private_fleet, erro
     assert probes == []
 
 
-@pytest.mark.parametrize("failure", ["missing", "empty-output"])
-def test_missing_or_empty_resolver_remains_unknown(private_fleet, failure):
+def test_a_tier_path_the_os_refuses_to_examine_is_unavailable(private_fleet):
     fleet, paths, probes = private_fleet
-    door = paths.lib / "env-tiers.sh"
-    if failure == "missing":
-        door.unlink()
-    else:
-        door.write_text("#!/bin/bash\nexit 0\n")
-    result = validator.validate(fleet, paths)
-    warnings = query_warning(result)
-    assert len(warnings) == 1
-    assert "registry check did NOT run" in warnings[0]
-    assert "declared packages resolve" in warnings[0]
-    # read_tiers puts the resolver's path in its own message; the warning must not carry it.
-    assert str(paths.root) not in warnings[0]
-    assert ("mcp-unchecked", warnings[0]) in result.categorized()
-    assert probes == []
-    assert not result.has_errors
-
-
-def write_non_text_resolver(paths, stream):
-    """A resolver whose output no text encoding accepts: 0xFF opens no UTF-8 sequence and is not ASCII. The octal escapes of bash's
-    printf are written as raw bytes. On stderr the resolver also exits non-zero, the case where read_tiers quotes stderr."""
-    emit = "printf '\\377\\376\\n'"
-    body = f"{emit}\n" if stream == "stdout" else f"{emit} >&2\nexit 3\n"
-    (paths.lib / "env-tiers.sh").write_text("#!/bin/bash\n" + body)
-
-
-@pytest.mark.parametrize("stream", ["stdout", "stderr"])
-def test_read_tiers_reports_output_that_is_not_text_as_unavailable(private_fleet, stream):
-    fleet, paths, probes = private_fleet
-    write_non_text_resolver(paths, stream)
-    with pytest.raises(env_tiers.ResolverUnavailable) as caught:
-        env_tiers.read_tiers(paths, bot_name="one", fleet_name=fleet.name)
-    # The decoding error stays attached for whoever diagnoses it.
-    assert isinstance(caught.value.__cause__, UnicodeDecodeError)
-
-
-@pytest.mark.parametrize("stream", ["stdout", "stderr"])
-def test_resolver_output_that_is_not_text_is_unknown_not_an_exception(private_fleet, stream):
-    fleet, paths, probes = private_fleet
-    write_non_text_resolver(paths, stream)
-    result = validator.validate(fleet, paths)
-    package = query_warning(result)
-    per_bot = [w for w in result.warnings if "authored .env tiers could not be resolved" in w]
-    assert len(package) == 1
-    assert len(per_bot) == 1
-    assert "registry check did NOT run" in package[0]
-    assert all(str(paths.root) not in w for w in package + per_bot)
-    assert ("mcp-unchecked", package[0]) in result.categorized()
-    assert probes == []
-    assert not result.has_errors
-
-
-def test_a_resolver_path_the_os_refuses_to_examine_is_unavailable(private_fleet):
-    fleet, paths, probes = private_fleet
-    # A directory name past NAME_MAX makes the OS refuse the stat with ENAMETOOLONG. Path.is_file() answers False for an
-    # absent path and raises for an error like this one, so it reached the callers as an OSError.
-    refused = Paths(root=paths.root, package=replace(paths.package, native=paths.root / ("x" * 300)))
+    refused = replace(paths, fleet_dir=paths.root / ("x" * 300))
     with pytest.raises(env_tiers.ResolverUnavailable):
         env_tiers.read_tiers(refused, fleet_name=fleet.name)
 
 
-def test_the_composer_reads_take_their_fallback_for_output_that_is_not_text(private_fleet, caplog):
+def test_composer_defaults_when_levels_cannot_be_examined(private_fleet, caplog):
     fleet, paths, probes = private_fleet
-    write_non_text_resolver(paths, "stdout")
+    paths = replace(paths, fleet_dir=paths.root / ("x" * 300))
     # The bot.conf render composes no switch carriers when it cannot read the fleet's cascade.
     assert composer._bot_conf_cascade(paths, fleet, None) == {}
     # A host job's door keeps its own default, with no Environment= line, when its cascade cannot be read.

@@ -242,9 +242,8 @@ to restart the bots that still have the old one, and restart only those you name
   which is tested first, or nothing, and then what stops working. A key that a connector needs can be removed all the same.
   Only the lines for that name go, at that level. When that level has no value, the command says so and what the bots have
   now, and changes nothing. An empty line that hides another level's value can be removed too.
-- **What it cannot tell.** Some lines, such as an unquoted `OTHER=your(token)`, stop one shell from reading the rest of the
-  file and not another. Where that decides what a bot gets, `remove` names the line and both possibilities, and nothing is
-  tested. The old key then has to stay valid until each bot was seen without it and what it has instead is known to work.
+- **What it cannot tell.** If `remove` cannot tell which key a bot will get, it says why. Keep the old key valid
+  until each bot has been seen without it and the replacement is known to work.
 - **A team in the installation's own folder.** Its `.env` is also the installation's, which every other team reads. Both
   commands name the bots of other teams that a change reaches. They offer no restart for those: `connector keys list` of
   that team says what each has then.
@@ -314,9 +313,8 @@ Two bots for which it differs have a block each. It says:
 - **Where the value comes from.** The least specific place first: this computer, this installation, the team, the
   bot's own `.env`, `env:` or `secret_files:` in fleet.yaml, the folder of the bot's Telegram channel, or a Claude
   settings file. For a key that nothing sets, it gives the command that sets it. For an empty line that a bot has for
-  itself, it says what the bot gets once that line is gone. A line above the key that keeps a bot's shell from reading it
-  is named, with what repairs it, but for the value behind such an empty line only once the empty one is gone. An empty
-  line that the shell does not reach has to go before that repair, which would let it take the key away.
+  itself, it says what the bot gets once that line is gone. Startup reads each assignment independently.
+  `claudlobby config validate` reports [unsupported lines](env-file-grammar.md) by file and line number.
 - **The value.** Its last four characters, only in a person's own terminal and only for a value of 12 characters or
   more. A pipe, `--json` and a bot get "set".
 - **The last test.** What the last recorded test answered, and when. "Never tested" and "nothing tests this value" are two

@@ -191,7 +191,7 @@ def test_pulse_uses_selected_native_once_and_reports_tick_not_health(tmp_path, m
         assert env["CLAUDLOBBY_UPDATE_HELD_BOTS"] == ""  # not the one below
         return "worker DOWN\n", "watchdog dark\n", 0
 
-    monkeypatch.setattr(fleet_pulse, "sweep_roster", lambda *_: SimpleNamespace(environment=lambda *_: {}))
+    monkeypatch.setattr(fleet_pulse, "sweep_roster", lambda *_: SimpleNamespace(environment=lambda *_: {}, teams={"example": (tmp_path, ())}))
     monkeypatch.setattr(fleet_pulse, "_sweep", run)
     monkeypatch.setenv("CLAUDLOBBY_UPDATE_HELD_BOTS", "worker")
     result = fleet_pulse.pulse_fleet(root=tmp_path, fleet="example")

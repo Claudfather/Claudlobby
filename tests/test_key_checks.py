@@ -1230,16 +1230,18 @@ class TestAsTheShellReadsIt:
         assert fake.count(r"/gh/user/.*") == 0
 
     @pytest.mark.parametrize("written", ["~/app.pem", '"$HOME/app.pem"', "${HOME}/app.pem"])
-    def test_an_apps_key_path_from_home_is_found_as_the_shell_finds_it(
+    def test_an_apps_key_path_from_home_never_tests_an_expansion_or_an_earlier_key(
             self, estate, fake, app_key, tmp_path, written):
         key, pub = app_key
         github_app(fake, pub, tmp_path)
         shutil.copy(key, estate.home / "app.pem")
         needs, _levels = app_needs(key)
         estate.add("manager", *needs)
-        estate.sourced("manager", f"GITHUB_APP_PRIVATE_KEY_PATH={written}\nGITHUB_APP_ID=42\n"
+        estate.sourced("manager", f"GITHUB_APP_PRIVATE_KEY_PATH='{key}'\nGITHUB_APP_PRIVATE_KEY_PATH={written}\nGITHUB_APP_ID=42\n"
                                   "GITHUB_APP_INSTALLATION_ID=777\n")
-        assert one(estate.check(), "GITHUB_APP_PRIVATE_KEY_PATH").result == "works"
+        found = one(estate.check(), "GITHUB_APP_PRIVATE_KEY_PATH")
+        assert found.result == "unknown" and "literal absolute path" in found.detail
+        assert "app.pem" not in found.detail and fake.seen == []
 
     def test_an_apps_id_that_names_another_value_is_never_sent(self, estate, fake, app_key):
         key, _pub = app_key

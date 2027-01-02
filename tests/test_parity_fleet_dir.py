@@ -6,7 +6,6 @@ callers conflate absence and ambiguity, so this slice preserves that branch.
 from __future__ import annotations
 
 from pathlib import Path
-import shlex
 import shutil
 import subprocess
 
@@ -23,24 +22,14 @@ def estate(tmp_path, monkeypatch):
     root, home, bindir = (tmp_path / name for name in ("isolated estate", "home", "bin"))
     for path in (root / "local", root / "lib", home, bindir):
         path.mkdir(parents=True, exist_ok=True)
-    for name in ("lib-common.sh", "supervisor.sh", "env-tiers.sh"):
+    for name in ("lib-common.sh", "supervisor.sh"):
         shutil.copyfile(REPO / "claudlobby" / "_runtime_scripts" / name, root / "lib" / name)
     # Only source-time detection and the read-only resolver/consumer tools.
     # No inherited PATH, shell startup file, model, network or supervisor CLI.
-    for name in ("bash", "uname", "dirname", "awk", "grep", "rm"):
+    for name in ("bash", "uname", "dirname", "awk", "grep", "rm", "mktemp"):
         command = shutil.which(name)
         assert command, f"required test utility unavailable: {name}"
         (bindir / name).symlink_to(command)
-    # read_tiers deliberately constructs a child env without TMPDIR. Keep
-    # lib-common's source-time scratch directory private on that path too.
-    real_mktemp = shutil.which("mktemp")
-    assert real_mktemp
-    mktemp = bindir / "mktemp"
-    mktemp.write_text(
-        f'#!/bin/bash\nTMPDIR={shlex.quote(str(tmp_path))} '
-        f'exec {shlex.quote(real_mktemp)} "$@"\n'
-    )
-    mktemp.chmod(0o755)
     env = {
         "PATH": str(bindir), "HOME": str(home), "TMPDIR": str(tmp_path),
         "CLAUDLOBBY_ROOT": str(root), "FLEET_NAME": "f", "LC_ALL": "C",
@@ -133,8 +122,7 @@ def test_real_consumers_use_nested_fleet_instead_of_runtime_husk(estate, consume
         assert shell.returncode == 0, shell.stderr
         rows = {line.split("\t")[0]: line.split("\t")[1:] for line in shell.stdout.splitlines()}
         assert rows["fleet"] == [str(nested / ".env"), "present"]
-        # The shipped Python resolver asks this same shell door under its own
-        # constructed environment; ensure its consumer also identifies it.
+        # The in-process reader must see the same selected nested folder.
         tiers = Paths(root=root, fleet_dir=nested, package=source_package()).env_tiers()
         assert next(row.path for row in tiers if row.tier == "fleet") == nested / ".env"
     else:

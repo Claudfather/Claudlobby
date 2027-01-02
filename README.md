@@ -29,7 +29,7 @@ This computer's local reads answer read-only JSON on `127.0.0.1:8899`, with no p
 
 **Where secrets live**
 
-- `.env` files resolve in host, root, fleet, then bot order, with the most specific assignment winning (`claudlobby/_runtime_scripts/env-tiers.sh`). Keep fleet tokens in the data overlay. `claudlobby config explain KEY` reports provenance without printing secret values.
+- `.env` files resolve in host, root, fleet, then bot order, with the most specific assignment winning ([file format](documentation/env-file-grammar.md)). Keep fleet tokens in the data overlay. `claudlobby config explain KEY` reports provenance without printing secret values.
 - Claude Code's login lives in its config directory. Bots using the default Claude account share the installation user's Claude configuration. Alternate accounts select a different Claude configuration directory. Bot processes still run as the OS user that owns the installation.
 - A GitHub App identity uses its explicitly configured credentials and private key; see [GitHub App setup](documentation/runbooks/github-app-setup.md).
 

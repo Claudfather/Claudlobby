@@ -848,7 +848,8 @@ def test_every_value_in_the_grammar_reads_the_same_everywhere(tmp_path):
     env = tmp_path / ".env"
     for name, value in saved.items():
         set_key(env, name, value)
-    assert read(env) == saved
+    from claudlobby.standalone import env_files
+    assert read(env) == env_files.read(env) == saved
     launch = f'set -euo pipefail\n. "{LIB_COMMON}"\nparse_env_file "$1"'
     readers = {f"parse_env_file in {locale}": _environment(tmp_path, "bash", launch, env, LC_ALL=locale) for locale in LOCALES}
     readers |= {shell: _environment(tmp_path, shell, 'set -e\n. "$1"', env) for shell in SHELLS}
@@ -886,6 +887,11 @@ def _start_bot_lines(first: str, last: str) -> str:
     return "\n".join(lines[start:lines.index(last, start) + 1]) + "\n"
 
 
+def _start_env():
+    return (f"_NATIVE_ADMISSION_PYTHON={shlex.quote(sys.executable)}\n" +
+            _start_bot_lines("_sb_load_env() {", '_sb_load_env "${_sb_reader[@]}" || exit 7'))
+
+
 @pytest.mark.parametrize("shell", [shell for shell in SHELLS if shell != "dash"])  # the shells a session runs in
 def test_a_saved_key_reaches_a_bot_through_every_level(tmp_path, shell):
     """From set_key to a program the bot's session starts, through the lines start-bot.sh itself runs."""
@@ -906,7 +912,7 @@ def test_a_saved_key_reaches_a_bot_through_every_level(tmp_path, shell):
     keys["TELEGRAM_TOKEN_SOLO"] = "8888888:" + "".join(SHELL_CHARACTERS.values())
     set_key(fleet / ".env", "TELEGRAM_TOKEN_SOLO", keys["TELEGRAM_TOKEN_SOLO"])
 
-    launch = 'set -euo pipefail\n. "$1"\nload_bot_conf "$2"\n' + _start_bot_lines("source_env_tiered", "source_env_tiered")
+    launch = 'set -euo pipefail\n. "$1"\nload_bot_conf "$2"\n' + _start_env()
     launch += _start_bot_lines('BOT_ENV_FILE="$BOT_DIR/.tmux-env"', "TGTOKEOF")
     launcher = _environment(tmp_path, "bash", launch, LIB_COMMON, bot, HOME=home)
     session = _environment(tmp_path, shell, '. "$1"', bot / ".tmux-env", HOME=home)
@@ -917,11 +923,8 @@ def test_a_saved_key_reaches_a_bot_through_every_level(tmp_path, shell):
 
 
 @pytest.mark.parametrize("shell", [shell for shell in SHELLS if shell != "dash"])
-def test_a_line_that_stops_the_shell_leaves_a_key_below_it_to_a_less_specific_level(tmp_path, shell):
-    """Why ``connector keys set`` names such a line only when another level has the key too
-    (``connector_changes._unread``). start-bot.sh exports what its own reader takes, row by row,
-    past the line. The session's shell then reads each level again and stops at it, so the last word is
-    the less specific level's where that has the name, and otherwise the first reading stands."""
+def test_a_rejected_line_leaves_the_later_fleet_value_in_both_processes(tmp_path, shell):
+    """An invalid row never puts a less specific credential back in the session."""
     home, root = tmp_path / "home", tmp_path / "root"
     fleet = root / "local" / "crew"
     bot = fleet / "runtime" / "bots" / "solo"
@@ -930,14 +933,15 @@ def test_a_line_that_stops_the_shell_leaves_a_key_below_it_to_a_less_specific_le
     (bot / "bot.conf").write_text(f"CLAUDLOBBY_ROOT='{root}'\nFLEET_ROOT='{fleet}'\nFLEET_NAME=crew\nBOT_DIR='{bot}'\n")
     _env(fleet, "OTHER=<your-token>\nexport ALONE='fleet'\nexport TWICE='fleet'\n")
     _env(home, "export TWICE='host'\n")
-    launch = 'set -euo pipefail\n. "$1"\nload_bot_conf "$2"\n' + _start_bot_lines("source_env_tiered", "source_env_tiered")
+    launch = 'set -euo pipefail\n. "$1"\nload_bot_conf "$2"\n' + _start_env()
     launch += _start_bot_lines('BOT_ENV_FILE="$BOT_DIR/.tmux-env"', "TGTOKEOF")
     launcher = _environment(tmp_path, "bash", launch, LIB_COMMON, bot, HOME=home)
     # A new tmux server starts with the launcher's environment.
     session = _environment(tmp_path, shell, '. "$1"', bot / ".tmux-env", HOME=home,
                            **{name: launcher[name] for name in ("ALONE", "TWICE")})
     assert (launcher["ALONE"], launcher["TWICE"]) == ("fleet", "fleet")
-    assert (session["ALONE"], session["TWICE"]) == ("fleet", "host")
+    assert (session["ALONE"], session["TWICE"]) == ("fleet", "fleet")
+    assert (bot / "data/.start-env-skipped").read_text().split()[1:] == ["fleet:1", "1"]
 
 
 @pytest.mark.skipif(shutil.which("tmux") is None, reason="needs tmux")
@@ -951,7 +955,7 @@ def test_a_start_in_a_tmux_server_that_was_still_running_gives_what_a_fresh_star
     bot.mkdir(parents=True)
     home.mkdir()
     (bot / "bot.conf").write_text(f"CLAUDLOBBY_ROOT='{root}'\nFLEET_ROOT='{fleet}'\nFLEET_NAME=crew\nBOT_DIR='{bot}'\n")
-    launch = 'set -euo pipefail\n. "$1"\nload_bot_conf "$2"\n' + _start_bot_lines("source_env_tiered", "source_env_tiered")
+    launch = 'set -euo pipefail\n. "$1"\nload_bot_conf "$2"\n' + _start_env()
     launch += _start_bot_lines('BOT_ENV_FILE="$BOT_DIR/.tmux-env"', "TGTOKEOF") + 'bot_tmux "$3" new-session -d -s "$4" "$5"\n'
 
     def start(server: str, session: str) -> dict[str, str]:

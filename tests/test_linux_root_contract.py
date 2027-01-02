@@ -988,7 +988,10 @@ SHELL_VARIABLES = {
     "claudlobby/_runtime_scripts/runtime-admission.sh": ["$CLAUDLOBBY_CLI", "$_NATIVE_ADMISSION_PYTHON"],
     "claudlobby/_runtime_scripts/setup-github-app.sh": ["$MINT", "$dep"],
     "claudlobby/_runtime_scripts/signal-guard.sh": ["$JQ"],
-    "claudlobby/_runtime_scripts/start-bot.sh": ["$CLAUDE", "$CLAUDLOBBY_CLI", "$_NATIVE_ADMISSION_PYTHON"],
+    # _sb_load_env runs the admitted Python and its fixed reader via $@.
+    # $HOME is the first tier argument and $BOT_ENV_FILE the output redirect.
+    "claudlobby/_runtime_scripts/start-bot.sh": [
+        "$@", "$BOT_ENV_FILE", "$CLAUDE", "$CLAUDLOBBY_CLI", "$HOME", "$_NATIVE_ADMISSION_PYTHON"],
     # $@: _svc_noted_start runs its caller's start call; WRAPPERS reads that call where it is made.
     "claudlobby/_runtime_scripts/supervisor.sh": ["$@", "$before_action", "$cli", "$launchctl_command", "$logger"],
     "claudlobby/_runtime_scripts/update-claude-code.sh": ["$CLAUDLOBBY_CLI", "$_npm"],

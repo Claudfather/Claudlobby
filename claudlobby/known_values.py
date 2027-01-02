@@ -267,11 +267,8 @@ VALID_TIERS: tuple[str, ...] = ("auto", "review", "preview", "human")
 # including assigning it empty, which blanks an upstream secret rather than
 # falling through to it.
 #
-# This tuple is a NAME registry for validating a declaration. It is not the
-# resolver and must never become one: the order and the paths live in
-# `env_tier_rows` (lib-common.sh), which the runtime itself sources.
-# `test_env_cascade.py::test_the_tier_registry_matches_the_resolver` pins these
-# names against what that function actually emits, so the two cannot fork.
+# The names for validating a declaration. test_env_cascade.py checks them
+# against both standalone/env_files.py and the remaining shell consumers.
 ENV_TIERS: tuple[str, ...] = ("host", "root", "fleet", "bot")
 
 # The repo-root tier is real — start-bot.sh sources it — but it is shared by

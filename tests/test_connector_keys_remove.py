@@ -373,51 +373,33 @@ def test_a_place_that_cannot_be_read_is_not_called_nothing(crew, own, remove):  
     assert "is not known to work" in out and CAN_GO not in out
 
 
-STOPS = "OTHER=your(token)\n"  # bash reads nothing below it, and zsh reads on
+UNSUPPORTED = "OTHER=your(token)\n"
 
 
-def _stops(path) -> str:
-    return f"line 1 of {path} stops a bot's shell from reading the lines below it, if that is bash. It gets "
-
-
-@pytest.mark.parametrize("shell", SHELLS)
 @pytest.mark.parametrize("teams", [OLD_KEY, ""])
-def test_what_a_bot_gets_is_not_known_where_its_shell_may_stop(crew, own, remove, fake, shell, teams):  # noqa: F811
-    """Below that line is the team's key, or an empty line. The computer has one that is refused, which bash gets to."""
-    crew.shell, host = shell, crew.home / ".env"
-    crew.level.write_text(f"{STOPS}{KEY}={teams}\n")
-    host.write_text(key_line(KEY, "lin-made-up-refused") + "\n")
+def test_removal_uses_the_team_line_below_an_unsupported_one(crew, own, remove, fake, teams):  # noqa: F811
+    crew.level.write_text(f"{UNSUPPORTED}{KEY}={teams}\n")
+    (crew.home / ".env").write_text(key_line(KEY, "lin-made-up-refused") + "\n")
     out, shown = remove("yes", "yes", words=WRITERS)[1:]
-    assert (f"  Instead    what writer gets is not known: {_stops(crew.level)}what {host} has then, and "
-            f"{f'what {crew.level} has' if teams else 'nothing'} otherwise\n") in shown
-    assert "  Test " not in shown and fake.seen == []  # no answer that may be about another key than the bot's
-    has = crew.variables[crew.process[FLEET, "writer"]][KEY]
-    assert has == ("lin-made-up-refused" if shell == "bash" else teams)
-    assert _line(out, "writer").startswith("  writer was restarted and runs with" + ("" if has else "out"))
-    assert "the one that applies instead is not known to work" in out and CAN_GO not in out
+    assert (f"writer gets the key of the team: {crew.level}" if teams else
+            f"writer gets nothing (the line for it in {crew.level} is empty)") in shown
+    assert [request.headers["authorization"] for request in fake.seen] == ([teams] if teams else [])
+    assert crew.variables[crew.process[FLEET, "writer"]][KEY] == teams
+    assert _line(out, "writer").startswith("  writer was restarted and runs with" + ("" if teams else "out"))
 
 
-@pytest.mark.parametrize("shell", SHELLS)
 @pytest.mark.parametrize("own_value, computers", [(NEW_KEY, False), ("", False), (NEW_KEY, True)])
-def test_a_line_of_its_own_that_a_bots_shell_may_not_reach_keeps_nothing(  # noqa: F811
-        crew, own, remove, shell, own_value, computers):  # noqa: F811
-    """With bash, ``writer`` has the team's key now. Without that one, start-bot.sh gives it its own again, unless the
-    computer has one too."""
-    crew.shell, host = shell, crew.home / ".env"
-    own.write_text(f"{STOPS}{KEY}={own_value}\n")
+def test_removing_the_team_key_preserves_a_bots_own_line_below_an_unsupported_one(  # noqa: F811
+        crew, own, remove, own_value, computers):  # noqa: F811
+    own.write_text(f"{UNSUPPORTED}{KEY}={own_value}\n")
     if computers:
-        host.write_text(key_line(KEY, "lin-made-up-refused") + "\n")
+        (crew.home / ".env").write_text(key_line(KEY, "lin-made-up-refused") + "\n")
     crew.started("writer")
-    out, shown = remove("yes", "yes")[1:]
-    assert "  Needed by  tester and writer, for linear\n" in shown and "Unchanged" not in shown and "No key " not in shown
-    assert (f"what writer gets is not known: {_stops(own)}what {host} has then, and what {own} has otherwise\n" if computers else
-            f"writer gets the key of writer itself: {own}\n" if own_value else
-            f"tester gets nothing, so linear stops working for it\n             writer gets nothing (the line for it in {own} "
-            "is empty), so linear stops working for it\n") in shown
-    assert (CAN_GO in out) == (not computers)
-    assert not any("it gets this one" in text for name, text in crew.told if name == "tester")  # which gets none
-    if own_value and not computers:
-        assert f"  writer {'was restarted and ' if shell == 'bash' else ''}runs with the key of writer itself.\n" in out
+    shown = remove("yes", "yes")[2]
+    assert "  Needed by  tester, for linear\n" in shown
+    assert (f"  Unchanged  writer keeps a value of its own, in {own}\n" if own_value else
+            f"  No key     writer: an empty line in {own} gives it none") in shown
+    assert "writer" not in crew.restarts and crew.variables[crew.process[FLEET, "writer"]][KEY] == own_value
 
 
 def test_a_plain_telegram_bot_needs_the_token_that_its_plugin_reads(crew, remove, fake):  # noqa: F811
@@ -515,17 +497,14 @@ def test_a_bot_settles_one_line_that_only_a_shell_reads_and_not_two(crew, remove
     assert (CAN_GO in out) == can_go and (f"what it was cannot be told from {crew.level}" in out) == (not can_go)
 
 
-@pytest.mark.parametrize("shell", SHELLS)
-def test_a_key_that_works_for_one_bot_says_nothing_of_what_another_one_gets(crew, own, remove, shell):  # noqa: F811
-    """The computer's key works for ``tester``, and ``writer`` may get its own instead, which nobody asked about."""
-    crew.shell = shell
+def test_a_key_that_works_for_one_bot_says_nothing_of_what_another_one_gets(crew, own, remove, fake):  # noqa: F811
     (crew.home / ".env").write_text(key_line(KEY, NEW_KEY) + "\n")
-    own.write_text(f"{STOPS}{KEY}=lin-made-up-refused\n")
+    own.write_text(f"{UNSUPPORTED}{KEY}=lin-made-up-refused\n")
     for name in crew.needs:
         crew.started(name)
-    out, shown = remove("yes", "yes")[1:]
-    assert "  Test       works: " in shown and "what writer gets is not known: " in shown
-    assert "the one that applies instead is not known to work" in out and CAN_GO not in out
+    shown = remove("yes", "yes")[2]
+    assert "  Test       works: " in shown and f"  Unchanged  writer keeps a value of its own, in {own}" in shown
+    assert [request.headers["authorization"] for request in fake.seen] == [NEW_KEY]
 
 
 def test_the_other_key_of_a_pair_is_read_again_too(crew, remove):  # noqa: F811
@@ -618,15 +597,15 @@ def test_a_key_that_nothing_declares_is_not_let_go_for_one_that_is_not_known(cre
     assert "the one that applies instead is not known to work" in out and CAN_GO not in out
 
 
-@pytest.mark.parametrize("wins", [None, "fleet.yaml", "a stopped shell"])
+@pytest.mark.parametrize("wins", [None, "fleet.yaml", "a team line"])
 def test_a_key_that_nothing_declares_goes_from_the_one_bot_that_has_it(crew, own, remove, wins):  # noqa: F811
     """What reads it there is not known, so the bot counts as one that uses it."""
     own.write_text(key_line("RETIRED_KEY", NEW_KEY) + "\n")
     if wins == "fleet.yaml":
         crew.fleet.bots["writer"].env["RETIRED_KEY"] = "made-up-in-fleet-yaml"
     (crew.home / ".env").write_text("RETIRED_KEY=made-up-of-the-computer\n")
-    if wins == "a stopped shell":
-        crew.level.write_text(f"{STOPS}RETIRED_KEY=made-up-of-the-team\n")
+    if wins == "a team line":
+        crew.level.write_text(f"{UNSUPPORTED}RETIRED_KEY=made-up-of-the-team\n")
     crew.started("writer", **({"RETIRED_KEY": "made-up-in-fleet-yaml"} if wins == "fleet.yaml" else {}))
     out, shown = remove("yes", *([] if wins == "fleet.yaml" else [""]), words=("RETIRED_KEY", "--bot", "writer"))[1:]
     assert "  Needed by  not known: writer does not declare it, but something else may read it\n" in shown
@@ -635,16 +614,16 @@ def test_a_key_that_nothing_declares_goes_from_the_one_bot_that_has_it(crew, own
         assert "Restart" not in shown and CAN_GO in out
     else:
         assert ("  Instead    writer gets the key of this computer: " if wins is None else
-                "  Instead    what writer gets is not known: line 1 of ") in shown
+                "  Instead    writer gets the key of the team: ") in shown
         assert "  Restart    writer keeps the old key until it restarts" in shown and "  - writer runs with it." in out
 
 
-def test_where_a_whole_teams_shell_may_stop_that_is_said_of_an_undeclared_key_too(crew, own, remove):  # noqa: F811
+def test_an_unsupported_line_does_not_change_the_fallback_for_an_undeclared_key(crew, own, remove):  # noqa: F811
     _in_the_installations_own_folder(crew)
     (crew.home / ".env").write_text("RETIRED_KEY=made-up-of-the-computer\n")
     (crew.root / ".env").write_text("RETIRED_KEY=made-up-retired-key\n")
     assert "  Instead    lead, tester and writer get the key of this computer: " in remove("", words=("RETIRED_KEY",))[2]
-    (crew.root / ".env").write_text(f"{STOPS}RETIRED_KEY=made-up-retired-key\n")
+    (crew.root / ".env").write_text(f"{UNSUPPORTED}RETIRED_KEY=made-up-retired-key\n")
     assert "  Instead    lead, tester and writer get the key of this computer: " in remove("", words=("RETIRED_KEY",))[2]
 
 

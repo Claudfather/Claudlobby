@@ -208,7 +208,7 @@ def dispatch(args) -> CommandOutput:
     if args.runtime:
         return _runtime_audit(args, context)
 
-    report = validate(context.fleet, paths)
+    report = validate(context.fleet, paths, check_env_lines=True)
     if args.render:
         inventory, summary = _render_inventory(context, report)
     warnings = render_warnings(report)

@@ -79,11 +79,6 @@ def test_git_native_wrappers_use_current_binding_and_honest_provenance(git_nativ
     original_run=subprocess.run
     def native_run(argv,**kwargs):
         if argv[0]=='git':return original_run(argv,**kwargs)
-        if argv[:2] == ['bash', str(package.runtime_native / 'env-tiers.sh')]:
-            # The read-only resolver deliberately gets a sanitized tier context,
-            # not the admitted-runtime marker used for private CLI re-entry.
-            assert 'CLAUDLOBBY_NATIVE_ADMITTED' not in kwargs['env']
-            return original_run(argv, **kwargs)
         return run(argv,**kwargs)
     monkeypatch.setattr(fleet_reload.subprocess, 'run', native_run)
     if operation == 'reload':

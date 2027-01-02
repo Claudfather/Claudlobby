@@ -5,13 +5,25 @@ from __future__ import annotations
 import pytest
 
 from claudlobby.dotenv import read, written
+from claudlobby.standalone import env_files
 
 
 class TestRead:
     def test_an_embedded_single_quote_in_the_shell_form(self, tmp_path):
         env_file = tmp_path / ".env"
         env_file.write_text("""export TOKEN='it'"'"'s a string'\n""")
-        assert read(env_file) == {"TOKEN": "it's a string"}
+        assert read(env_file) == env_files.read(env_file) == {"TOKEN": "it's a string"}
+
+    def test_a_start_skips_only_unsupported_lines_and_keeps_literal_quotes(self, tmp_path):
+        path = tmp_path / ".env"
+        path.write_bytes(
+            b"  # comment\nA=one\nNO=$(private)\nBAD=value; false\n"
+            b"export SAVED=' | $() ` ; # '\nNO=\xff\nA= # empty wins\n"
+            b"BAD='unfinished\nLAST=ok"
+        )
+        skipped = []
+        assert env_files.read(path, skipped=skipped) == {"A": "", "SAVED": " | $() ` ; # ", "LAST": "ok"}
+        assert skipped == [3, 4, 6, 8]
 
     def test_read_skips_comments_and_blanks(self, tmp_path):
         env_file = tmp_path / ".env"

@@ -30,7 +30,7 @@ def _load_env(paths: Paths) -> None:
     what hand-edited .env files commonly use. One that is not text loads nothing
     and stops nothing: a shell reads it, so a bot can start with it."""
     try:
-        settings = dotenv.read(paths.env_file)
+        settings = dotenv.read(paths.env_file, keep_unresolved=False)
     except UnicodeDecodeError as exc:  # it names the file and the line
         log.warning("%s: its settings are not loaded", exc)
         return

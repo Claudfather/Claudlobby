@@ -17,6 +17,7 @@ import re
 import stat
 import subprocess
 import sys
+import threading
 import time
 from typing import Literal, Mapping
 from uuid import UUID
@@ -193,13 +194,18 @@ def _episode(marker, recipient, renotify, window, *, count):
     return rearm, (now, 0)
 
 
-def _run_channel(package, manager, channel, message, env, marker, episode, renotify, rearm, deadline, runner):
+def _run_channel(package, manager, channel, message, env, marker, episode, renotify, rearm, deadline, runner, incident=None):
     """One bounded attempt. Only success buys silence for this recipient."""
     def run(command):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise subprocess.TimeoutExpired(command, 0)
         return (runner or _run)(command, input=b"", env=env, timeout=remaining)
+
+    # A startup failure is rearmed by a successful read, never by elapsed
+    # time or a replacement manager. Both checks run under the channel lock.
+    if incident and marker is not None and marker.is_file() and marker.read_text().strip() == incident:
+        return ChannelOutcome("suppressed", True)
 
     if channel == "manager":
         env = {key: value for key, value in env.items() if key not in _ALERT_KEYS}
@@ -220,7 +226,7 @@ def _run_channel(package, manager, channel, message, env, marker, episode, renot
         recipient = "sha256:" + hashlib.sha256(f"{chat}|{directory}".encode()).hexdigest()
 
     saved = None
-    if marker is not None:
+    if marker is not None and not incident:
         try:
             decision = _episode(marker, recipient, renotify, rearm, count=episode == "recording_degraded")
         except (OSError, ValueError):
@@ -246,7 +252,7 @@ def _run_channel(package, manager, channel, message, env, marker, episode, renot
 
     if marker is not None and status != "failed":
         try:
-            _mark(marker, f"{recipient}|{rearm}")
+            _mark(marker, incident or f"{recipient}|{rearm}")
             if saved:
                 _mark(marker.with_name(marker.name + ".since"), f"{since}|{sent + 1}\n")
         except OSError:
@@ -292,8 +298,8 @@ def _send_channels(context: Context, package: PackageResources,
                    trusted_tiers: Mapping[str, str], episode: str,
                    at: datetime, component: str, request_id: str,
                    pane_s: float, chat_s: float, runner=None,
-                   label: str = "fleet-notify",
-                   channels: tuple[str, ...] = ("manager", "telegram")) -> RecordingAlertOutcome:
+                   label: str = "fleet-notify", incident: str | None = None,
+                   channels: tuple[str, ...] = ("manager", "telegram"), until: float | None = None) -> RecordingAlertOutcome:
     """One exact, independent manager/Telegram carrier path for fleet alerts."""
     env, sender = _environment(context, manager, trusted_tiers)
     if sender is not None and sender.manager_why:
@@ -320,7 +326,10 @@ def _send_channels(context: Context, package: PackageResources,
         if channel not in channels:
             outcomes.append(ChannelOutcome("unconfigured", None, "not_requested"))
             continue
-        deadline = time.monotonic() + (pane_s if channel == "manager" else chat_s)
+        now = time.monotonic()
+        deadline = now + (pane_s if channel == "manager" else chat_s)
+        if until is not None:
+            deadline = min(deadline, until)
         fd, lock_state = _acquire_episode_lock(state, context.fleet.name, channel, deadline,
                                                 episode)
         if lock_state == "contended":
@@ -330,8 +339,11 @@ def _send_channels(context: Context, package: PackageResources,
             continue
         marker = None if fd is None else state / f"{context.fleet.name}.{episode}_{channel}"
         try:
+            if incident and fd is not None:
+                # Last turn on this carrier. Success is still recorded only by the marker.
+                os.utime(fd)
             outcome = _run_channel(package, manager, channel, message, dict(env), marker, episode,
-                                   int(raw_renotify), int(raw_rearm), deadline, runner)
+                                   int(raw_renotify), int(raw_rearm), deadline, runner, incident)
         except _StartedFailure:
             outcome = ChannelOutcome("failed", None, "outcome_unverified")
         except (OSError, subprocess.SubprocessError):
@@ -350,6 +362,44 @@ def _send_channels(context: Context, package: PackageResources,
 # wait until another sender is done, and then goes in piece by piece. The chat is one request.
 _PANE_S = 30
 _CHAT_S = 8
+
+
+def page_start_failures(context: Context, pending: list[tuple[str, str, str]], *, until: float) -> None:
+    """Keep each carrier serial and independent, serving deferred bots first next pulse."""
+    from .env_tiers import read_tiers
+    from .message_context import _transport
+    from .standalone.env_files import read
+
+    manager = _transport(context, context.fleet.manager)
+    trusted = {}
+    for row in read_tiers(context.paths, bot_name=context.fleet.manager, fleet_name=context.fleet.name):
+        if row.exists:
+            trusted.update((key, value) for key, value in read(row.path).items() if key in _TIER_KEYS)
+
+    def deliver(channel: str) -> None:
+        def last_turn(item):
+            lock = manager.root / "state/recording-alerts" / f"{manager.fleet}.start_env_{item[0]}_{channel}.lock"
+            try:
+                return lock.lstat().st_mtime_ns
+            except OSError:
+                return 0
+
+        for bot, incident, message in sorted(pending, key=last_turn):
+            if time.monotonic() >= until:
+                print(f"fleet-pulse: startup alerts pending on {channel} at deadline", file=sys.stderr)
+                break
+            try:
+                _send_channels(context, context.paths.package, manager, message=message, trusted_tiers=trusted,
+                               episode=f"start_env_{bot}", incident=incident, channels=(channel,),
+                               at=datetime.now(timezone.utc), component="start_env_skipped", request_id=incident,
+                               pane_s=_PANE_S, chat_s=_CHAT_S, until=until)
+            except Exception as exc:
+                print(f"fleet-pulse: {bot} {channel} startup alert unresolved ({type(exc).__name__})", file=sys.stderr)
+
+    pane = threading.Thread(target=deliver, args=("manager",))
+    pane.start()
+    deliver("telegram")
+    pane.join()
 
 
 def send_fleet_notification(context: Context, package: PackageResources,
