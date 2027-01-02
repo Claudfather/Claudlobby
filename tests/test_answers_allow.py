@@ -78,7 +78,9 @@ def test_one_card_and_its_yes_let_the_person_answer(press):
     assert line.startswith("answer the questions of this team's bots from the website, as paired-owner, for owner ")
     assert line.endswith("; " + answers_allow.LIMITS)
     assert taken == "A bot takes an answer as your own words, and as a yes to what it asked."
-    assert lasts == "It lasts until it is taken back in this computer's terminal, with `claudlobby host owner revoke-answers`."
+    # The whole line a person can type: the command alone asks for a team, so the card gives this team's name.
+    assert lasts == ("It lasts until it is taken back in this computer's terminal, with "
+                     "`claudlobby host owner revoke-answers --target-fleet example`.")
     # Written for the person, the name and the team of the permission for messages, which stays as it was.
     answers = press.held("answer")
     assert (answers.owner, answers.fleet_uid, answers.actor_uid, answers.actor_alias) == (

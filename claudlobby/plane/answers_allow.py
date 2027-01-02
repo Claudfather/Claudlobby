@@ -14,7 +14,8 @@ it is refused, and nobody is registered here.
 - ``AnswersAllowed.allow`` runs at the yes: the check and the write are one transaction, so nothing is written
   under a card that no longer holds.
 
-Nothing here takes the permission back: ``host owner revoke-answers`` does, and ``host owner revoke-messages`` with it.
+Nothing here takes the permission back: ``host owner revoke-answers --target-fleet NAME`` does, and ``host owner
+revoke-messages --target-fleet NAME`` with it.
 """
 from __future__ import annotations
 
@@ -30,7 +31,9 @@ CARD_KEYS = ("alias", "app_user_id", "effects", "expires_at", "fleet", "host_uid
 DOES = "answer the questions of this team's bots from the website, as {name},"
 LIMITS = "an answer approves nothing: a merge, a deployment, spending and a deletion keep their own approval"
 TAKEN = "A bot takes an answer as your own words, and as a yes to what it asked."
-LASTS = "It lasts until it is taken back in this computer's terminal, with `claudlobby host owner revoke-answers`."
+#: The whole line to type, with the team's name in it: a person knows no other name for the team.
+LASTS = ("It lasts until it is taken back in this computer's terminal, with "
+         "`claudlobby host owner revoke-answers --target-fleet {fleet}`.")
 
 
 def _held(access, conn, owner, fleet_uid, action):
@@ -85,7 +88,7 @@ def plan_answers(access, package, fleet):
     plan.expires_at = access._now() + PLAN_SECONDS
     does = DOES.format(name=messages.actor_alias.removeprefix("human:"))
     card = {"fleet": fleet, "alias": messages.actor_alias, "expires_at": plan.expires_at, **for_whom(link, does, LIMITS)}
-    card["effects"] = [*card["effects"], TAKEN, LASTS]
+    card["effects"] = [*card["effects"], TAKEN, LASTS.format(fleet=fleet)]
     plan.card = with_names(card, root, package.installation, ())
     return plan
 

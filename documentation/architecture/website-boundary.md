@@ -404,7 +404,7 @@ then written for the person that
 the team's permission for messages holds, in one transaction with the check that the owner, the link, the committed configuration
 and that permission are still what the card stood on; the answer is `answers_allowed`. Nobody is registered, no update is
 dispatched and no bot restarts. Where answers are allowed already there is no card. No intent takes the permission back:
-`host owner revoke-answers` does, at the computer.
+`host owner revoke-answers --target-fleet NAME` does, at the computer, with the team's name.
 
 Each of these intents may be the first guide a page sends to a started computer
 ([intent-first](owner-ssh-carrier.md#the-computer-run)).

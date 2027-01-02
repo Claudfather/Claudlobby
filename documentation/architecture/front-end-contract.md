@@ -841,8 +841,9 @@ endings, and `not-allowed` in `actions/answer` is what the session says before.
   questions that wait already, and every device the person connects. It answers no approval: those keep
   [their own run](#runs). It is written for the person and the name that the team's permission for messages holds, and for
   nobody else.
-- **It lasts until it is taken back at the computer:** `claudlobby host owner revoke-answers`, or `revoke-messages`, which ends both.
-  No run takes it back, so say where that is done.
+- **It lasts until it is taken back at the computer:** `claudlobby host owner revoke-answers --target-fleet NAME` with the team's
+  name, or `revoke-messages --target-fleet NAME`, which ends both. The card's third sentence is the first line whole, with this
+  team's name in it. No run takes it back, so say where that is done.
 - **The answer is `answers_allowed`** with the `fleet`. Where answers are allowed already, under whatever name, it comes with no
   card.
 - **Refused before the card,** beside `not_here`, `not_started` and `setup_denied`: `no_team`; `messages_not_allowed` when the
