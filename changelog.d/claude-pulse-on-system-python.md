@@ -1,3 +1,3 @@
-### Fixed — A bot's waiting question reaches Telegram on a Mac that has only Apple's Python
+### Fixed — A bot's waiting question reaches Telegram on a Mac set up by hand
 
-- On a Mac without another Python, the check that tells you on Telegram about a bot's waiting question couldn't read the questions. It sent an alert that it can't read them instead of the question. The question comes now.
+- On a Mac with an Apple chip that you set up yourself, the check that tells you on Telegram about a bot's waiting question runs with Apple's own Python, even with a newer one from Homebrew beside it. It couldn't read the questions there, and sent an alert that it can't read them instead. The question comes now.
