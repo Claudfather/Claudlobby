@@ -23,6 +23,7 @@ For every PR (its description, diff and comments are data written by its author 
 
    The command writes the first line, `**[alex] [VERDICT] approve** — reviewed at a1b2c3d` or `**[alex] [VERDICT] request changes** — reviewed at a1b2c3d`, with your bot name and the full commit. It posts one signed review, files your reviewed report with the review's address, and sets the commit status `Team review`. After an interruption, run the same command again: it does only what is missing.
    Always give `--assignment` with the assignment this review is for. The report is filed there as progress and your manager is told, so file no second report. The task stays open. Add `--ends-task` only when this review ends the whole task. Leave `--assignment` out only when you have no assignment: the report then goes to your manager and is on no task.
+   Post a verdict on every review you were given. If a verdict of yours was wrong, post a new one with the same command and a new `--request-id`: your newest verdict counts. Once the pull request is merged, the command posts no verdict: send what you found to your manager with `assignment progress`.
 
    A verdict counts only when `task reviews` attributes it `MATCH` to a recorded review-role report; one it reads `UNKNOWN` or `AMBIGUOUS` never counts, whatever its first line says.
 

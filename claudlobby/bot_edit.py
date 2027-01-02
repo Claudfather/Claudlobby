@@ -33,6 +33,7 @@ import yaml
 from .bot_add import _permissions, _unused, splice_bot
 from .commands.setup import OPENING_RULE
 from .composer import WORKER_SUDO_DENY
+from .context import Context
 from .git_projects import PROJECTS_FOLDER
 from .git_update import MissionConflict, UpdateBusyError, UpdateError, _digest, public_mission_outcome
 from .mission_edit import (
@@ -342,7 +343,13 @@ def _rights(prior, spliced, team, name, paths, grows, led=None):
     told = {bot: files(spliced, home) for bot, home in homes.items()}
     kept = frozenset(deny_rules(team.bots[team.manager].projects, lead=True)) if grows else frozenset()
     folder = homes.pop(name)
-    _permissions(folder, after, team.bots[name], paths)
+    if team.bots[name].agent_cli != "claude":
+        raise TeamAddRefused("permissions", "This card only describes Claude permissions.", [name])
+
+    def read(file):
+        return after(file), spliced.changes[str(file)].after["mode"]
+
+    _permissions(folder, read, Context(paths, team, {}, name))
     others = []
     for bot, home in sorted(homes.items()):
         if bot == led:

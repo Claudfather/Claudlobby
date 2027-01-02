@@ -1502,7 +1502,7 @@ def test_a_skill_tier_the_install_cannot_translate_refuses_the_plan(staging_case
         config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
 
 
-def _published_settings(case, previous=None):
+def _published_settings(case, previous=None, *, channel=True):
     """A committed render, including the registry and native placement the updater supplies."""
     from uuid import uuid4
     from claudlobby.active_config import publish_current_config
@@ -1522,10 +1522,13 @@ def _published_settings(case, previous=None):
     publish_current_config(current, installation=installation, expected_previous=None)
     # This is the only staged file that is also an input of the next render.
     access = Path.home() / composer.telegram_channel_rel("primary_worker") / "access.json"
-    change = _changes(previous)[access]
-    access.parent.mkdir(parents=True, exist_ok=True)
-    access.write_bytes(previous.content(change))
-    access.chmod(change.after["mode"])
+    if channel:
+        change = _changes(previous)[access]
+        access.parent.mkdir(parents=True, exist_ok=True)
+        access.write_bytes(previous.content(change))
+        access.chmod(change.after["mode"])
+    else:
+        assert access not in _changes(previous)
     record = dict(request_id=str(uuid4()), target=previous.revision, candidate_config=current,
                   phase="done", config_fingerprint=previous.fingerprint, config_committed=True,
                   maintenance=False, git_complete=True, finalized=True, health_errors={},
@@ -2376,7 +2379,10 @@ def _switches_asked_for(monkeypatch):
             at_work[-1].add(flag)
         return resolves_to(cascade, flag, value)
     monkeypatch.setattr(env_tiers, "resolves_to", asks)
-    for name in ("render_bot_files", "compose_fleet_timers", "compose_host_timers"):
+    # Stage one bot's settings and equipment under the same switch observation,
+    # whichever CLI the fleet selects.
+    monkeypatch.setattr(config_staging, "_bot", watched("bot", config_staging._bot))
+    for name in ("compose_fleet_timers", "compose_host_timers"):
         monkeypatch.setattr(composer, name, watched(name, getattr(composer, name)))
     return asked
 
@@ -2424,7 +2430,7 @@ def test_the_recorded_switches_are_the_ones_the_units_and_bot_files_carry(stagin
             del expected["PLANE_EMIT_ENABLED"]  # read by the first team's registry scan; no unit is told a 0
         assert _carried(plan, [paths.runtime_fleet / "timers"],
                         [paths.bot_runtime(f"{name}-{bot}") / "bot.conf" for bot in ("manager", "worker")]) == expected
-    for renderer, scope in (("render_bot_files", "fleet"), ("compose_fleet_timers", "fleet"),
+    for renderer, scope in (("bot", "fleet"), ("compose_fleet_timers", "fleet"),
                             ("compose_host_timers", "host")):
         assert asked[renderer] and asked[renderer] <= set(composer.ENV_SWITCHES[scope]), renderer
 

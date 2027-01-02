@@ -137,11 +137,12 @@ def test_a_bot_joins_on_one_card(join):
         "fleet": TEAM, "lead": "dee",
         "bot": {"name": "sol", "shown": "Sol", "from": "cast.sol", "own_job": False, "model": "sonnet", "voice": None,
                 "does": "looks", "job": "Checks how pages look and read, and suggests changes."},
-        "can": ["Run commands on this computer under your account.", "Look things up on the web.",
+        "can": ["Run commands on this computer as example.", "Look things up on the web.",
                 "Write to the others and hand work on."],
         "asks_first": ["deploying", "spending money", "deleting data", "sending a message to anyone outside the team"],
         "connected": "No inbox, calendar, shop or account is connected for it.",
         "nobody_checks": False, "nobody_changes": False, "leads": [], "project": None,
+        "runs_as": {"account": "example", "team_account": False, "administrator": "not_seen"},
         "others": [{"bot": "dee", "can": ["Start, stop and look after the new bot."], "no_longer": []}],
         "names": {"teams": {TEAM: "Online store"}, "bots": {f"{TEAM}/{name}": shown for name, shown in (
             ("dee", "Dee"), ("rhea", "Rhea"), ("zoe", "Zo\u00eb"))}}}

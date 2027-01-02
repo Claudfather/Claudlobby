@@ -318,10 +318,23 @@ say, or already does 8 of these.
 
 **Permission:** the start of a new team allows messages. `context` goes through three answers on the way: 503
 `unavailable` while the bots are being made, 403 `denied` until messages are allowed, then 200. The 200 can come
-while `team.start.state` in `setup/state` still reads `launching`, so `context` decides whether a person can write, and
+while `team.start.state` in `setup/state` still reads `launching`: the computer allows messages as soon as the team's
+lead is up, while the other bots still start. So `context` decides whether a person can write, and
 `team.start.state` only words a refusal: `launching` means wait, and `goal_unsent` or `unfinished` means one more
 team run, with no goal. With `running`, a 403 is a real no. The 409 `messages_pending` comes only from `context`,
 while an older guided setup's launch is finishing.
+
+- **While it reads `launching`, offer only the lead, or a bot that `presence` shows up.** Neither the 200 nor
+  `running` says that a bot is up: `presence` does, bot by bot. A message to a bot that has not started yet is
+  saved and not sent. It answers `recorded` and stays so (`recorded-and-the-send-failed` in `actions/message`),
+  nothing holds it back for later, and the same `request_id` sends nothing again: writing once more takes a new
+  press, with a new id, when the bot is up.
+- **In the first seconds a message to the lead can answer `recorded` too,** because the lead is still in its own
+  first turn and takes the message after it. Say "saved, not confirmed", as for any `recorded`. A second press
+  under a new id can then arrive as well.
+- **`failed` can come with messages allowed or not.** With a 200, a bot did not come up, or the start was cut off,
+  after the lead was let in: show the failure and its `bots`, and leave the message box open. With a 403, the
+  lead never came up, or the start failed before it was let in. `context` says which of the two it is.
 
 Nudges and feedback are allowed only in the computer's terminal, with `claudlobby host owner allow-actions`. Answers are allowed
 there, too: `claudlobby host owner connect` asks for them together with messages, and later for teams that have only messages.
@@ -514,7 +527,10 @@ them again, and the list stays as it is until then. An empty list doesn't mean t
 is: the start stopped before it could tell, or something other than a bot is down. `line` says what is known.
 
 **After a yes, watch `state`.** `team.start.state` goes from `launching` to `running`: the computer allows messages
-and sends the goal, if there is one, by itself. `running` only says that this is over. `team.start.goal.state` says
+and sends the goal, if there is one, by itself. It allows messages as soon as the team's lead is up, which can be
+while the state still reads `launching` and the other bots start, and sends the goal once every bot is up. So ask
+`context` from the yes on, and open the message box on its 200 (Permission, under [Actions](#actions), says whom to
+offer then). `running` only says that this is over. `team.start.goal.state` says
 what became of the goal, `team.start.live` whether any bot is up, `team.start.down` which bots were found down, and
 the message `context` whether a person can write. `goal_unsent`, or `unfinished` when there was no goal, means that
 the bots were started and nobody is finishing the start. Offer one more team run then, **with no `goal`**: its card sends the goal the computer kept, and
@@ -563,6 +579,7 @@ connection. All but `run_team`, `settings`, `add_bot`, `set_lead` and `take_off`
 - **Setting a computer up again.** After `incomplete` with the relation `other`, after `blocked`, and after a first start that didn't finish, setup asks `start-again-status`: straight away for a start of another version than the page's, where it never sends `update-continue`, and only after a failed `update-continue` for one of its own. It offers it only on `eligible`: the cases of `runs/start-again`. A removal that was cut off is `a-removal-was-cut-off` in both files: `blocked` in `runs/check`, `eligible` in `runs/start-again`, and one more press finishes it. A first start that didn't finish well is `eligible` for a page with another version, like `a-start-was-never-handed-over`; on Linux also when parts of it run, which are stopped and removed. `a-start-that-finished` is not, and has [a sentence of its own](owner-ssh-carrier.md#starting-again-on-a-computer-that-never-started). Every code: [what start again answers](owner-ssh-carrier.md#starting-again-on-a-computer-that-never-started).
 - **Before an update** the website looks first, and starts it only when nothing else has to come first: `an-update-can-start` and `setup-has-to-come-first` in `runs/check` show both, with every field it goes by. It follows an update that already runs only when that goes to its own version.
 - **An update can close itself:** it was refused while it was being prepared, or its wait for the bots ran out. Nothing was stopped, and the update before it is on record again. The page learns it by sending `closed_version`: `an-update-closed-itself` in `runs/check`, `refused-and-closed` and `that-one-was-closed` in `runs/update`. Every value: [Asking about an update that closed itself](owner-ssh-carrier.md#asking-about-an-update-that-closed-itself).
+- **Which bots are up while a team starts.** `units` counts services and timers together, so it can't say "1 of 3 bots is up". The page learns it by sending `bots_version`: `update.bots` is then null or a list of the bots that this start or update brings up, in the order the computer takes them, each with a `state` of `up`, `not_yet` or `failed`: `a-start-before-its-bots-come-up`, `a-start-with-its-lead-up` and `a-start-that-left-a-bot-down` in `runs/check`. Null means "can't tell", never "none is up": say nothing of the bots then. "1 of 3" is the number of `up` over the length of the list. `fleet` and `bot` are short names: show what the start's card has beside them (`shown` beside `name` for a team a person put together, a member's `title` beside its `id` for the first team), and for a bot that no card names, as an update of a whole computer lists them, its short name. `up` is what the update saw when it started the bot or found it started, not a look at it now, so go by `presence` as soon as the page can read it. Every value, and how long a list fits: [Asking which bots are up](owner-ssh-carrier.md#asking-which-bots-are-up).
 - **An update or a check** has a screen of its own on the website's page. `what-the-page-shows` in `runs/update` lists its states. After an update starts, the page looks again after 2, 4, 8 and 16 seconds, then every 5, and stops looking by itself after 10 minutes.
 - **On the command line:** `host update status`, `host update apply` and `host update continue` match `check` and `update`, `fleet setup` starts a team, and `task permission approve` or `decline` answers an approval (`task permission show` gives what they need). `fleet stop`, with `--now` or `--cancel`, and `fleet start` match `run_team`. `config mission preview` and `recompose` match `mission`. No command matches `link` or `project`.
 
@@ -871,6 +888,24 @@ and every code the choices can be refused with.
 - **Offer Start only while `state` has `team.choices`,** and it is at least the `form` you send. A computer that leaves it
   out is older: offer its update instead. The number is the highest form it can start, so it can start every form up to
   that one, and a later form needs no new key.
+- **`runs_as` says which account the bots' commands run in,** always with these three keys. `account` is its name: 1 to
+  32 of the characters `A-Z a-z 0-9 . _ -`, or null for any other name, which the computer never cuts or rewrites.
+  `team_account` is true only when the root step of the website's setup notes that it prepared this account as the bots'
+  own, and `account` is then `claudlobby`; a computer set up by hand has false, whatever the account is called.
+  `administrator` is `not_seen` unless the account is in an administrator group; then it is `free` when the account acts
+  as administrator without a password, so a bot could, and `password` when it needs its password. The computer asks only
+  about an account in such a group, so rights that a rule gives an account by its name alone read `not_seen`.
+- **No value of `runs_as` means that an account has no administrator rights,** and a page never says so, nor that an
+  account was set up without them. The computer can't see that without root. Where `team_account` is true, a page may
+  say what the setup did: it made this account the bots' own, made sure it is in no group but its own and found no
+  sudo rule that names it. That was one look at setup: a rule that reaches the account another way (for
+  everybody, by its number, through an alias), or a later one, doesn't show in it.
+- **The first line of `can` says it in a sentence that is true on every computer:** "Run commands on this computer as
+  NAME.", with "account number N" in place of the name where `account` is null. After it comes nothing, or ", which has
+  administrator rights without a password", or ", which has administrator rights behind its password". The card of
+  [one more bot](#one-more-bot-for-a-team) has `runs_as` and this line too. An older computer has no `runs_as`.
+- **A yes to a team's start stands on the `runs_as` its card showed.** The computer doesn't look at the account again
+  for it.
 - **Form 2 asks for answers too.** It is form 1 with `"answers": true`, and no other value. The card then has `answers:
   true`: say before the yes that the person can write to the team's bots and answer their questions from here. The one yes
   allows both under the card's name, or neither. It approves nothing: a merge or another request keeps its own card. Form
@@ -887,6 +922,11 @@ and every code the choices can be refused with.
   added later says `plan_changed` for the same thing.) On the computer it stays open for as long as the run may
   last, 30 minutes; the website's page has to leave it open that long too.
 - **The mission is not a message.** Nothing is sent for the person. The lead greets them and asks what to do first.
+- **The person can write before every bot is up.** `context` can answer 200 while `team.start.state` still reads
+  `launching`: the computer allows messages as soon as the lead is up, and the lead's greeting can arrive then. While
+  it reads `launching`, write only to the lead, or to a bot that `presence` shows up. `failed` can come with messages
+  allowed (a bot did not come up after the lead was let in) or not (the lead never came up). The Permission paragraph
+  under [Actions](#actions) has the rest.
 - **Asked twice:** a `team_id` whose start still stands ends as `already_started`, before the choices are looked at. So the same
   id with other choices says it too, and nothing is written. It has the `team` and where its `start` is: `launching`,
   `running` or `unfinished`. With a new `team_id`, another first team answers `busy` while it launches, `team_exists` once it
@@ -929,6 +969,7 @@ or are one look at something that moves. Every example file lists its own under 
 | --- | --- |
 | `presence`, and the counts made from it | The last heartbeat, a look at the terminal, what Claude answered the bot last and, for a bot that isn't running, the computer's record of a stop. |
 | `team.start.live` | A look at the terminals: `up` when one of the team's is. `team.start.down` names the bots found down, also then. A look that timed out reads the same as a bot that is down. `team.start.state: running` only means the start finished. |
+| `update.bots[].state` in a check | What the start or update wrote down when it had started the bot, or found it started: `up` means it saw the bot ready then, not that the bot is up now. It stays as it ended until another update is on record. The bots are written down one after the other, so one that is ready early reads `not_yet` until the ones ahead of it are through. |
 | `provider.state` | `linked`: a sign-in line is saved, and the computer knows of no bot that started with it and was refused. Claude may still turn it down at the next message, and a team folder nobody can open hides every refusal here. `signed_out`: a bot that started with it was refused, and no other bot's running session has used a tool on it since; a stopped bot counts too. `signed_out_since` says when. It reads `linked` again once a new one is saved, or while another bot's running session has used a tool on this one since; it can read `signed_out` again after that bot restarts, until its next tool call. Here `signed_out_since` is left out in every other state; in `presence` it is null. |
 | `attention`, `attention_reason`, `stale_tier`, `overdue` | Rules over times. Only `escalated` and `permission_pending` wait for the person. A request nobody can approve any more, because its task ended or moved on, no longer counts. |
 | `default` team | The one with the newest message, or the first by name. Nobody chose it. |
@@ -1155,9 +1196,10 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | an answer card's `review.state`, `review.verdict` | `found`, *`none`*; `approve`, *`changes`*, *`unclear`*, *null* when there is none |
 | a request's `kind` | `merge`, `deploy`, `delete`, *`spend`* |
 | `preview_state` | `none`, `ready`, *`preparing`*, *`expired`*, *`failed`*; left out after a launch, and when the plan can't be shown |
-| an update's `phase`, and `launch` and `receipt`'s `state` | `quiesce`, `environment`, `done`, *`prepare`*, *`git`*, *`publish`*, *`migrate`*, *`commit`*, *`restore`*; for `launch` and `receipt` also *`unknown`* |
+| an update's `phase`, and `launch` and `receipt`'s `state` | `quiesce`, `environment`, `restore`, `done`, *`prepare`*, *`git`*, *`publish`*, *`migrate`*, *`commit`*; for `launch` and `receipt` also *`unknown`* |
 | `state` and `relation` of an update or a check | `absent`, `recorded`, `updating`, `refused`, *`unavailable`*; `same`, `other` (the computer is behind, or elsewhere), *`ahead`* (the version asked about is an older one the computer already contains), null when nothing is installed |
-| `update.kind`, `runner`, `outcome` in a check | `update`, *`start`*, *`first_team`*, *`addition`* (a team's start); `entered`, `finished`, *`pending`*, *`none`*; null, *`finished`*, *`unfinished`*, *`refused`* |
+| `update.kind`, `runner`, `outcome` in a check | `update`, `first_team`, *`start`*, *`addition`* (a team's start); `entered`, `finished`, *`pending`*, *`none`*; null, *`finished`*, *`unfinished`*, *`refused`* |
+| `update.bots` in a check, and a bot's `state` there | null ("can't tell", never "none is up") or a list, only when asked for with `bots_version`; `up`, `not_yet`, `failed` |
 | `setup`, `interpreter`, `ingress`, `system` in a check | `started`, *`in_use`*, *`untouched`*; `same`, *`changed`*; `exact`, *`differs`*, *`unknown`*; `settled`, `unsettled`, *`optional`* (good enough for an update). All null when nothing is installed; the last two are there only when asked for |
 | why an update is refused | `not_prepared`, `already_current`, `update_in_progress`, `no_such_request`, *`existing_installation`*, *`installed_changed`*, *`not_forward`*, *`needs_reset`*, *`edits_pending`* (team files there have edits that aren't in use yet), *`nothing_to_continue`*, *`not_continuable`* |
 | `exit` | `0` answered, *`2`* not well formed, `4` refused, *`6`* the computer can't say |
