@@ -75,7 +75,7 @@ def _card_finish_ready():
 # when a team start's own card said so, and the card's goal sent once to the lead),
 # exactly once, and asks for nothing else.
 #
-# WAITS FOR THE OWNER'S WORD: whether "exactly once" means each effect once, or one single run.
+# "Exactly once" means each effect once, not one single run (the owner's reading, 2027-01-01).
 # The threat model above stands: an operator terminal is a usability/accident boundary, not same-UID
 # isolation, and processes with the operator's privileges can edit the same authority files. So any
 # process of this account may start that one finish (``_unattended_finish``); the operator gate does
