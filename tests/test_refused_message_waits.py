@@ -332,6 +332,36 @@ def test_refused_instructions_end_with_their_assignment(desk):
     assert "did not go in: its assignment was withdrawn." in text
 
 
+def test_refused_instructions_past_their_deadline_are_an_error_at_once(desk):
+    """The framework types none after their deadline, so their sender must not read that they wait."""
+    desk.due(time.time() - MINUTE)
+    with pytest.raises(CommandFailure) as error:
+        desk.refused("the brief", how="deliver")
+    assert error.value.error.code == "delivery_failed" and error.value.data["reason"] == HELD
+    assert desk.copies() == [] == desk.files() == desk.typed and desk.state() == "not_in"
+    desk.place = "empty"
+    assert desk.deliver(request_id=desk.request_id, retry_uncertain=True)["delivery"] == "received"
+    assert desk.typed == ["the brief"] and desk.recorded() == 1
+
+
+def test_instructions_past_their_deadline_go_in_now_and_wait_behind_nothing(desk):
+    desk.refused("start")
+    desk.due(time.time() - MINUTE)
+    desk.place = "empty"
+    assert desk.deliver("the brief")["delivery"] == "received" and desk.typed == ["the brief"]
+
+
+def test_refused_instructions_that_newer_ones_replaced_are_an_error_at_once(desk):
+    with pytest.raises(CommandFailure):
+        desk.refused("the first", how="deliver", reason=SESSION_ABSENT)
+    first, desk.place = desk.request_id, "empty"
+    assert desk.deliver("the second")["delivery"] == "received"
+    with pytest.raises(CommandFailure) as error:
+        desk.refused("the first", how="deliver", request_id=first, retry_uncertain=True)
+    assert error.value.error.code == "delivery_failed" and error.value.data["reason"] == HELD
+    assert desk.copies() == [] == desk.files() and desk.typed == ["the second"]
+
+
 def test_instructions_to_a_bot_that_is_down_are_an_error_at_once(desk):
     with pytest.raises(CommandFailure) as error:
         desk.refused("the brief", how="deliver", reason=SESSION_ABSENT)

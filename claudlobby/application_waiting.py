@@ -104,11 +104,19 @@ def _cannot_wait(route, now: float) -> str | None:
     return None
 
 
-def _keep_for_the_box(route, *, body, **message) -> None:
-    """``message`` is planned_restart.message_copy's."""
-    waiting_messages.keep(
-        route.selected.paths.root, {**planned_restart.message_copy(route, body=body.text, **message), "held_for": "box"},
-        team=route.peer_context.fleet.name, bot=planned_restart.bot_of(route.peer.alias), minutes=WHEN_IDLE_MINUTES)
+def _for_the_box(route, *, body, message_id: str | None = None, **message) -> dict | None:
+    """The copy of this message that waits for the recipient's input box, or None when the framework would not type it
+    later. Then its sender has to know now. ``message`` is planned_restart.message_copy's."""
+    now = time.time()
+    copy = {**planned_restart.message_copy(route, body=body.text, message_id=message_id, **message), "held_for": "box"}
+    if _cannot_wait(route, now) is not None or _over(route.selected.paths.root, copy, since=now, now=now) is not None:
+        return None
+    return copy
+
+
+def _keep(route, copy: dict) -> None:
+    waiting_messages.keep(route.selected.paths.root, copy, team=route.peer_context.fleet.name,
+                          bot=planned_restart.bot_of(route.peer.alias), minutes=WHEN_IDLE_MINUTES)
 
 
 def behind_its_own(route, **message):
@@ -120,23 +128,23 @@ def behind_its_own(route, **message):
     sender = route.origin.bot_id, route.origin.fleet.name
     older = any(waiting_messages.named(path).sender == sender and waiting_messages.for_the_box(path)
                 for path in waiting_messages.waiting(route.selected.paths.root, team).get(bot, ()))
-    if not older or _cannot_wait(route, time.time()) is not None:
+    if not older or (copy := _for_the_box(route, **message)) is None:
         return None
-    return lambda message_id: _keep_for_the_box(route, message_id=message_id, **message)
+    return lambda message_id: _keep(route, {**copy, "message_id": message_id})
 
 
 def keep_refused(route, reason: str | None, **message) -> bool:
     """The recipient's input box refused this message, and nothing of it was typed. Keep it until the box takes it. False
-    when it cannot wait: no bot sent it, what refused it does not pass by itself, or nothing would deliver it later. Then
-    its sender has to know now."""
+    when it cannot wait: no bot sent it, what refused it does not pass by itself, or it would not go in later. Then its
+    sender has to know now."""
     from .message_transport import PASSING
 
     if reason not in PASSING or route.origin is None or route.origin.bot_id is None:
         return False
     try:
-        if _cannot_wait(route, time.time()) is not None:
+        if (copy := _for_the_box(route, **message)) is None:
             return False
-        _keep_for_the_box(route, **message)
+        _keep(route, copy)
     except (OSError, ValueError) as exc:
         _log(f"{message['message_id']}: no copy of it could be kept: {type(exc).__name__}: {exc}")
         return False
@@ -190,8 +198,9 @@ def _deliver(route, item: dict, *, ended: str | None = None):
                  **({} if item.get("notes") is None else {"notes": item["notes"]}))
 
 
-def _over(root: Path, path: Path, item: dict, now: float) -> str | None:
-    """Why the instructions in this copy must not go in any more, or None. A read that fails ends no wait."""
+def _over(root: Path, item: dict, *, since: float, now: float) -> str | None:
+    """Why the instructions in this copy, which waits since ``since``, must not go in any more, or None. A read that fails
+    ends no wait."""
     from . import assignment_delivery
     from .plane.db import connect_ro, db_file
     from .task_queries import show_assignment
@@ -202,9 +211,9 @@ def _over(root: Path, path: Path, item: dict, now: float) -> str | None:
         with closing(connect_ro(db_file(root))) as conn:
             return assignment_delivery.no_longer_wanted(
                 conn, show_assignment(conn, item["assignment_id"], fleet_uid=item["fleet_uid"]), item["message_id"],
-                since=waiting_messages.named(path).at, now=now)
+                since=since, now=now)
     except Exception as exc:
-        _log(f"{path}: {type(exc).__name__}: {exc}")
+        _log(f"{item['request_id']}: {type(exc).__name__}: {exc}")
         return None
 
 
@@ -455,7 +464,7 @@ def watch(selected, admission, *, seconds: float = 55, now=time.time, clock=time
                     for path in paths:
                         if path not in ended and path not in asked:
                             asked.add(path)
-                            if why := _over(root, path, items[path], now()):
+                            if why := _over(root, items[path], since=waiting_messages.named(path).at, now=now()):
                                 ended[path] = why
                     todo = list(ended)
                     # Behind a refused message whose try broke off, its sender's others wait for the next minute too.
