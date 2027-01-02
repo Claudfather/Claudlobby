@@ -58,3 +58,37 @@ def test_a_wait_that_sees_no_ready_line_ends_at_its_limit_to_the_second(tmp_path
 def test_a_ready_line_ends_the_wait_half_a_second_after_it_is_written_at_the_latest(tmp_path, kind, outcome):
     """For a bot with a channel and for one without: the line comes during the third wait, and the look after it finds it."""
     assert wait(tmp_path, 7, kind, during=3) == (0, outcome, [HALF] * 3)
+
+
+# As WAIT, for a bot that never gets ready and whose log holds a line ($6) that makes the wait look further each
+# time: $7 is that further look (a function of lib-common.sh), replaced here by one that notes each call in $8 and
+# decides nothing.
+SIDE_LOOK = f"""
+bot=$2 naps=$3 looks=$8
+sleep() {{ echo "$1" >> "$naps"; }}
+eval "$7() {{ echo look >> \"\$looks\"; $9; }}"
+echo "t $6" >> "$bot/logs/startup.log"
+if wait_bridge_ready "$bot" "$4" {FENCE} "$5"; then rc=0; else rc=$?; fi
+echo "$rc ${{WAIT_BRIDGE_READY_OUTCOME:-none}}"
+"""
+
+
+@pytest.mark.parametrize("line, look, answers", [
+    ("BRIDGE_MISSING no_token — escalated", "bot_token_state", "echo unknown"),
+    ("FIRST_USE a screen", "bot_first_use", "true"),
+])
+def test_the_looks_that_start_other_programs_keep_their_pace_of_three_seconds(tmp_path, line, look, answers):
+    """A bot that never gets ready is read twice a second, and asked about its token or its first-use screen only at
+    every sixth look, the first included: at 0, 3 and 6 seconds of a limit of 7, as before the wait got finer."""
+    bot, naps, looks = tmp_path / "bot", tmp_path / "naps", tmp_path / "looks"
+    (bot / "logs").mkdir(parents=True)
+    (bot / "logs" / "startup.log").write_text(f"t {FENCE}\n")
+    (tmp_path / "home").mkdir()
+    naps.touch()
+    looks.touch()
+    r = subprocess.run(["bash", "-c", '. "$1"\n' + SIDE_LOOK, "_", str(LIB_COMMON), str(bot), str(naps), "7", "channel",
+                        line, look, str(looks), answers],
+                       env=constructed_env(HOME=tmp_path / "home"), capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split() == ["1", "none"]
+    assert naps.read_text().split() == [HALF] * 14 and looks.read_text().split() == ["look"] * 3

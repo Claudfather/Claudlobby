@@ -2235,6 +2235,12 @@ wait_bridge_ready_state() {
 # second of the line. The ceiling is counted in those half seconds: <ceiling_s>
 # of waiting is exactly twice as many waits, whatever the number. The step was
 # 3 s before, so a ready bot was seen up to 3 s late and a ceiling of 7 waited 9.
+# Only the read of the log runs at every look. The two looks that start other
+# programs (is the token there, does a first-use screen stand) keep their old
+# pace of one in six looks, every 3 s, the first look included: a bot that
+# never gets ready must not cost a small computer six times the processes.
+# The waits are counted and no clock is read, so the wait lasts its ceiling
+# plus the time the looks themselves take.
 #
 # Limitation (#696 finding 2, narrow): the marker is written just before the
 # restart, so a bot that is ITSELF still mid-boot when rolled (has not reached
@@ -2273,10 +2279,14 @@ wait_bridge_ready() {
             *BRIDGE_REFUSED*) WAIT_BRIDGE_READY_OUTCOME=refused; return 1 ;;
             *BRIDGE_UNVERIFIED*) WAIT_BRIDGE_READY_OUTCOME=unknown; return 1 ;;
             *'BRIDGE_MISSING no_token'*)
-                if [ "$(bot_token_state "$bot_dir")" = none ]; then WAIT_BRIDGE_READY_OUTCOME=no_token; return 1; fi ;;
+                if [ "$((waits % 6))" -eq 0 ] && [ "$(bot_token_state "$bot_dir")" = none ]; then
+                    WAIT_BRIDGE_READY_OUTCOME=no_token; return 1
+                fi ;;
             *FIRST_USE*)
-                WAIT_BRIDGE_READY_OUTCOME="$(bot_first_use "$bot_dir" || true)"
-                [ -z "$WAIT_BRIDGE_READY_OUTCOME" ] || return 1 ;;
+                if [ "$((waits % 6))" -eq 0 ]; then
+                    WAIT_BRIDGE_READY_OUTCOME="$(bot_first_use "$bot_dir" || true)"
+                    [ -z "$WAIT_BRIDGE_READY_OUTCOME" ] || return 1
+                fi ;;
         esac
         # Two waits are one second. Nothing is computed with the ceiling, so it
         # is compared as its caller wrote it.
