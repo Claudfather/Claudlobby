@@ -169,12 +169,14 @@ class OnGithub:
 @dataclass(frozen=True)
 class OwnApp:
     """What the team's own level has of a GitHub App: whether each of its three values is there, and the ``bots`` that
-    have none of the three from anywhere else, so that whoever signs in as an App does it as this one."""
+    have none of the three from anywhere else, so that whoever signs in as an App does it as this one. Of those in
+    ``unsure`` that can't be told."""
 
     number: bool
     installation: bool
     key: bool
     bots: frozenset[str] = frozenset()
+    unsure: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -190,11 +192,12 @@ class Listing:
     #: The bot that leads the team, and the one that asked for this list, or None.
     manager: str = ""
     asked_by: str | None = None
-    #: The key problems that are open, each by ``KeyResult.problem`` with its newest record. None: they cannot be read.
+    #: The key problems that are open, each by ``KeyResult.problem`` with its newest record. None: they cannot be read, or
+    #: no screen asks.
     problems: dict[str, dict] | None = None
     #: The answers that ``rows`` have their last tests from, or None.
     last: LastRun | None = field(default=None, repr=False)
-    #: None when it can't be told, as with a file of the team that can't be read.
+    #: None when it can't be told, as with a file of the team that can't be read, and where no screen asks.
     app: OwnApp | None = None
     #: The team that this is the list of: its settings, and where its files and the catalog of connectors are.
     context: object = field(default=None, repr=False)
@@ -213,11 +216,14 @@ def in_words(level: str, owner: str = "", file: object = "fleet.yaml") -> str:
             CHANNEL: f"the Telegram channel of {owner}", SETTINGS: "a Claude settings file"}[level]
 
 
-def read_listing(*, root: Path, fleet: str | None, bot: str | None = None, look_s: float | None = None) -> Listing:
+def read_listing(*, root: Path, fleet: str | None, bot: str | None = None, screen_s: float | None = None) -> Listing:
     """The keys of the fleet's bots, or of ``bot`` alone. Raises ``credentials.DeclarationsUnreadable`` or
     ``env_tiers.ResolverUnavailable`` when it cannot tell which keys there are; any other part that cannot be read
-    is said to be, beside the rest. ``look_s`` is for who can't wait as long as a terminal does: a bot whose session
-    doesn't answer in that time was not seen."""
+    is said to be, beside the rest.
+
+    ``screen_s`` is for a screen's form of the list. It is how long the look at the sessions may take, less than at a
+    terminal: a bot whose session doesn't answer in that time was not seen. The listing then also has what only that form
+    says, and a connector's file that holds something else than keys is skipped, for the form to name."""
     context, origin = resolve_operation_scope(root=root, fleet=fleet)
     paths, config = context.paths, context.fleet
     if origin is not None and origin.fleet.name != config.name:
@@ -226,8 +232,8 @@ def read_listing(*, root: Path, fleet: str | None, bot: str | None = None, look_
     bots = sorted(config.bots) if bot is None else [bot]
     # The order of `KeyChange.look`: the stops, the sessions, the files, and the sessions again.
     stopping = {one for one in bots if _is_stopping(paths.root, paths.bot_runtime(one))}
-    look = Look(paths.root, config.name, *(() if look_s is None else (look_s,)))
-    declared = declared_and_resolved(config, paths)
+    look = Look(paths.root, config.name, *(() if screen_s is None else (screen_s,)))
+    declared = declared_and_resolved(config, paths, **({} if screen_s is None else {"skip_unusable": True}))
     plan = plan_fleet(paths, config, declared=declared)
     last, unrecorded, problems = None, None, None
     try:
@@ -236,7 +242,7 @@ def read_listing(*, root: Path, fleet: str | None, bot: str | None = None, look_
         unrecorded = str(exc)
     except Exception as exc:  # noqa: BLE001 - the keys are listed whatever the Plane does
         unrecorded = type(exc).__name__
-    if unrecorded is None:
+    if screen_s is not None and unrecorded is None:
         with suppress(Exception):  # as above, and None says that they are not known
             problems = {identity: episode.data for identity, episode in
                         read_record(paths.root, config.name, samples=False).problems.items() if episode.open}
@@ -280,9 +286,13 @@ def read_listing(*, root: Path, fleet: str | None, bot: str | None = None, look_
             row.test = _last_test(row.key, row.users, row.source.level, declared, plan, last, unrecorded)
     signed = [*_github(plan, bots, stopping, last, unrecorded), *signed]
     github = [_on_github(context, plan, one, *declared[one], stops_at) for one in bots]
+    app = None
+    if screen_s is not None:
+        with suppress(Exception):  # the keys are listed whatever this comes to, and None says that it is not known
+            app = _own_app(context, declared, plan, stops_at)
     return Listing(config.name, sorted(rows.values(), key=_order), signed, github, unread, unrecorded, config.manager,
                    origin.bot_id if origin is not None else None, problems=problems, last=last,
-                   app=_own_app(context, declared, plan, stops_at), context=context)
+                   app=app, context=context)
 
 
 def _order(row: Row):
@@ -343,18 +353,22 @@ def _own_app(context, declared, plan, stops_at) -> OwnApp | None:
         return not any(isinstance(said := _bot_value(plan.session, levels, name), Answer) and said.result != "missing"
                        for name in names)
 
-    def is_the_teams(bot: str, name: str, values) -> bool:
-        """Whether ``bot`` has the team's value, or none at all: another place can give it another App's."""
+    def has_the_teams(bot: str, name: str, values) -> bool | None:
+        """Whether ``bot`` has the team's value, or none at all: another place can give it another App's. None when it can't
+        be told, as with a file of its own that can't be read."""
         source = _source(context, plan, bot, name, values, stops_at)
-        return source.sure if source.level == "fleet" else not source.level and source.set is False
+        if source.set is None or source.stops is not None:
+            return None
+        return source.level == "fleet" or not source.level
 
     each = (values if (its := getattr(values, "levels", None)) is None else its for _needs, values in declared.values())
     levels = next(filter(clear, each), None)  # without a name on it, a level that can't be read is still one
     if levels is None:
         return None
+    has = {bot: [has_the_teams(bot, name, values) for name in names] for bot, (_needs, values) in declared.items()}
     return OwnApp(*(dict(getattr(levels.get(name), "assignments", ())).get("fleet") is True for name in names),
-                  frozenset(bot for bot, (_needs, values) in declared.items()
-                            if all(is_the_teams(bot, name, values) for name in names)))
+                  frozenset(bot for bot, each in has.items() if all(each)),
+                  frozenset(bot for bot, each in has.items() if None in each and False not in each))
 
 
 def _label(origin: str) -> str:

@@ -28,7 +28,7 @@ import pytest
 pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient
 
-from claudlobby import connector_changes, key_problems
+from claudlobby import connector_changes, key_listing, key_problems
 from claudlobby.commands import connector_keys_read
 from claudlobby.config import ConnectorEntry, GithubAppConfig, TelegramConfig
 from claudlobby.credentials import Declared
@@ -42,7 +42,7 @@ from tests.fixtures.key_crew import BEFORE, FLEET, KEY, NEW_KEY, OLD_KEY, like
 from tests.package_fixtures import source_package
 from tests.plane_fixtures import plane_root, ro
 from tests.test_connector_keys import crew  # noqa: F401 - a fixture
-from tests.test_connector_keys_list import AT, SET, _answer, _give, _logs_in, _works
+from tests.test_connector_keys_list import AT, SET, _answer, _give, _logs_in, _works, listed  # noqa: F401 - a fixture
 from tests.test_plane_owner_connected_http import PREFIX, connected_http, headers, lent_login, login  # noqa: F401
 from tests.test_plane_owner_workspace_http import HOST, http  # noqa: F401 - a fixture
 from tests.test_plane_problems_read import half_a_record
@@ -234,7 +234,19 @@ def test_a_service_is_a_connector_that_a_bot_lists_or_that_a_key_is_of(crew, scr
         ("linear", "Linear", ["lead", "tester", "writer"], [KEY]),
         ("notion", "Notion", ["lead"], []),
         ("our-own-wiki", None, ["lead"], ["WIKI_TOKEN"])]  # one that the catalog doesn't have is named by its id alone
-    assert found["other_keys"] == [] and all(set(one) == {"id", "name", "bots", "keys"} for one in found["services"])
+    assert found["other_keys"] == [] and all(set(one) == {"id", "name", "own_file", "bots", "keys"} for one in found["services"])
+    assert not any(one["own_file"] for one in found["services"])
+
+
+def test_a_service_that_a_file_of_the_team_describes_is_marked(crew, screen):  # noqa: F811
+    """Such a file wins over the catalog's, whose title stays: without the mark it would pass for the catalog's own."""
+    own = crew.paths.overlay_library / "mcp"
+    own.mkdir(parents=True, exist_ok=True)
+    for name in ("linear", "our-wiki"):
+        (own / f"{name}.json").write_text(json.dumps({name: {"command": "true"}}))
+    _logs_in(crew, "lead", ConnectorEntry("linear"), ConnectorEntry("our-wiki"), ConnectorEntry("sentry"))
+    assert {one["id"]: (one["name"], one["own_file"]) for one in screen()["services"]} == {
+        "linear": ("Linear", True), "our-wiki": (None, True), "sentry": ("Sentry", False)}
 
 
 def test_a_key_of_no_connector_is_listed_with_what_it_is_for(crew, screen):  # noqa: F811
@@ -304,11 +316,20 @@ def test_a_bot_with_another_apps_values_of_its_own_does_not_use_the_teams(crew, 
     assert screen()["github"] == {"state": "linked_unused", "bots": []}
 
 
-def test_a_bot_whose_own_file_cannot_be_read_is_not_known_to_use_the_teams(crew, screen):  # noqa: F811
+@pytest.mark.parametrize("line", [b"NAME=\xff", b"source more.env", b". ./more.env"])
+def test_an_app_that_a_bot_may_be_using_is_not_one_that_nobody_uses(crew, screen, line):  # noqa: F811
+    """A person could take it away. The bot's own file can't be read, or reads another one, so which App it has is not known."""
     _has_an_app(crew)
     _logs_in(crew, "writer", ConnectorEntry("github", server=False, login=APP))
-    (crew.paths.bot_runtime("writer") / ".env").write_bytes(b"GITHUB_APP_ID=6309\nNAME=\xff\n")
-    assert screen()["github"] == {"state": "linked_unused", "bots": []}
+    (crew.paths.bot_runtime("writer") / ".env").write_bytes(line + b"\n")
+    found = screen()
+    assert found["github"] == {"state": None, "bots": []}
+    assert [one for one in found["cannot_tell"] if one["what"] == "github"] == [_cannot_tell("github", "unreadable", "writer")]
+    # With one that is known to use it, it is in use, and the other is still named.
+    _logs_in(crew, "lead", ConnectorEntry("github", server=False, login=APP))
+    found = screen()
+    assert found["github"] == {"state": "in_use", "bots": ["lead"]}
+    assert _cannot_tell("github", "unreadable", "writer") in found["cannot_tell"]
 
 
 @pytest.mark.parametrize("its_own", [False, True], ids=["", "and a bot has an App's values from the settings file"])
@@ -354,9 +375,12 @@ def test_a_sign_in_that_is_a_key_says_which_and_where_its_line_is(crew, screen):
 
 def test_a_tool_that_cannot_be_read_is_named_without_the_reason(crew, screen):  # noqa: F811
     crew.needs["writer"] = Declared(crew.needs["writer"])
-    crew.needs["writer"].unread["report"] = "tool 'report' not in any library/tools/ below /home/user/crew"
+    crew.needs["writer"].unread |= {
+        "report": "its tool.yaml below /home/user/crew is none", "0f1e2d3c4b5a69788796a5b4c3d2e1f0": "not in any library/tools/"}
+    (crew.paths.overlay_library / "tools/report").mkdir(parents=True)
     found = screen()
-    assert found["cannot_tell"] == [_cannot_tell("tool", "unreadable", "writer", "report")]
+    assert found["cannot_tell"] == [  # one that no library has can be anything that somebody pasted there
+        _cannot_tell("tool", "unreadable", "writer", None), _cannot_tell("tool", "unreadable", "writer", "report")]
     assert [key["key"] for key in _keys(found)] == [KEY]
 
 
@@ -408,11 +432,13 @@ def test_a_value_at_fault_that_is_no_name_goes_into_no_command(crew, screen, nam
         _cannot_tell("problems", "not_in_shape"), _cannot_tell("last_tests", "not_in_shape")]
 
 
-@pytest.mark.parametrize("name", [SHELL, "WITH SPACE", "/home/user/token", "", "ghp_xxxxxxxxxxxxxxxxxxxx"])
+@pytest.mark.parametrize("name", [
+    SHELL, "WITH SPACE", "/home/user/token", "", "ghp_xxxxxxxxxxxxxxxxxxxx", "AKIAMADEUP", "0F1E2D3C" * 6, "F0E1D2C3" * 6])
 def test_a_key_whose_name_is_none_is_left_out_and_said_to_be(crew, screen, name):  # noqa: F811
     crew.needs["lead"] = [decl(name, "mcp/acme")]
     found = screen()
-    assert [key["key"] for key in _keys(found)] == [KEY] and found["cannot_tell"] == [_cannot_tell("key", "not_a_name")]
+    assert [key["key"] for key in _keys(found)] == [KEY]
+    assert found["cannot_tell"] == [_cannot_tell("key", "not_a_name", "lead")]
     assert not name or name not in json.dumps(found)
 
 
@@ -445,16 +471,29 @@ def test_a_tool_that_is_a_path_has_no_name_in_the_answer(crew, screen, tmp_path)
     assert found["cannot_tell"] == [_cannot_tell("tool", "unreadable", "writer", None)]
 
 
-def test_a_connector_whose_own_file_is_broken_is_not_one_that_needs_no_key(crew, screen):  # noqa: F811
+@pytest.mark.parametrize("text", ["{", "[]", '{"our-wiki": {"command": "true"}, "_env_contract": ["WIKI_TOKEN"]}'])
+def test_a_connector_whose_own_file_is_broken_is_not_one_that_needs_no_key(crew, screen, text):  # noqa: F811
     own = crew.paths.overlay_library / "mcp"
     own.mkdir(parents=True, exist_ok=True)
     for name in ("our-wiki", "notion"):
-        (own / f"{name}.json").write_text("{")
+        (own / f"{name}.json").write_text(text)
     _logs_in(crew, "lead", ConnectorEntry("our-wiki"))
     found = screen()
-    assert {"id": "our-wiki", "name": None, "bots": ["lead"], "keys": []} in found["services"]
+    assert {"id": "our-wiki", "name": None, "own_file": True, "bots": ["lead"], "keys": []} in found["services"]
     assert found["cannot_tell"] == [_cannot_tell("connector", "unreadable", service="our-wiki")]
     assert next(one for one in found["could_add"] if one["id"] == "notion")["keys"] is None
+    assert [key["key"] for key in _keys(found)] == [KEY]  # and every other key is listed
+
+
+def test_a_guide_of_a_folder_whose_keys_are_not_read_is_named(crew, screen):  # noqa: F811
+    own = crew.paths.overlay_library / "integrations/ops"
+    own.mkdir(parents=True, exist_ok=True)
+    (own / "deploy.md").write_text("---\ntitle: Deploy\nenv_contract:\n  DEPLOY_TOKEN: {secret: true}\n---\n# Deploy\n")
+    (own / "habits.md").write_text("---\ntitle: Habits\n---\n# Habits\n")
+    _logs_in(crew, "lead", ConnectorEntry("ops/"))
+    found = screen()
+    assert [one["id"] for one in found["services"]] == ["linear", "ops/deploy", "ops/habits"]
+    assert found["cannot_tell"] == [_cannot_tell("connector", "not_read", service="ops/deploy")]
 
 
 def test_a_token_that_works_is_not_shown_with_another_bots_problem(crew, screen):  # noqa: F811
@@ -478,7 +517,21 @@ def test_a_screen_does_not_wait_for_a_session_as_long_as_a_terminal_does(crew, s
     monkeypatch.setattr(connector_changes, "_sessions", lambda *scope: (asked.append(scope[2:]), sessions(*scope))[1])
     screen()
     assert asked == [(connector_keys_read._LOOK_FOR_A_SCREEN,)]
-    assert connector_keys_read._LOOK_FOR_A_SCREEN < connectors_read.SECONDS / 2
+
+
+def test_a_file_of_another_shape_is_skipped_for_a_screen_alone(crew, screen, listed, monkeypatch):  # noqa: F811
+    """What the walk does with it then is tested where the walk is (``test_connectors``)."""
+    asked, real = [], key_listing.declared_and_resolved
+    monkeypatch.setattr(key_listing, "declared_and_resolved", lambda *given, **how: (asked.append(how), real(*given, **how))[1])
+    screen()
+    listed()
+    assert asked == [{"skip_unusable": True}, {}]
+
+
+def test_the_terminals_list_asks_nothing_that_only_a_screen_shows(crew, listed, monkeypatch):  # noqa: F811
+    for name in ("read_record", "_own_app"):
+        monkeypatch.setattr(key_listing, name, lambda *_a, **_k: pytest.fail("only a screen asks this"))
+    assert [row["key"] for row in listed()["keys"]] == [KEY]
 
 
 # --- the read, and the command that it starts -----------------------------------
@@ -639,6 +692,18 @@ def test_one_list_is_made_at_a_time_and_few_wait_for_their_turn(crew, monkeypatc
     assert sorted(answer is None for answer in answers) == [False] * 3 + [True] * 2
     assert log.read_text().split() == ["begins", "ends"] * 3
     assert connectors_read.read_connectors(crew.root, source_package(), FLEET) == _empty()  # every place is free again
+
+
+def test_a_list_that_has_no_time_left_is_not_begun(crew, monkeypatch, tmp_path):  # noqa: F811
+    """It would be ended in the middle of a question to a bot's session, which then stays as long as that session hangs."""
+    began = tmp_path / "began"
+    monkeypatch.setattr(connectors_read, "_command", like("claudlobby.plane.connectors_read._command", lambda *_: [
+        sys.executable, "-c", "import sys; open(sys.argv[1], 'w')", str(began)]))
+    monkeypatch.setattr(connectors_read, "SECONDS", connectors_read._LEAST + 0.3)
+    with connectors_read._TURN:
+        assert connectors_read.read_connectors(crew.root, source_package(), FLEET) is None
+    assert not began.exists()
+    assert connectors_read._LEAST > 1.5 * connector_keys_read._LOOK_FOR_A_SCREEN
 
 
 _NO_LIST = {

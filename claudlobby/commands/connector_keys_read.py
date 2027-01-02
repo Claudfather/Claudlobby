@@ -331,15 +331,17 @@ _LOOK_FOR_A_SCREEN = 4.0
 
 def _is_a_key(name) -> bool:
     """Whether ``name`` can go into an answer, and into the command in it, as the name of a key: one that a key can be
-    saved under, and nothing that begins as a key itself does. A team's own file and a record can hold anything there."""
+    saved under, and nothing that looks like a key itself: none that begins as one does, and above 40 characters a name has
+    words with "_" between them. A team's own file and a record can hold anything there."""
     from ..dotenv import _NAME
-    return isinstance(name, str) and bool(_NAME.fullmatch(name)) and shown_key(name[:40]) == name[:40]
+    return (isinstance(name, str) and bool(_NAME.fullmatch(name)) and shown_key(name[:40]) == name[:40]
+            and (len(name) <= 40 or "_" in name))
 
 
 def _is_a_name(name) -> bool:
     """The same for a connector or a tool, ``dir/name`` too: never a path of this computer, and nothing that looks like a
     key somebody pasted in the place of a name, which is also why it has 40 characters at most."""
-    return isinstance(name, str) and all(shown_key(part) == part for part in name.split("/"))
+    return isinstance(name, str) and all(part not in (".", "..") and shown_key(part) == part for part in name.split("/"))
 
 
 def _service(origin: str) -> str | None:
@@ -410,7 +412,7 @@ def _screen(listing) -> dict:
         if record is not None:
             try:
                 found = keys_read._problem(fleet, keys_read._now(record, answers))
-                if name != SIGN_IN and not _is_a_key(found["fix_key"]):
+                if found["fix_key"] != SIGN_IN and not _is_a_key(found["fix_key"]):
                     raise ValueError("a value at fault that is no name")
                 opened = found if {user.bot for user in users} & set(record["bots"]) else None
             except (KeyError, TypeError, ValueError):  # a record in another shape, of which nothing is passed on
@@ -457,13 +459,18 @@ def _screen(listing) -> dict:
                 unknown("connector", "not_found", bot=bot)
             if not all(map(_is_a_name, found)):
                 unknown("connector", "not_a_name", bot=bot)
+            if entry.name.endswith("/"):  # the walk over what a bot needs reads no folder of guides yet
+                for guide in connectors.guides(paths, [entry.name]):
+                    if _is_a_name(guide.name) and not _unusable(paths, guide.name) and guide.keys:
+                        unknown("connector", "not_read", service=guide.name)
             names |= set(filter(_is_a_name, found))
         return names
 
     lists = {bot: lists_of(bot, its) for bot, its in settings.items()}
     nameable = [row for row in listing.rows if _is_a_key(row.key)]
-    if len(nameable) < len(listing.rows):
-        unknown("key", "not_a_name")
+    for row in listing.rows:
+        for user in () if _is_a_key(row.key) else row.users:
+            unknown("key", "not_a_name", bot=user.bot)
     rows: dict[str, list] = {}
     for row in nameable:
         for service in {_service(origin) for origin in row.origins} - {None}:
@@ -473,7 +480,12 @@ def _screen(listing) -> dict:
     for name in has:
         if _unusable(paths, name):
             unknown("connector", "unreadable", service=name)
-    services = [{"id": name, "name": connectors.title(paths, name),
+    def own_file(name: str) -> bool:
+        """Whether a file of the team's own says what this service is, in the place of the catalog's or beside it."""
+        return any(found is not None and not found.shipped
+                   for found in (connectors.find_server(paths, name), connectors.find_guide(paths, name)))
+
+    services = [{"id": name, "name": connectors.title(paths, name), "own_file": own_file(name),
                  "bots": sorted({bot for bot, names in lists.items() if name in names}
                                 | {user.bot for row in rows.get(name, ()) for user in row.users}),
                  "keys": [key(row) for row in rows.get(name, ())]} for name in has]
@@ -487,20 +499,26 @@ def _screen(listing) -> dict:
 
     app, linked = listing.app, None
     # By its settings a bot signs in as an App, and only its values say which: one with values of its own has another.
-    as_app = sorted(one.bot for one in listing.github if app is not None and (app.number or app.key or app.installation)
-                    and one.bot in app.bots and (one.gh.has(APP) or one.git.has(APP) or APP in one.servers))
+    as_an_app = {one.bot for one in listing.github if one.gh.has(APP) or one.git.has(APP) or APP in one.servers}
+    saved = app is not None and (app.number or app.key or app.installation)
+    as_app, unsure = (sorted(as_an_app & app.bots), sorted(as_an_app & app.unsure)) if saved else ([], [])
     if app is not None and app.number and app.key:
-        linked = ("in_use" if as_app else "linked_unused") if app.installation else "waits"
+        # An App that a bot may be using is none that nobody uses: a person could take it away.
+        linked = ("in_use" if as_app else None if unsure else "linked_unused") if app.installation else "waits"
     elif app is not None and not (app.number or app.key or app.installation):
         linked = "not_linked"
 
     for bot, tool in sorted(listing.unread):
-        unknown("tool", "unreadable", bot=bot, tool=tool if _is_a_name(tool) else None)
+        # As with a connector, what the settings say stays out when nothing in a library goes by it.
+        known = _is_a_name(tool) and paths.find_library_dir("tools", tool) is not None
+        unknown("tool", "unreadable", bot=bot, tool=tool if known else None)
     if listing.unrecorded:
         unknown("last_tests", "unreadable")
     elif listing.problems is None:
         unknown("problems", "unreadable")
-    if linked is None:
+    for bot in unsure:
+        unknown("github", "unreadable", bot=bot)
+    if linked is None and not unsure:
         unknown("github", "unreadable" if app is None else "partly_saved")
     return {
         "fleet": fleet, "services": services, "other_keys": other_keys, "github": {"state": linked, "bots": as_app},
@@ -520,7 +538,7 @@ def list_keys(args) -> CommandOutput:
         raise CommandFailure("invalid_argument", "a screen's form of the list is of a whole team, so it takes no --bot")
     with reading("which keys the bots use cannot be told"):
         listing = read_listing(root=resolve_paths(root=args.root).root, fleet=args.fleet, bot=args.bot,
-                               look_s=_LOOK_FOR_A_SCREEN if for_screen else None)
+                               screen_s=_LOOK_FOR_A_SCREEN if for_screen else None)
     if for_screen:
         return CommandOutput(_screen(listing))
     by_bot = is_generated_caller()

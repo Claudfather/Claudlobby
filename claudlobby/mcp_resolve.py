@@ -231,7 +231,7 @@ def iter_operator_contract_vars(
             )
 
 
-def required_vars(bot: BotConfig, paths: Paths) -> list[RequiredVar]:
+def required_vars(bot: BotConfig, paths: Paths, *, skip_unusable: bool = False) -> list[RequiredVar]:
     """Return the :class:`RequiredVar` records this bot needs.
 
     Walks MCP fragments and integration docs, applying instance-scope
@@ -239,6 +239,9 @@ def required_vars(bot: BotConfig, paths: Paths) -> list[RequiredVar]:
 
     Yields records, not bare tuples — see :class:`RequiredVar` for why the
     provenance slot is ``origin`` and ``source`` now means the resolver.
+
+    ``skip_unusable`` is for a reader that names a server's file which holds
+    something else than keys itself, and goes on with the rest.
     """
     out: list[RequiredVar] = []
 
@@ -252,7 +255,7 @@ def required_vars(bot: BotConfig, paths: Paths) -> list[RequiredVar]:
         try:
             contract = server.keys
         except ValueError as exc:
-            if exc.__cause__ is None:  # it parses, and holds something else than keys
+            if exc.__cause__ is None and not skip_unusable:  # it parses, and holds something else than keys
                 raise
             _log.warning("failed to parse %s, skipping", server.path)
             continue

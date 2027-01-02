@@ -26,8 +26,10 @@ import subprocess
 import threading
 import time
 
-#: How long the list may take, inside a read's 15 seconds, with the wait for its turn.
-SECONDS = 10
+#: How long the list may take, inside a read's 15 seconds, with the wait for its turn. Its questions to the bots' sessions
+#: take 6 seconds at most (``commands/connector_keys_read._LOOK_FOR_A_SCREEN``, and a quarter of it twice), so none is
+#: begun with less than 8 left: it would be ended in the middle of one.
+SECONDS, _LEAST = 10, 8
 #: The one list that is made now, and how many reads may be here in all. The others wait for their turn. One more is
 #: told at once that it can't be told, since each holds one of the few places that all of the service's reads share.
 _TURN = threading.Lock()
@@ -77,7 +79,7 @@ def read_connectors(root, package, fleet: str) -> dict | None:
     if not _HERE.acquire(blocking=False):
         return None
     try:
-        if not _TURN.acquire(timeout=SECONDS):
+        if not _TURN.acquire(timeout=max(0, SECONDS - _LEAST)):
             return None
         try:
             said = _printed(root, package, fleet, until)
@@ -122,8 +124,9 @@ def _read(pipe, until: float) -> bytes | None:
 
 def _end(process) -> None:
     """End the command: first as Ctrl-C at a terminal does, and a second later its own group goes, whatever is left of
-    it. What it asks a bot's session runs in a session of its own, which neither reaches: each of those ends by the
-    limit that the list gives it. Nobody has asked yet how the command ended, so until then the number is still its own."""
+    it. What it asks a bot's session runs in a session of its own, which neither reaches. The command ends each of those by
+    its limit, and had the time for all of them (``_LEAST``); only where it was too slow to begin with can one be left.
+    Nobody has asked yet how the command ended, so until then the number is still its own."""
     with suppress(OSError):
         os.kill(process.pid, signal.SIGINT)
     _read(process.stdout, time.monotonic() + 1)

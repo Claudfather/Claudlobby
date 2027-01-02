@@ -197,14 +197,15 @@ without a problem, in `others`. It is the part of `connectors` that the hourly c
 `connectors` looks: at the team's files, at its running bots and at the last test of each key. So a key that a person saved
 by hand is there at once, and each bot says whether it runs with the saved value. The computer makes the list anew for
 each read, in a process of its own that ends with its answer, and gives that 10 of the read's 15 seconds. It makes one list
-at a time: two more reads wait for their turn, and a further one is told `unavailable` at once. Read it when the screen
+at a time: two more reads wait up to 2 seconds for their turn, and a further one is told `unavailable` at once. Read it when the screen
 opens and after a press, never in rounds. Its `data` never has a value or a part of one, a path, a line of a log or the words
 of a check. A name that a team's own file or a record holds is there only when it is a plain name. It does show which services a team uses and which bots use them, also to a session over the
 website's page, which reads it for the computer's own teams, as it reads `keys`.
 - `services` has each connector that a bot of the team lists, and each that one of its keys belongs to. `id` is the
   catalog's own short name, or for a team's own connector the name of its file, which can be `dir/name`. `name` is what a
-  person calls the service, or null for one that the catalog doesn't have: show the `id` then. A key that two services need
-  is under both. `bots` are those that list it or use one of its keys. Two services can have one `name`: `github` and
+  person calls the service, or null for one that the catalog doesn't have: show the `id` then. `own_file` is true when a file
+  of the team's own says what the service is, in the place of the catalog's or beside it. Mark such a service: the file can
+  name any key, and it keeps the catalog's `name`. A key that two services need is under both. `bots` are those that list it or use one of its keys. Two services can have one `name`: `github` and
   `github-app`, whose keys are the three values of the team's GitHub App.
 - A key is one value from one place. `place` says where the value comes from: `computer` and `installation` are files that
   other teams read too, `team` is the team's own, `bot` is a file of `place_bot` alone (its Telegram channel's too),
@@ -233,7 +234,8 @@ website's page, which reads it for the computer's own teams, as it reads `keys`.
   Nothing asks GitHub, so it doesn't say which repositories the App reaches. `state` is `not_linked`; `waits` (an App was
   made and its number and key are saved, and where it is installed is not yet); `linked_unused` (all three are saved, and
   no bot signs in as the App); or `in_use` (all three are saved, and `bots` sign in as it). It is null when only a part is
-  saved or a file that may set one of the three can't be read, and `cannot_tell` says which. `bots` are those that sign in as this App, or will
+  saved, when a file that may set one of the three can't be read, or when no bot is known to use the App and one may:
+  `cannot_tell` says which, and names that bot. It names such a bot beside `in_use` too. `bots` are those that sign in as this App, or will
   once it is installed. One with an App's values of its own isn't among them, nor is one that uses an App saved for the whole
   installation, which reads `not_linked` here.
 - `sign_ins` has what the bots sign in with that is no key of a service. Claude's is an account (`place` is `account`, and
@@ -245,12 +247,14 @@ website's page, which reads it for the computer's own teams, as it reads `keys`.
   its keys would be saved, both of a pair of which one is enough. `keys` is null for a service whose file can't be used. Nothing on
   this road adds a service yet.
 - `cannot_tell` names what could not be read, so that nothing that is missing reads as "none". `what` and `why` are
-  codes. `tool` with `unreadable`: which keys the tool `tool` of `bot` reads is not known. They are not listed, and until
+  codes. `tool` with `unreadable`: which keys the tool `tool` of `bot` reads is not known. `tool` is null for one that no
+  library has. They are not listed, and until
   the tool can be read nobody can set or remove a key of the team. `connector` with `unreadable`: the file of `service`
-  can't be used, so the keys it needs are not all listed. With `not_found`: `bot` lists a connector that no file exists for.
+  can't be used, so the keys it needs are not all listed. With `not_read`: `service` is a guide in a folder of the team's
+  own, and the keys that it names are not listed yet. With `not_found`: `bot` lists a connector that no file exists for.
   With `not_a_name`: `bot` lists one by something else than a plain name of at most 40 characters. Neither of the last two is
-  listed, and what stands in the settings isn't repeated. `key` with `not_a_name`: something that a bot uses names a key that
-  no key can be saved under. `last_tests` with
+  listed, and what stands in the settings isn't repeated. `key` with `not_a_name`: something that `bot` uses names a key that
+  `connector keys set` can't save one under, as with small letters, or that looks like a key itself. `keys` can have it. `last_tests` with
   `unreadable`: no key has the answer of its last test, and no problem is shown. `last_tests` or `problems` with
   `not_in_shape`, and `problems` with `unreadable`: an answer or an open problem may not be shown. `github` with
   `partly_saved` or `unreadable`: see `github`. `bot`, `tool` and `service` are null where the code has none.
@@ -1225,7 +1229,7 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | `runs_with` | `current`, `another`, `not_known`, *`none`*, *`not_running`*; null for an account |
 | `github.state` in `connectors` | `not_linked`, `waits`, `linked_unused`, `in_use`, *null*: can't tell |
 | `used_for[].kind` of a key in `other_keys` | `telegram`, *`tool`*, *`project`* |
-| `what` and `why` in `cannot_tell` | `tool` with `unreadable`; *`connector`* with *`unreadable`*, *`not_found`* or *`not_a_name`*; *`key`* with *`not_a_name`*; *`last_tests`* and *`problems`* with *`unreadable`* or *`not_in_shape`*; *`github`* with *`partly_saved`* or *`unreadable`* |
+| `what` and `why` in `cannot_tell` | `tool` with `unreadable`; *`connector`* with *`unreadable`*, *`not_read`*, *`not_found`* or *`not_a_name`*; *`key`* with *`not_a_name`*; *`last_tests`* and *`problems`* with *`unreadable`* or *`not_in_shape`*; *`github`* with *`partly_saved`* or *`unreadable`* |
 | `service` in `sign_ins`, and `sign_in` of a bot in `refused` | `claude`, *`github`*; *`current`*, *`another`*, *`not_known`* |
 | a job's `help.code` | `show_failed` |
 | `stopping` | null, `waiting`, `unreadable` |
