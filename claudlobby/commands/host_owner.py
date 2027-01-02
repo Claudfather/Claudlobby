@@ -785,8 +785,8 @@ def dispatch(args):
                 except BaseException:
                     # It will not finish by itself now: say so where the status reads it. A death that
                     # reaches no handler (the deadline's exit, a kill) the status reads from the liveness lock.
-                    # An early pass that fails records nothing: the finish itself still follows it, and
-                    # has to find everything as if the early pass had never run.
+                    # An early pass that fails records no failure: the finish itself still follows it, and
+                    # finds at most the name the early pass chose, as after a finish that was cut off.
                     if not early:
                         from .host_owner_setup import computer_finish_failed
                         computer_finish_failed(store, args.finish_setup)

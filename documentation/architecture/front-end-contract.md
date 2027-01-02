@@ -505,7 +505,7 @@ them again, and the list stays as it is until then. An empty list doesn't mean t
 is: the start stopped before it could tell, or something other than a bot is down. `line` says what is known.
 
 **After a yes, watch `state`.** `team.start.state` goes from `launching` to `running`: the computer allows messages
-and sends the goal, if there is one, by itself. It allows messages as soon as the team's lead is up, which is usually
+and sends the goal, if there is one, by itself. It allows messages as soon as the team's lead is up, which can be
 while the state still reads `launching` and the other bots start, and sends the goal once every bot is up. So ask
 `context` from the yes on, and open the message box on its 200 (Permission, under [Actions](#actions), says whom to
 offer then). `running` only says that this is over. `team.start.goal.state` says
